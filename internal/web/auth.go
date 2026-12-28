@@ -1,0 +1,480 @@
+package web
+
+import (
+	"errors"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/AliceSync/go-nas/internal/model"
+	"github.com/AliceSync/go-nas/internal/secure"
+)
+
+const (
+	sessionIdle = 30 * time.Minute
+	sessionMax  = 12 * time.Hour
+	demoUser    = "alice"
+)
+
+var (
+	errAuth    = errors.New("账户、密码或动态口令不正确")
+	errExpired = errors.New("登录已失效，请重新登录")
+	errSlow    = errors.New("尝试次数过多，请稍后再试")
+)
+
+type session struct {
+	ID           string
+	User         string
+	Admin        bool
+	Role         string
+	CSRF         string
+	Revision     uint64
+	Start        time.Time
+	Touch        time.Time
+	PendingMFA   string
+	PendingUntil time.Time
+}
+type counter struct {
+	count int
+	until time.Time
+}
+
+type auth struct {
+	mu       sync.Mutex
+	active   map[string]session
+	throttle map[string]counter
+	hashing  chan struct{}
+	dummy    secure.Password
+}
+
+func (a *auth) init() {
+	a.hashing = make(chan struct{}, 4)
+	a.active = map[string]session{}
+	a.throttle = map[string]counter{}
+	// A comparable amount of work is performed for unknown users.
+	a.dummy = secure.Password{Salt: secure.Random(16), Sum: secure.Random(32), Iterations: 600000}
+}
+func (a *auth) allow(key string, max int) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := time.Now()
+	c, ok := a.throttle[key]
+	if !ok && len(a.throttle) >= 4096 {
+		return false
+	}
+	if c.until.Before(now) {
+		c = counter{until: now.Add(5 * time.Minute)}
+	}
+	if c.count >= max {
+		return false
+	}
+	c.count++
+	a.throttle[key] = c
+	return true
+}
+func (a *auth) reset(key string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.throttle, key)
+}
+func (a *auth) check(h secure.Password, p string) bool {
+	select {
+	case a.hashing <- struct{}{}:
+		defer func() { <-a.hashing }()
+		return h.Check(p)
+	default:
+		return false
+	}
+}
+
+func ip(r *http.Request) string { addr, _, _ := net.SplitHostPort(r.RemoteAddr); return addr }
+
+func (s *Server) cookieName() string {
+	if s.demo {
+		return "gonas-demo"
+	}
+	return "__Host-gonas"
+}
+func (s *Server) issue(w http.ResponseWriter, name string, u model.Account) session {
+	now := time.Now()
+	token := secure.Random(32)
+	sess := session{ID: secure.Digest(token), User: name, Role: u.Role, Admin: u.Role == "admin", Revision: u.Revision, CSRF: secure.Random(24), Start: now, Touch: now}
+	s.auth.mu.Lock()
+	for len(s.auth.active) >= 512 {
+		oldest := now.Add(time.Minute)
+		var key string
+		for id, x := range s.auth.active {
+			if x.Touch.Before(oldest) {
+				key = id
+				oldest = x.Touch
+			}
+		}
+		delete(s.auth.active, key)
+	}
+	s.auth.active[sess.ID] = sess
+	s.auth.mu.Unlock()
+	http.SetCookie(w, &http.Cookie{Name: s.cookieName(), Value: token, Path: "/", HttpOnly: true, Secure: !s.demo, SameSite: http.SameSiteStrictMode, MaxAge: int(sessionMax.Seconds())})
+	return sess
+}
+
+func (s *Server) valid(id string, touch bool) (session, bool) {
+	s.auth.mu.Lock()
+	defer s.auth.mu.Unlock()
+	a, ok := s.auth.active[id]
+	if !ok {
+		return session{}, false
+	}
+	u, exists := s.store.Snapshot().Users[a.User]
+	if !exists || u.Disabled || u.Revision != a.Revision || u.Role != a.Role || time.Since(a.Start) > sessionMax || time.Since(a.Touch) > sessionIdle {
+		delete(s.auth.active, id)
+		return session{}, false
+	}
+	if touch {
+		a.Touch = time.Now()
+		s.auth.active[id] = a
+	}
+	return a, true
+}
+func (s *Server) current(r *http.Request, touch bool) (session, bool) {
+	c, err := r.Cookie(s.cookieName())
+	if err != nil {
+		return session{}, false
+	}
+	return s.valid(secure.Digest(c.Value), touch)
+}
+
+func (s *Server) sweep() {
+	s.auth.mu.Lock()
+	for k, c := range s.auth.throttle {
+		if time.Now().After(c.until) {
+			delete(s.auth.throttle, k)
+		}
+	}
+	for k, a := range s.auth.active {
+		if time.Since(a.Touch) > sessionIdle || time.Since(a.Start) > sessionMax {
+			delete(s.auth.active, k)
+		}
+	}
+	s.auth.mu.Unlock()
+	live := func(id string) bool { _, ok := s.valid(id, false); return ok }
+	s.hub.Sweep(live)
+	if s.uploads != nil {
+		s.uploads.Sweep(live)
+	}
+}
+func (s *Server) logout(w http.ResponseWriter, a session) {
+	s.auth.mu.Lock()
+	delete(s.auth.active, a.ID)
+	s.auth.mu.Unlock()
+	http.SetCookie(w, &http.Cookie{Name: s.cookieName(), Value: "", Path: "/", HttpOnly: true, Secure: !s.demo, SameSite: http.SameSiteStrictMode, MaxAge: -1})
+	s.sweep()
+}
+
+func (s *Server) identity(a session) any {
+	data := map[string]any{"demo": s.demo, "setup": len(s.store.Snapshot().Users) == 0, "version": Version}
+	if a.ID != "" {
+		u := s.store.Snapshot().Users[a.User]
+		data["user"] = a.User
+		data["role"] = a.Role
+		data["csrf"] = a.CSRF
+		data["mfa"] = u.MFA != ""
+		now := time.Now()
+		data["dav"] = u.HasDAV(now)
+		devices := []map[string]any{}
+		for _, t := range u.DAV {
+			devices = append(devices, map[string]any{"id": t.ID, "label": t.Label, "root": t.Root, "mode": t.Mode, "created": t.Created, "expires": t.Expires, "active": t.Active(now)})
+		}
+		data["devices"] = devices
+	}
+	return data
+}
+
+type credential struct {
+	User     string `json:"user"`
+	Password string `json:"password"`
+	OTP      string `json:"otp"`
+	Token    string `json:"token"`
+	Demo     bool   `json:"demo"`
+}
+
+func (s *Server) setup(in credential) error {
+	if s.demo || !model.Name(in.User) || len(s.store.Snapshot().Users) > 0 {
+		return os.ErrPermission
+	}
+	file := filepath.Join(s.dir, "bootstrap.key")
+	code, e := secure.SetupCode(s.dir, os.Geteuid())
+	if e != nil || !secure.Same(code, in.Token) {
+		return errAuth
+	}
+	pw, e := secure.NewPassword(in.Password)
+	if e != nil {
+		return e
+	}
+	e = s.store.Update(func(d *model.State) error {
+		if len(d.Users) > 0 {
+			return os.ErrPermission
+		}
+		d.Users[in.User] = model.Account{Password: pw, Role: "admin", Revision: 1}
+		return nil
+	})
+	if e == nil {
+		os.Remove(file)
+	}
+	return e
+}
+
+func (s *Server) verifyOTP(name, code string, revision uint64) error {
+	return s.store.Update(func(d *model.State) error {
+		u := d.Users[name]
+		if u.Disabled || u.MFA == "" || u.Revision != revision {
+			return errAuth
+		}
+		if step, ok := secure.VerifyCode(u.MFA, code, u.LastStep, time.Now()); ok {
+			u.LastStep = step
+		} else {
+			idx := slices.Index(u.Recovery, secure.Digest(code))
+			if idx < 0 {
+				return errAuth
+			}
+			u.Recovery = slices.Delete(u.Recovery, idx, idx+1)
+		}
+		d.Users[name] = u
+		return nil
+	})
+}
+
+func (s *Server) login(w http.ResponseWriter, r *http.Request) (any, error) {
+	var in credential
+	if e := input(w, r, &in); e != nil {
+		return nil, e
+	}
+	key := "login:" + ip(r)
+	if !s.auth.allow(key, 12) {
+		return nil, errSlow
+	}
+	if s.demo && in.Demo {
+		in.User = demoUser
+	}
+	auditName := in.User
+	if !model.Name(auditName) {
+		auditName = "unknown"
+	}
+	ok := false
+	op := "登录"
+	defer func() { s.audit.record(auditName, ip(r), op, "", ok) }()
+	if r.URL.Path == "/api/setup" {
+		op = "初始化"
+		if e := s.setup(in); e != nil {
+			return nil, e
+		}
+	}
+	u, found := s.store.Snapshot().Users[in.User]
+	if !(s.demo && in.Demo) {
+		h := u.Password
+		if !found {
+			h = s.auth.dummy
+		}
+		if !s.auth.check(h, in.Password) || !found || u.Disabled {
+			return nil, errAuth
+		}
+		if u.MFA != "" {
+			if in.OTP == "" {
+				op = "等待动态口令"
+				ok = true
+				return map[string]bool{"needOTP": true}, nil
+			}
+			if e := s.verifyOTP(in.User, in.OTP, u.Revision); e != nil {
+				return nil, errAuth
+			}
+		}
+	}
+	if !found || u.Disabled {
+		return nil, errAuth
+	}
+	if old, yes := s.current(r, false); yes {
+		s.logout(w, old)
+	}
+	sess := s.issue(w, in.User, u)
+	s.auth.reset(key)
+	ok = true
+	return s.identity(sess), nil
+}
+
+func (s *Server) confirm(a session, password string) error {
+	if _, ok := s.valid(a.ID, false); !ok {
+		return errExpired
+	}
+	if s.demo && a.User == demoUser {
+		return nil
+	}
+	key := "step:" + a.User
+	if !s.auth.allow(key, 8) {
+		return errSlow
+	}
+	if !s.auth.check(s.store.Snapshot().Users[a.User].Password, password) {
+		return errAuth
+	}
+	s.auth.reset(key)
+	if _, ok := s.valid(a.ID, false); !ok {
+		return errExpired
+	}
+	return nil
+}
+
+func (s *Server) account(w http.ResponseWriter, r *http.Request, a session) (any, error) {
+	var in struct {
+		Device      string `json:"device"`
+		Label       string `json:"label"`
+		Root        string `json:"root"`
+		Mode        string `json:"mode"`
+		Days        int    `json:"days"`
+		Action      string `json:"action"`
+		Password    string `json:"password"`
+		NewPassword string `json:"newPassword"`
+		OTP         string `json:"otp"`
+	}
+	if e := input(w, r, &in); e != nil {
+		return nil, e
+	}
+	if e := s.confirm(a, in.Password); e != nil {
+		return nil, e
+	}
+	if s.demo && a.User == demoUser && in.Action != "dav" && in.Action != "revokeDAV" {
+		return nil, errors.New("演示主账户不支持更改登录凭据，可创建测试账户体验")
+	}
+	if in.Action == "prepareMFA" {
+		if s.store.Snapshot().Users[a.User].MFA != "" {
+			return nil, errors.New("已设置动态口令")
+		}
+		a.PendingMFA = secure.NewSecret()
+		a.PendingUntil = time.Now().Add(5 * time.Minute)
+		s.auth.mu.Lock()
+		current, ok := s.auth.active[a.ID]
+		if !ok {
+			s.auth.mu.Unlock()
+			return nil, errExpired
+		}
+		current.PendingMFA = a.PendingMFA
+		current.PendingUntil = a.PendingUntil
+		s.auth.active[a.ID] = current
+		s.auth.mu.Unlock()
+		return map[string]any{"secret": a.PendingMFA}, nil
+	}
+	result := map[string]any{}
+	rotate := false
+	var updated model.Account
+	var nextPW secure.Password
+	if in.Action == "password" {
+		pw, e := secure.NewPassword(in.NewPassword)
+		if e != nil {
+			return nil, e
+		}
+		nextPW = pw
+	}
+	var validate []string
+	if in.Action == "dav" {
+		if in.Root == "" {
+			in.Root = "/"
+		}
+		if !s.store.Snapshot().Can(a.User, in.Root, model.Browse) {
+			return nil, os.ErrPermission
+		}
+		if in.Root != "/" {
+			validate = []string{in.Root}
+		}
+	}
+	update := s.store.Update
+	if in.Action == "dav" || in.Action == "revokeDAV" {
+		update = func(fn func(*model.State) error) error { return s.files.Policy(validate, true, fn) }
+	}
+	e := update(func(d *model.State) error {
+		u := d.Users[a.User]
+		if u.Revision != a.Revision || u.Disabled {
+			return errExpired
+		}
+		switch in.Action {
+		case "dav":
+			if !d.Can(a.User, in.Root, model.Browse) {
+				return os.ErrPermission
+			}
+			if in.Mode == "submit" && !d.Can(a.User, in.Root, model.Browse|model.Create) {
+				return os.ErrPermission
+			}
+			token, err := u.IssueDAV(in.Label, in.Root, in.Mode, in.Days, time.Now())
+			if err != nil {
+				return err
+			}
+			result["token"] = token
+		case "revokeDAV":
+			if in.Device == "" {
+				u.DAV = nil
+			} else {
+				index := slices.IndexFunc(u.DAV, func(t model.DAVToken) bool { return t.ID == in.Device })
+				if index < 0 {
+					return os.ErrNotExist
+				}
+				u.DAV = slices.Delete(u.DAV, index, index+1)
+			}
+		case "password":
+			u.Password = nextPW
+			u.DAV = nil
+			rotate = true
+		case "enableMFA":
+			s.auth.mu.Lock()
+			current, present := s.auth.active[a.ID]
+			s.auth.mu.Unlock()
+			if !present || u.MFA != "" || a.PendingMFA == "" || current.PendingMFA != a.PendingMFA || a.PendingUntil.Before(time.Now()) {
+				return errExpired
+			}
+			step, ok := secure.VerifyCode(a.PendingMFA, in.OTP, 0, time.Now())
+			if !ok {
+				return errAuth
+			}
+			u.DAV = nil
+			u.MFA = a.PendingMFA
+			u.LastStep = step
+			u.Recovery = nil
+			codes := make([]string, 8)
+			for i := range codes {
+				codes[i] = secure.Random(10)
+				u.Recovery = append(u.Recovery, secure.Digest(codes[i]))
+			}
+			result["recovery"] = codes
+			rotate = true
+		case "disableMFA":
+			_, ok := secure.VerifyCode(u.MFA, in.OTP, u.LastStep, time.Now())
+			if !ok && !slices.Contains(u.Recovery, secure.Digest(in.OTP)) {
+				return errAuth
+			}
+			u.DAV = nil
+			u.MFA = ""
+			u.LastStep = 0
+			u.Recovery = nil
+			rotate = true
+		case "signoutOthers":
+			rotate = true
+		default:
+			return errors.New("未知账户操作")
+		}
+		if rotate {
+			u.Revision++
+			updated = u
+		}
+		d.Users[a.User] = u
+		return nil
+	})
+	s.audit.record(a.User, ip(r), "账户安全", in.Action, e == nil)
+	if e != nil {
+		return nil, e
+	}
+	if rotate {
+		s.logout(w, a)
+		a = s.issue(w, a.User, updated)
+	}
+	result["session"] = s.identity(a)
+	return result, nil
+}

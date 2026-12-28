@@ -1,0 +1,82 @@
+# 网页接口参考
+
+本文件描述 0.1.0 自带桌面与 Go 服务之间的同源协议。它是随版本演进的内部 API。第三方文件客户端优先使用[受限 WebDAV](#webdav)。主机代理和插件使用仅限本机的 Unix 套接字，不能暴露给网页以外的调用者。
+
+## 会话约定
+
+- 正式环境使用 HTTPS。请求来自同源，不能跨站嵌入。普通 JSON 请求指定 `Content-Type: application/json`，请求体最多 64 KiB，拒绝未知字段和多个 JSON 值。原始文件和控制台数据直接用二进制请求体。
+- 非 GET/HEAD 接口携带 `X-Go-NAS: 1`。除初始化和登录外还要携带当前会话的 `X-CSRF-Token`，值取自响应里的 `csrf`。认证 Cookie 由浏览器保管。会话轮换后重新获取身份数据。后台查询可用 `X-Background: 1`，避免延长空闲计时。
+- 成功的 JSON 接口通常返回 200。错误体为 `{"error":"说明"}`。文件、终端流与 WebDAV 各自使用相应的响应格式。路径用 URL 查询参数或 JSON 字符串传递，采用 UTF-8，查询参数只编码一次。
+- 密码、令牌和一次性口令只放请求体或认证头。不要把 Cookie、完整请求日志、实际密码或恢复码写入仓库或诊断报告。
+
+| 方法和路径 | 输入及行为 |
+| --- | --- |
+| `GET /api/session` | 返回 `demo, setup, version`，已登录时还包含 `user, role, csrf, mfa, dav, devices` |
+| `POST /api/setup` | 首次配置时提交 `user, password, token`。token 从可信本机控制台取得 |
+| `POST /api/login` | `user, password`。若返回 `needOTP`，下一次提交同时带 `otp`。`demo:true` 仅限本地演示 |
+| `GET /api/ping`、`POST /api/logout` | 检查会话、注销当前设备 |
+| `POST /api/account` | `action, password` 加操作字段。支持 `password`（newPassword）、`prepareMFA`、`enableMFA`（otp）、`disableMFA`（otp）、`signoutOthers`、`dav`（label, root, mode, days）、`revokeDAV`（可选 device） |
+| `GET /api/overview` | 授权卷、主机名及近期事件。管理员另有告警，管理员和观察员有主机指标 |
+| `GET /api/events` | 最近活动。管理员查看全局，其他账户查看自身 |
+
+## 文件接口
+
+| 方法及路径 | 主要参数或行为 |
+| --- | --- |
+| `GET /api/stat` | `path` 获取单项元数据，包含 `path, name, dir, size, modified, etag, rights` |
+| `GET /api/files` | `path, paged=1`，续页带 `cursor`，返回 `current, items, next`。缺少 next 表示本次结束 |
+| `GET /api/search` | `path, q`，返回 `items, limited` |
+| `GET /api/trash` | `paged=1, cursor`，返回 `items, next`。管理员可见其他人的回收项 |
+| `GET /api/content` 或 `HEAD` | `path, etag`，可选 `inline=1`。支持范围请求。HTML、SVG 等主动内容始终按下载处理 |
+| `GET /api/archive` | `path, etag`，目录 ZIP 流。连接中断时应丢弃不完整结果 |
+| `PUT /api/files` | `path` 和原始内容。无 `etag` 时只新建，显式传入原始版本才可更新。可提供 `sha256` |
+| `POST /api/files` | `action` 为 `mkdir, move, copy, trash, restore, purge, sha256`。移动和复制使用 `path, to` 指定完整路径。涉及已有对象时传 `etag`。还原和永久删除使用回收项 `id`，后者另需 `confirm` 和当前账户 `password` |
+
+网页返回的 `etag` 是应用版本标识。JSON 和查询中传原值。HTTP 标准响应头中的 ETag 带引号。目录有增删或授权变化时，游标可能失效。遇到冲突从第一页重新开始。未分页的兼容接口对超大目录有限制。
+
+### 分块上传
+
+仅在发起请求的 Web 会话内有效，临时数据不出现在普通文件列表中。每次提交顺序的一块，不能跳过、并发追加或覆盖。块大小由 `chunk` 返回，当前为 8388608 字节，最后一块用实际剩余长度。空文件使用普通 PUT。
+
+1. `POST /api/uploads` 发送 `{"action":"begin","path":"/local/example.bin","size":16777230}`。返回 `id, path, size, chunk, offset, prefix, updated`。对同一会话和同一路径的相同长度重复调用会取得现有进度。
+2. `PUT /api/uploads?id=…&offset=…` 发送带准确 Content-Length 的原始分块。`X-Chunk-SHA256` 为本块的 64 位小写十六进制摘要，`X-Upload-Prefix` 为上次确认的 prefix。起点是 32 个零字节。每块确认后，新的 prefix 为上次的 32 字节原值与本块的 32 字节 SHA-256 摘要拼接后的 SHA-256。该指纹用于检测重选文件时内容是否连续。
+3. 重新选择文件须重新计算已确认的本地前缀，一致后才从 offset 续传。服务端在完成时另返回整个文件的 `sha256`。客户端错过响应时先用 `GET /api/uploads?id=…` 询问进度或回执，再决定是否重试。确认回执不能代替本地源文件的独立摘要。
+4. `GET /api/uploads` 列出此会话的未完成任务。`POST /api/uploads` 发送 `{"action":"cancel","id":"任务编号"}` 仅丢弃未发布的暂存内容。登出、过期、服务重启或失去有效权限后不能继续原任务。
+
+## 管理员接口
+
+变更管理操作通常需要在 JSON 顶层传入当前管理员 `password`。生产主机的破坏性操作应从网页逐项复核后执行。不要自动确认或重试格式化、强制关机或删除。
+
+| 接口 | 功能 |
+| --- | --- |
+| `GET /api/policy` | 返回安全过滤后的用户、组、规则和 `revision` |
+| `POST /api/policy` | 使用上次读取的 `revision`、`action` 和对应字段。支持 `addGroup, removeGroup, addUser, updateUser, resetPassword, clearMFA, revokeApps, rule, removeRule` |
+| `GET /api/access` | `user` 为用户名或 `plugin:ID`，`path` 为虚拟路径。返回 `effective, granted, denied, matches, pinned` 及可能的 `missingBrowse` 等解释 |
+| `GET /api/host` | `op=inventory, services, smart, logs, vms` 之一，单项查询增加 `name` |
+| `POST /api/host` | `request.op` 为 `plan, commit, mount, service, vm`。预览使用 `name, level, disks`，提交绑定同一会话与未过期的 `token, confirm`。后四类操作必须验密 |
+| `GET /api/plugins`、`GET /api/report?id=…` | 插件运行状态及授权信息、当前代次的详细结果 |
+| `POST /api/plugins` | `id` 为 `index, dedup, verify`，`action` 为 `save, start, stop, remove, run`，另有 verify 专用 `accept`。保存传 `grant`，包含 `source, output, enabled, interval`。接受基线必须传当前报告 `scan`。除 run 以外需验密 |
+| `GET /api/downloads`、`POST /api/downloads` | 列出任务。`action=add` 提交 `url, path, sha256`，`action=cancel` 提供任务 `id` |
+| `POST /api/install` | 传 `path, password, vm`。vm 包含 `name, cpus, memory, disk, network, sha256`。内存单位 MiB，磁盘单位 GiB |
+| `POST /api/console` | `kind=ssh` 使用 `name, cols, rows`，`kind=vnc` 使用受管客户机名称。验密后返回会话专属 `id` |
+| `GET /api/stream`、`POST /api/input`、`POST /api/disconnect` | 查询参数 `id`。前者为唯一输出流，输入按顺序发送最多 64 KiB 的原始字节。终端尺寸通过 `size=列数x行数` 调整 |
+
+路径权限的 `rule` 包含 `subject, path, allow, deny, selfOnly`。允许与拒绝使用位掩码，浏览 1，读取 2，新建 4，修改 8，删除 16。详见[权限算法](ARCHITECTURE.md)。系统服务 action 为 `start, stop, restart, enable, disable`。虚拟机支持 `start, shutdown, reboot, destroy, eject, delete`。
+
+### 常见错误
+
+| 状态 | 建议处理 |
+| --- | --- |
+| 400 | 格式、拒绝条件、摘要或实际主机操作出错。读清原因再操作 |
+| 401 / 403 | 登录过期、认证失败、令牌或权限不足。重新检查实际授权 |
+| 404 | 对象、系统组件不存在，或数据卷尚未安全发布 |
+| 409 | 名称、版本、固定路径或分块进度冲突，先刷新 |
+| 413 / 507 | 超过大小、数量、深度限制或可用空间不足 |
+| 429 | 认证请求过多，稍后重试 |
+| 504 | 超时，先查询真实状态。超时不能证明服务端没有执行 |
+
+## WebDAV
+
+入口 `/dav/` 使用 Basic 认证，填写 NAS 用户名和每设备单独的应用令牌。正式部署只通过验证过的 TLS 使用。根目录映射到该设备的 `root`，`read`、`submit`、`inherit` 与账户 ACL 共同限制方法和文件范围。
+
+支持 OPTIONS、有限深度 PROPFIND（0 或 1）、GET、HEAD、PUT、MKCOL、COPY、MOVE、DELETE。COPY 和 MOVE 的 Destination 限同一授权根，不覆盖已存在的目标。DELETE 进回收站。客户端宜用 `If-Match` 或 `If-None-Match` 保护写入。此为保守的文件操作子集，不实现 LOCK/UNLOCK、自定义属性、无限深度遍历或完整协同编辑协议。

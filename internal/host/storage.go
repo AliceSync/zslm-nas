@@ -1,0 +1,444 @@
+package host
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/AliceSync/go-nas/internal/local"
+	"github.com/AliceSync/go-nas/internal/secure"
+)
+
+type Machine struct {
+	r                   runner
+	db, volumes, images string
+	uid, gid            int
+	plans               planner
+	storageMu           sync.Mutex
+	identityIssues      sync.Map // volume name -> safe diagnostic from the last probe
+	vmMu                sync.Mutex
+	registry            local.Registry
+}
+
+func NewMachine(uid, gid int) *Machine {
+	return &Machine{r: commands{}, registry: local.Registry(local.RuntimeDir), uid: uid, gid: gid, db: "/var/lib/go-nas-agent", volumes: "/srv/go-nas", images: "/var/lib/libvirt/images/go-nas"}
+}
+
+func (m *Machine) Do(ctx context.Context, v Request) (Reply, error) {
+	switch v.Op {
+	case "health":
+		vs, e := m.records()
+		return Reply{Arrays: readArrays(), Volumes: vs}, e
+	case "inventory":
+		disks, e := readDisks(ctx, m.r)
+		if e != nil {
+			return Reply{}, e
+		}
+		vs, e := m.records()
+		f := features()
+		return Reply{Disks: disks, Arrays: readArrays(), Volumes: vs, Features: &f}, e
+	case "plan", "commit", "mount":
+		if !m.storageMu.TryLock() {
+			return Reply{}, errors.New("另一个存储任务正在进行")
+		}
+		defer m.storageMu.Unlock()
+		return m.storage(ctx, v)
+	case "smart":
+		return smart(ctx, m.r, v.Name)
+	case "services", "logs", "service", "plugin":
+		return manage(ctx, m.r, v)
+	case "vms", "vm":
+		return m.vmAction(ctx, v)
+	default:
+		return Reply{}, errors.New("未知的主机操作")
+	}
+}
+
+func (m *Machine) recordFile(name string) string {
+	return filepath.Join(m.db, "array-"+name+".json")
+}
+func (m *Machine) records() ([]Volume, error) {
+	files, err := filepath.Glob(m.recordFile("*"))
+	if err != nil {
+		return nil, err
+	}
+	var out []Volume
+	for _, file := range files {
+		var v Volume
+		if err = secure.Load(file, &v); err != nil {
+			return nil, err
+		}
+		if !volumeName.MatchString(v.Name) || v.Name == "local" || m.recordFile(v.Name) != file {
+			return nil, errors.New("阵列记录无效")
+		}
+		point := filepath.Join(m.volumes, v.Name)
+		num, mounted := mountInfo(point)
+		data, statErr := os.Lstat(filepath.Join(point, "data"))
+		v.Mounted = mounted && num != "" && statErr == nil && v.Stage == "ready" && m.registry.Match(v.Name, data, m.uid, m.gid)
+		v.IdentityIssue = ""
+		if issue, ok := m.identityIssues.Load(v.Name); ok {
+			v.IdentityIssue = issue.(string)
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+func absent(names ...string) error {
+	for _, name := range names {
+		if _, e := os.Lstat(name); !errors.Is(e, fs.ErrNotExist) {
+			return fmt.Errorf("目标 %s 已存在或无法确认", filepath.Base(name))
+		}
+	}
+	return nil
+}
+
+func (m *Machine) storage(ctx context.Context, req Request) (Reply, error) {
+	if req.Op == "mount" {
+		if !volumeName.MatchString(req.Name) || req.Name == "local" {
+			return Reply{}, errPlan
+		}
+		var v Volume
+		if e := secure.Load(m.recordFile(req.Name), &v); e != nil {
+			return Reply{}, e
+		}
+		if v.Name != req.Name {
+			return Reply{}, errPlan
+		}
+		return Reply{}, m.attach(ctx, v)
+	}
+	if !features().RAID {
+		return Reply{}, errors.New("缺少 mdadm、e2fsprogs 或 util-linux")
+	}
+	devices, e := readDisks(ctx, m.r)
+	if e != nil {
+		return Reply{}, e
+	}
+	var plan Plan
+	if req.Op == "plan" {
+		plan, e = m.plans.preview(req, devices, time.Now())
+	} else {
+		plan, e = m.plans.consume(req, devices, time.Now())
+	}
+	if e != nil {
+		return Reply{}, e
+	}
+	if e = absent(m.recordFile(plan.Name), filepath.Join(m.volumes, plan.Name), "/dev/md/gn_"+plan.Name); e != nil {
+		return Reply{}, e
+	}
+	for _, d := range plan.Disks {
+		if e = checkDrive(ctx, m.r, d); e != nil {
+			return Reply{}, fmt.Errorf("%s 检查失败：%w", d.Name, e)
+		}
+	}
+	if req.Op == "plan" {
+		return Reply{Plan: &plan}, nil
+	}
+	if ctx.Err() != nil {
+		return Reply{}, ctx.Err()
+	}
+	// Never let a browser disconnect interrupt an already authorized format.
+	op, done := context.WithTimeout(context.Background(), 30*time.Minute)
+	defer done()
+	return Reply{}, m.create(op, plan)
+}
+
+func arguments(plan Plan) []string {
+	name := "gn_" + plan.Name
+	args := []string{"--create", "/dev/md/" + name, "--metadata=1.2", "--name=" + name, "--level=" + plan.Level, "--raid-devices=" + strconv.Itoa(len(plan.Disks))}
+	for _, d := range plan.Disks {
+		args = append(args, "/dev/"+d.Name)
+	}
+	return args
+}
+
+func matches(a Array, p Plan) bool {
+	candidate := Volume{Level: p.Level, Disks: p.Disks, UUID: a.UUID, Stage: "formatted"}
+	if !mdName.MatchString(a.Device) || !uuid.MatchString(a.UUID) || mountCandidate(candidate, a) != nil {
+		return false
+	}
+	for i, d := range p.Disks {
+		if d.Name != a.Disks[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func createdArray(ctx context.Context, p Plan) (Array, error) {
+	t := time.NewTicker(200 * time.Millisecond)
+	defer t.Stop()
+	end := time.NewTimer(20 * time.Second)
+	defer end.Stop()
+	for {
+		for _, a := range readArrays() {
+			if !matches(a, p) {
+				continue
+			}
+			if _, e := os.Stat("/dev/" + a.Device); e == nil {
+				return a, nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return Array{}, ctx.Err()
+		case <-end.C:
+			return Array{}, errors.New("未找到成员完全匹配的新阵列，已停止格式化")
+		case <-t.C:
+		}
+	}
+}
+
+func (m *Machine) create(ctx context.Context, p Plan) error {
+	v := Volume{Name: p.Name, Level: p.Level, Disks: p.Disks, Stage: "creating", Created: time.Now().UTC()}
+	file := m.recordFile(p.Name)
+	if e := secure.Save(file, v); e != nil {
+		return e
+	}
+	// Check kernel disk generation again at the last possible point.
+	for _, d := range p.Disks {
+		if diskField(d.Name, "diskseq") != d.Sequence || diskField(d.Name, "dev") != d.Device || !empty("/sys/class/block/"+d.Name+"/holders") {
+			return errPlan
+		}
+	}
+	log.Printf("creating RAID%s volume %s using %d disks", p.Level, p.Name, len(p.Disks))
+	if _, e := m.r.run(ctx, 2*time.Minute, nil, mdadm, arguments(p)...); e != nil {
+		return fmt.Errorf("创建失败，保留恢复记录：%w", e)
+	}
+	a, e := createdArray(ctx, p)
+	if e != nil {
+		return e
+	}
+	v.UUID = a.UUID
+	v.Stage = "assembled"
+	if e = secure.Save(file, v); e != nil {
+		return e
+	}
+	dev := "/dev/" + a.Device
+	if e = noSignatures(ctx, m.r, dev); e != nil {
+		return e
+	}
+	if !generationUnchanged(p.Disks) || diskField(a.Device, "md/uuid") != v.UUID || !empty("/sys/class/block/"+a.Device+"/holders") {
+		return errPlan
+	}
+	if _, e = m.r.run(ctx, 20*time.Minute, nil, mkfs, "-q", "-E", "nodiscard", "-m", "1", "-L", v.Name, dev); e != nil {
+		return fmt.Errorf("格式化未完成，禁止自动重试：%w", e)
+	}
+	v.FSID, e = m.ext4ID(ctx, dev)
+	if e != nil {
+		return e
+	}
+	v.Stage = "formatted"
+	if e = secure.Save(file, v); e != nil {
+		return e
+	}
+	return m.attach(ctx, v)
+}
+
+func (m *Machine) ext4ID(ctx context.Context, dev string) (string, error) {
+	b, e := m.r.run(ctx, 15*time.Second, nil, blkid, "-p", "-o", "export", dev)
+	if e != nil {
+		return "", e
+	}
+	var id, kind string
+	seenID, seenType := false, false
+	for _, line := range strings.Split(string(b), "\n") {
+		k, v, _ := strings.Cut(line, "=")
+		switch k {
+		case "UUID":
+			if seenID {
+				return "", errors.New("文件系统 UUID 信息重复")
+			}
+			seenID, id = true, v
+		case "TYPE":
+			if seenType {
+				return "", errors.New("文件系统类型信息重复")
+			}
+			seenType, kind = true, v
+		}
+	}
+	if kind != "ext4" || !uuid.MatchString(id) {
+		return "", errors.New("无法验证 ext4 文件系统身份")
+	}
+	return id, nil
+}
+
+// mountInfo returns an empty device for an existing but unsafe mount.
+func mountInfo(dir string) (string, bool) {
+	b, e := os.ReadFile("/proc/self/mountinfo")
+	if e != nil {
+		return "", true
+	}
+	return parseMounts(string(b), dir)
+}
+func parseMounts(data, dir string) (string, bool) {
+	found := false
+	dev := ""
+	for _, line := range strings.Split(data, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 5 || fields[4] != dir {
+			continue
+		}
+		if found || len(fields) < 10 {
+			return "", true
+		}
+		found = true
+		flags := strings.Split(fields[5], ",")
+		if fields[3] == "/" && strings.Contains(line, " - ext4 ") && slices.Contains(flags, "nodev") && slices.Contains(flags, "nosuid") && slices.Contains(flags, "noexec") && slices.Contains(flags, "rw") {
+			dev = fields[2]
+		}
+	}
+	return dev, found
+}
+
+// A last-resort udev assembly may expose the correct UUID with missing
+// members. It must not automatically turn into a new writable mount.
+func mountCandidate(v Volume, a Array) error {
+	if a.UUID != v.UUID || a.Level != "raid"+v.Level || len(a.Disks) != len(v.Disks) || a.Size <= 0 || !a.WritableState() {
+		return errors.New("阵列未就绪或成员不完整，拒绝挂载")
+	}
+	if a.Degraded < 0 || a.Degraded != 0 && !(v.Stage == "formatted" && a.Degraded == 1 && (a.Sync == "recover" || a.Sync == "resync")) {
+		return errors.New("阵列降级或状态未知，请先核实所有成员并完成恢复")
+	}
+	return nil
+}
+
+var errFSID = errors.New("ext4 文件系统 UUID 已改变，拒绝挂载")
+
+func (m *Machine) attach(ctx context.Context, v Volume) error {
+	v.IdentityIssue = ""
+	err := m.attachVolume(ctx, v)
+	switch {
+	case errors.Is(err, errIdentity), errors.Is(err, errFSID):
+		m.identityIssues.Store(v.Name, err.Error())
+	case err == nil:
+		m.identityIssues.Delete(v.Name)
+	}
+	return err
+}
+
+func (m *Machine) attachVolume(ctx context.Context, v Volume) error {
+	if !volumeName.MatchString(v.Name) || v.Name == "local" || !uuid.MatchString(v.UUID) || !uuid.MatchString(v.FSID) || (v.Stage != "formatted" && v.Stage != "ready") {
+		return errors.New("阵列未安全完成初始化，禁止自动续写，请对照恢复文档")
+	}
+	var selected Array
+	name := ""
+	for _, a := range readArrays() {
+		if a.UUID == v.UUID && a.Level == "raid"+v.Level {
+			if name != "" {
+				return errors.New("发现重复的阵列 UUID")
+			}
+			if err := mountCandidate(v, a); err != nil {
+				return err
+			}
+			selected = a
+			name = a.Device
+		}
+	}
+	if !mdName.MatchString(name) {
+		return errors.New("内核尚未组装该 UUID 的阵列")
+	}
+	members, e := m.currentMembers(ctx, v, selected)
+	if e != nil {
+		return e
+	}
+	dev := "/dev/" + name
+	id, e := m.ext4ID(ctx, dev)
+	if e != nil {
+		return e
+	}
+	if id != v.FSID {
+		return errFSID
+	}
+	number := diskField(name, "dev")
+	if !deviceNumber.MatchString(number) {
+		return errPlan
+	}
+	dir := filepath.Join(m.volumes, v.Name)
+	if e = os.Mkdir(dir, 0755); e != nil && !errors.Is(e, fs.ErrExist) {
+		return e
+	}
+	fi, e := os.Lstat(dir)
+	if e != nil || !fi.IsDir() || fi.Mode().Perm()&0022 != 0 || fi.Sys().(*syscall.Stat_t).Uid != 0 {
+		return errors.New("挂载点不安全")
+	}
+	if _, mounted := mountInfo(dir); !mounted {
+		if !empty(dir) || !generationUnchanged(members) || diskField(name, "md/uuid") != v.UUID {
+			return errPlan
+		}
+		if _, e = m.r.run(ctx, 60*time.Second, nil, mount, "-i", "-t", "ext4", "-o", "rw,nodev,nosuid,noexec", dev, dir); e != nil {
+			return e
+		}
+	}
+	if device, ok := mountInfo(dir); !ok || device != number || !generationUnchanged(members) || diskField(name, "md/uuid") != v.UUID {
+		return errors.New("挂载身份或选项不符")
+	}
+	data := filepath.Join(dir, "data")
+	if v.Stage == "formatted" {
+		if e = os.Mkdir(data, 0700); e != nil && !errors.Is(e, fs.ErrExist) {
+			return e
+		}
+		dataInfo, err := os.Lstat(data)
+		rootInfo, rootErr := os.Lstat(dir)
+		if err != nil || rootErr != nil || !dataInfo.IsDir() || !empty(data) || dataInfo.Sys().(*syscall.Stat_t).Dev != rootInfo.Sys().(*syscall.Stat_t).Dev {
+			return local.ErrVolume
+		}
+		fd, e := syscall.Open(data, syscall.O_DIRECTORY|syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+		if e != nil {
+			return e
+		}
+		defer syscall.Close(fd)
+		if e = syscall.Fchown(fd, m.uid, m.gid); e != nil {
+			return e
+		}
+		if e = syscall.Fchmod(fd, 0700); e != nil {
+			return e
+		}
+		if e = syscall.Fsync(fd); e != nil {
+			return e
+		}
+		v.Stage = "ready"
+		if e = secure.Save(m.recordFile(v.Name), v); e != nil {
+			return e
+		}
+	}
+	fi, e = os.Lstat(data)
+	if e != nil || !fi.IsDir() || int(fi.Sys().(*syscall.Stat_t).Uid) != m.uid || fi.Mode().Perm() != 0700 {
+		return errors.New("卷数据目录身份或权限错误")
+	}
+	return m.registry.Publish(m.volumes, v.Name, m.uid, m.gid)
+}
+
+// Restore never creates arrays or filesystems. Debian's mdadm/udev assembles
+// arrays. Only an exact pair of recorded MD and filesystem UUIDs is mounted.
+func (m *Machine) Restore(ctx context.Context) {
+	m.storageMu.Lock()
+	defer m.storageMu.Unlock()
+	if files, e := filepath.Glob(m.vmRecord("*")); e == nil && len(files) > 0 {
+		if _, e = m.imageRoot(false); e != nil {
+			log.Printf("VM image permissions: %v", e)
+		}
+	}
+	if e := m.registry.Publish(m.volumes, "local", m.uid, m.gid); e != nil {
+		log.Printf("local volume not available: %v", e)
+	}
+	list, e := m.records()
+	if e != nil {
+		log.Print(e)
+		return
+	}
+	for _, v := range list {
+		if e = m.attach(ctx, v); e != nil {
+			log.Printf("volume %s not restored: %v", v.Name, e)
+		}
+	}
+}

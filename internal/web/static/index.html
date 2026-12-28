@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#f2fbff">
+  <title>Go NAS · 晴海</title>
+  <link rel="icon" href="/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="preload" as="image" href="/coast.png">
+  <script type="module" src="/desktop.js"></script>
+</head>
+<body>
+  <div id="wall"></div>
+  <div id="login"></div>
+  <div id="desktop" hidden>
+    <header id="bar"></header>
+    <main id="area" aria-label="桌面">
+      <nav id="shortcuts" aria-label="桌面应用"></nav>
+    </main>
+    <nav id="dock" aria-label="程序坞"></nav>
+    <div id="popup" hidden></div>
+  </div>
+  <div id="notices" role="status" aria-live="polite"></div>
+  <noscript>Go NAS 桌面需要启用 JavaScript。所有脚本均随服务离线提供。</noscript>
+</body>
+</html>

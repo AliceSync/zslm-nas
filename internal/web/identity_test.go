@@ -1,0 +1,121 @@
+package web
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha1"
+	"encoding/base32"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Use the temporarily enrolled secret exactly as an authenticator would.
+func authenticator(t *testing.T, secret string) string {
+	t.Helper()
+	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := hmac.New(sha1.New, key)
+	h.Write(binary.BigEndian.AppendUint64(nil, uint64(time.Now().Unix()/30)))
+	code := h.Sum(nil)
+	offset := code[len(code)-1] & 15
+	return fmt.Sprintf("%06d", (binary.BigEndian.Uint32(code[offset:])&0x7fffffff)%1000000)
+}
+
+func TestEnrollmentRecoveryAndRevocation(t *testing.T) {
+	s, ts, b := fixture(t, true)
+	other := makeBrowser(t, ts)
+	login := credential{User: "tester", Password: testPW}
+	other.call(200, "POST", "/api/login", login)
+	account := func(name, otp string) map[string]any {
+		return parse(t, b.call(200, "POST", "/api/account", map[string]string{"action": name, "password": testPW, "otp": otp}))
+	}
+	secret := account("prepareMFA", "")["secret"].(string)
+	login.OTP = authenticator(t, secret)
+	enrolled := account("enableMFA", login.OTP)
+	codes := enrolled["recovery"].([]any)
+	if len(codes) != 8 {
+		t.Fatal("missing one-time recovery codes")
+	}
+	b.csrf = enrolled["session"].(map[string]any)["csrf"].(string)
+	other.call(401, "GET", "/api/overview", nil)
+	other.call(401, "POST", "/api/login", login) // already used during enrollment
+	login.OTP = ""
+	if parse(t, other.call(200, "POST", "/api/login", login))["needOTP"] != true {
+		t.Fatal("OTP not required")
+	}
+	other.call(401, "GET", "/api/overview", nil)
+	login.OTP = codes[0].(string)
+	other.call(200, "POST", "/api/login", login)
+	makeBrowser(t, ts).call(401, "POST", "/api/login", login)
+	if len(s.store.Snapshot().Users["tester"].Recovery) != 7 {
+		t.Fatal("recovery code not consumed")
+	}
+	tok := account("dav", "")["token"].(string)
+	b.dav = tok
+	b.call(207, "PROPFIND", "/dav/", nil, "Depth", "0")
+	changed := parse(t, b.call(200, "POST", "/api/account", map[string]string{"action": "password", "password": testPW, "newPassword": testPW + " updated"}))
+	b.csrf = changed["session"].(map[string]any)["csrf"].(string)
+	b.call(401, "PROPFIND", "/dav/", nil, "Depth", "0")
+	other.call(401, "GET", "/api/overview", nil)
+	b.call(200, "GET", "/api/ping", nil)
+	events := string(b.call(200, "GET", "/api/events", nil))
+	for _, v := range []string{tok, secret, testPW, login.OTP} {
+		if strings.Contains(events, v) {
+			t.Fatal("secret in audit data")
+		}
+	}
+}
+
+func TestAuditSurvivesDamagedAndOversizeLines(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "audit.jsonl")
+	if e := os.WriteFile(p, []byte(strings.Repeat("{", 140000)+"\ninvalid\n"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	log := audit{file: p}
+	log.record("test", "local", "read\n\u202e", strings.Repeat("<", 1<<16), false)
+	log.record("admin", "local", "ready", "local", true)
+	next := audit{file: p}
+	if e := next.load(); e != nil {
+		t.Fatal(e)
+	}
+	out := next.list("admin", true, 10)
+	if len(out) != 2 || out[0].Action != "ready" || len(out[1].Target) > 4500 || strings.ContainsAny(out[1].Action, "\n\u202e") {
+		t.Fatalf("unexpected audit results %d", len(out))
+	}
+	if len(next.list("test", false, 10)) != 1 {
+		t.Fatal("non-admin event visibility")
+	}
+}
+
+func TestTransferDeadlineAndRevocation(t *testing.T) {
+	calls := 0
+	active := true
+	f := flow{ctx: context.Background(), deadline: func(next time.Time) error {
+		if next.Before(time.Now().Add(time.Minute)) {
+			t.Error("deadline too short")
+		}
+		calls++
+		return nil
+	}, authorize: func() bool { return active }, stop: time.Now().Add(time.Hour)}
+	if f.allow() != nil || f.allow() != nil || calls != 1 {
+		t.Fatal(calls)
+	}
+	active = false
+	f.check = time.Now().Add(-time.Second)
+	if !errors.Is(f.allow(), os.ErrPermission) {
+		t.Fatal("continued after revocation")
+	}
+	active = true
+	f.stop = time.Now().Add(-time.Second)
+	if !errors.Is(f.allow(), os.ErrPermission) {
+		t.Fatal("continued after expiry")
+	}
+}

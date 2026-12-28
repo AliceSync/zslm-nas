@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 148 113">
+<defs>
+<linearGradient id="f" x1="0" x2=".2" y2="1"><stop stop-color="#fff"/><stop offset=".66" stop-color="#f8fbff"/><stop offset="1" stop-color="#cee4fe"/></linearGradient>
+<linearGradient id="s" x1="0" x2=".5" y2=".95"><stop stop-color="#c8e6ff"/><stop offset="1" stop-color="#719ed8"/></linearGradient>
+<linearGradient id="d" x1=".5" y1="0" x2=".5" y2="1"><stop stop-color="#758eb6"/><stop offset=".06" stop-color="#475e86"/><stop offset="1" stop-color="#263d67"/></linearGradient>
+<linearGradient id="cap" x1=".3" y1="0" x2=".7" y2=".9"><stop stop-color="#e5f6ff"/><stop offset="1" stop-color="#fff"/></linearGradient>
+<radialGradient id="shadow"><stop stop-color="#4679c0" stop-opacity=".34"/><stop offset="1" stop-color="#6196cf" stop-opacity="0"/></radialGradient>
+<g id="slot"><rect width="11" height="43" rx="2.7" fill="url(#d)" stroke="#19365a"/><path d="M3 6v20" stroke="#7893bd" stroke-linecap="round"/><rect x="3" y="34" width="5" height="3" rx="1" fill="#71fbce"/></g>
+</defs>
+<ellipse cx="77" cy="95" rx="72" ry="17" fill="url(#shadow)"/>
+<path d="M30 90v6l8 2 2-6M90 94v7h9l3-2v-8" fill="#7791b5"/>
+<path d="M18 32q0-6 7-9L48 13q4-2 9-2l64 5q8 0 8 8l-1 52q0 7-6 10L99 98 27 86Z" fill="url(#s)" stroke="#80abdc" stroke-width=".7"/>
+<path d="M20 26Q21 24 28 22L48 13q4-2 9-2l64 5q4 0 6 3l-26 13Z" fill="url(#cap)"/>
+<path d="M25 23q-7 0-7 8v50q0 9 8 10l67 8q10 1 10-9V39q0-8-7-9Z" fill="url(#f)" stroke="#acc5eb" stroke-width=".9"/>
+<g transform="matrix(1 .105 0 1 25 32)">
+<rect width="55" height="49" rx="5" fill="#1c3559"/>
+<use href="#slot" x="2.6" y="3"/><use href="#slot" x="15.5" y="3"/><use href="#slot" x="28.5" y="3"/><use href="#slot" x="41.4" y="3"/>
+<circle cx="65" cy="7" r="4.7" fill="#91b3de"/><circle cx="65" cy="7" r="3.4" fill="white"/><circle cx="65" cy="7" r="1.5" fill="#57a6fc"/>
+<path d="M63 19h4m-4 5h4" stroke="#4dcfab" stroke-width="2.6" stroke-linecap="round"/>
+<rect x="61" y="38" width="8" height="4" rx="1" fill="#536c97"/>
+<path d="M5 53h43" stroke="#94b1d8" stroke-width="1.5" stroke-dasharray="1.2 1.8"/>
+</g>
+<g stroke="#648abb" stroke-width="1.2" opacity=".8"><path d="m109 72 13-6m-13 10 13-6m-13 10 13-6m-13 10 13-6"/></g>
+<path fill="#fff" d="M14 8q0 10-10 11 10 0 10 10 0-10 10-10Q14 18 14 8Zm117 24q0 7-7 8 7 0 7 7 1-7 8-7-7-1-8-8Z"/>
+<path fill="#ffbd47" d="M134 2q0 9-8 9 8 0 8 9 0-9 9-9-9 0-9-9Z"/>
+</svg>

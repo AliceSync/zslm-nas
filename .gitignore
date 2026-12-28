@@ -1,0 +1,16 @@
+/dist/
+/bin/
+/go-nas
+/.cache/
+/.local/
+/demo-data/
+*.test
+*.out
+*.deb
+*.pem
+*.key
+*.qcow2
+*.iso
+*.raw
+.env
+.DS_Store

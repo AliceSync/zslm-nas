@@ -1,0 +1,336 @@
+import {icon,tile} from './icons.js'
+export {icon,tile}
+
+export const $=(selector,root=document)=>root.querySelector(selector)
+export const $$=(selector,root=document)=>[...root.querySelectorAll(selector)]
+export const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
+export const fmt=(n,d=1)=>Number(n||0).toLocaleString('zh-CN',{maximumFractionDigits:d})
+export const bytes=n=>{
+  n=Number(n)||0
+  if(!n)return '0 B'
+  const i=Math.min(5,Math.max(0,Math.floor(Math.log(n)/Math.log(1024))))
+  return fmt(n/1024**i,i>2?2:1)+' '+['B','KB','MB','GB','TB','PB'][i]
+}
+export const date=(d,time=true)=>{
+  if(!d||d.startsWith('0001'))return '—'
+  const y=new Date(d),pad=n=>String(n).padStart(2,'0')
+  return `${y.getFullYear()}-${pad(y.getMonth()+1)}-${pad(y.getDate())}${time?' '+pad(y.getHours())+':'+pad(y.getMinutes()):''}`
+}
+export function ago(d){
+  if(!d)return '—'
+  const sec=Math.max(0,(Date.now()-new Date(d).getTime())/1000)
+  return sec<60?'刚刚':sec<3600?Math.floor(sec/60)+' 分钟前':sec<86400?Math.floor(sec/3600)+' 小时前':date(d,false)
+}
+export function pathURL(path){return encodeURIComponent(path)}
+export function parent(path){return path.slice(0,path.lastIndexOf('/'))||'/'}
+export function join(path,name){
+  if(!name||name.includes('/')||name==='.'||name==='..')throw Error('请输入单个名称，名称不能包含 /')
+  return (path==='/'?'':path)+'/'+name
+}
+
+export const state={me:{},overview:null,apps:new Map(),windows:new Map(),layer:10}
+export const admin=()=>state.me.role==='admin'
+export const demo=()=>!!state.me.demo
+export const roleName=role=>({admin:'管理员',member:'成员',observer:'观察员'}[role]||role)
+export const needsPass=()=>!(demo()&&state.me.user==='alice')
+export const humanPath=p=>p==='/'?'我的文件':p==='/local'?'本地存储':p==='/ocean'&&demo()?'海洋存储':p.split('/').pop()
+export const paths=()=>state.overview?.volumes||[]
+export const defaultDir=()=>paths().find(v=>v.name==='ocean')?.path||paths()[0]?.path||'/'
+export const roleLabels={admin:'管理员',member:'成员',observer:'观察员'}
+
+let background=new AbortController()
+export async function signOut(){
+  background.abort()
+  try{await api('logout',{});expire()}
+  catch(e){background=new AbortController();throw e}
+}
+
+export async function api(path,body,opts={}){
+  const data=body!==undefined
+  const method=opts.method||(data?'POST':'GET')
+  const headers={'X-Go-NAS':'1','X-CSRF-Token':state.me.csrf||'',...opts.headers}
+  if(opts.background)headers['X-Background']='1'
+  if(data&&!opts.raw)headers['Content-Type']='application/json'
+  const res=await fetch('/api/'+path,{method,headers,credentials:'same-origin',body:data?(opts.raw?body:JSON.stringify(body)):undefined,signal:opts.signal||(opts.background?background.signal:undefined),keepalive:!!opts.keepalive})
+  if(!res.ok){
+    let msg
+    try{msg=(await res.json()).error}catch{}
+    if(res.status===401&&msg?.includes('登录已失效'))expire()
+    const error=Error(msg||'请求失败 · HTTP '+res.status)
+    error.status=res.status
+    throw error
+  }
+  if(opts.response)return res
+  return res.json()
+}
+let expired=false
+export function expire(){
+  if(expired)return
+  expired=true
+  background.abort()
+  sessionStorage.setItem('loggedOut','1')
+  location.reload()
+}
+export const hostInfo=(op,name='')=>api('host?op='+op+'&name='+encodeURIComponent(name))
+export const hostAction=(request,password='')=>api('host',{request,password})
+export function notice(text,error=false){
+  const el=document.createElement('div')
+  el.className='toast'+(error?' bad':'')
+  el.innerHTML=icon(error?'warn':'circle',18)+'<span>'+esc(text)+'</span>'
+  $('#notices').append(el)
+  setTimeout(()=>el.remove(),error?6200:3300)
+}
+export async function attempt(fn){try{return await fn()}catch(e){if(e.name!=='AbortError')notice(e.message||'操作失败',true)}}
+export function action(text,name,glyph='',kind='',extras=''){
+  return `<button type="button" data-act="${name}" class="btn ${kind}" ${extras}>${glyph?icon(glyph,16):''}${esc(text)}</button>`
+}
+export function tool(glyph,title,name,extras=''){
+  return `<button class="tool" type="button" title="${esc(title)}" aria-label="${esc(title)}" data-act="${name}" ${extras}>${icon(glyph)}</button>`
+}
+export const empty=(text,ico='folder',detail='')=>`<div class="empty">${icon(ico,35)}<strong>${esc(text)}</strong>${detail?'<span>'+esc(detail)+'</span>':''}</div>`
+export const loading=()=>'<div class="empty"><span class="spin"></span>正在读取…</div>'
+export const badge=(label,color='blue')=>`<span class="badge ${color}">${esc(label)}</span>`
+export const pill=(label,color='green')=>`<span class="badge ${color}"><i></i>${esc(label)}</span>`
+export const hint=(text,type='info')=>`<div class="hint ${type}">${icon(type==='warning'?'warn':'info',17)}<span>${esc(text)}</span></div>`
+export function field(label,name,value='',type='text',extra=''){
+  const auto=type==='password'?'autocomplete="new-password"':'autocomplete="off"'
+  return `<label class="field"><span>${esc(label)}</span><input name="${name}" type="${type}" value="${esc(value)}" ${auto} ${extra}></label>`
+}
+export function select(label,name,choices,selected='',extra=''){
+  return `<label class="field"><span>${esc(label)}</span><select name="${name}" ${extra}>${Object.entries(choices).map(([k,v])=>`<option value="${esc(k)}" ${selected===k?'selected':''}>${esc(v)}</option>`).join('')}</select></label>`
+}
+export const check=(text,name,on=false,value='yes',extra='')=>`<label class="check"><input type="checkbox" name="${name}" value="${esc(value)}" ${on?'checked':''} ${extra}>${esc(text)}</label>`
+export const passField=()=>needsPass()?`<input hidden type="text" autocomplete="username" value="${esc(state.me.user)}"><label class="field"><span>确认当前账户密码</span><input type="password" name="password" autocomplete="current-password" required maxlength="256"></label>`:''
+export const strongField=(label='设置密码')=>field(label,'newPassword','','password','required minlength="12" maxlength="256" placeholder="至少 12 个字符"')
+
+// Dialog body is built only by app templates. Values from the API must be
+// escaped before interpolation. Never evaluate server-provided HTML.
+export function dialog(title,body,opts={}){
+  const dlg=document.createElement('dialog')
+  dlg.className='modal '+(opts.wide?'wide ':'')+(opts.className||'')
+  const confirm=opts.ok===undefined?'确定':opts.ok
+  dlg.innerHTML=`<form>
+    <header><h2>${esc(title)}</h2>${tool('close','关闭','close')}</header>
+    <section>${body}${opts.pass?passField():''}</section>
+    <footer><div class="form-error" role="alert"></div>${opts.cancel===false?'':action(opts.cancel||'取消','close','','flat')}
+    ${confirm?`<button type="submit" class="btn ${opts.danger?'danger':'primary'}">${esc(confirm)}</button>`:''}</footer>
+  </form>`
+  document.body.append(dlg)
+  const form=$('form',dlg)
+  return new Promise(resolve=>{
+    let answer=null,busy=false
+    // A native close event can arrive one frame after the dialog has stopped
+    // blocking input. Resolve successful submissions in this task so callers
+    // can mark stale views inert before another click reaches the old ETag.
+    const settle=()=>{
+      dlg.removeEventListener('close',settle)
+      dlg.remove()
+      resolve(answer)
+    }
+    const finish=()=>{dlg.close();settle()}
+    dlg.addEventListener('close',settle,{once:true})
+    dlg.addEventListener('cancel',e=>{if(busy)e.preventDefault()})
+    dlg.addEventListener('click',e=>{
+      if(!busy&&(e.target.closest('[data-act=close]')||e.target===dlg&&outside(dlg,e)))finish()
+    })
+    form.addEventListener('submit',async e=>{
+      e.preventDefault()
+      if(busy||!confirm)return
+      busy=true
+      const submit=$('button[type=submit]',dlg)
+      submit.disabled=true;submit.textContent=opts.progress||'处理中…'
+      const data=new FormData(form),values=Object.fromEntries(data)
+      const error=$('.form-error',form)
+      error.textContent=''
+      try{
+        answer=opts.submit?(await opts.submit(values,data,form))??true:values
+        finish()
+      }catch(e){
+        error.textContent=e.message||'操作未完成'
+        submit.disabled=false;submit.textContent=confirm
+      }finally{busy=false}
+    })
+    dlg.showModal()
+    try{opts.ready?.(form,dlg)}catch(error){dlg.close();throw error}
+    const focus=$('input:not([type=checkbox]):not([type=hidden]),textarea,select',form)
+    if(focus)focus.focus()
+  })
+}
+function outside(dlg,e){const b=dlg.getBoundingClientRect();return e.clientX<b.left||e.clientX>b.right||e.clientY<b.top||e.clientY>b.bottom}
+export const view=(title,body,opts={})=>dialog(title,body,{ok:'关闭',cancel:false,...opts})
+export const pre=text=>`<pre class="output">${esc(text)}</pre>`
+export function copyText(text){
+  if(navigator.clipboard)return navigator.clipboard.writeText(text).then(()=>notice('已复制'))
+  const el=document.createElement('textarea');el.value=text;document.body.append(el);el.select()
+  const ok=document.execCommand('copy');el.remove()
+  if(ok)notice('已复制')
+}
+export function downloadURL(url){
+  const link=document.createElement('a');link.href=url;link.download='';document.body.append(link);link.click();link.remove()
+}
+export function localDownload(name,payload,type='application/json'){
+  const link=document.createElement('a'),url=URL.createObjectURL(new Blob([payload],{type}))
+  link.href=url;link.download=name;document.body.append(link);link.click();link.remove()
+  setTimeout(()=>URL.revokeObjectURL(url),2000)
+}
+
+export function closePopup(){
+  $('#popup').hidden=true
+  $('#popup').innerHTML=''
+}
+export function popup(html,anchor,handler,klass=''){
+  const p=$('#popup')
+  p.hidden=false;p.className=klass;p.innerHTML=html
+  const rect=anchor.getBoundingClientRect?.()||{left:anchor.x,bottom:anchor.y,top:anchor.y}
+  const x=Math.max(8,Math.min(rect.left,innerWidth-p.offsetWidth-8))
+  let y=rect.bottom+7
+  if(y+p.offsetHeight>innerHeight-8)y=Math.max(8,rect.top-p.offsetHeight-7)
+  p.style.left=x+'px';p.style.top=y+'px'
+  p.onclick=e=>{
+    const b=e.target.closest('[data-act]')
+    if(!b)return
+    closePopup();attempt(()=>handler(b.dataset.act,b))
+  }
+}
+export const menuItem=(id,ico,label,extra='')=>`<button data-act="${id}" ${extra}>${icon(ico,17)}${esc(label)}</button>`
+
+export function register(id,title,size,render,adminOnly=false){
+  state.apps.set(id,{id,title,size,render,adminOnly})
+}
+export function apps(){return [...state.apps.values()].filter(x=>admin()||!x.adminOnly)}
+export function mobile(){return innerWidth<=760}
+function front(w){
+  $$('.win.active').forEach(el=>el.classList.remove('active'))
+  w.el.hidden=false
+  w.el.classList.add('active')
+  w.el.style.zIndex=++state.layer
+  state.top=w
+  updateDock()
+}
+function updateDock(){
+  $$('#dock [data-app]').forEach(el=>{
+    const w=state.windows.get(el.dataset.app)
+    el.classList.toggle('open',!!w)
+    el.classList.toggle('focused',!!w&&!w.el.hidden&&w===state.top)
+  })
+  document.dispatchEvent(new CustomEvent('windowchange'))
+}
+function reselect(){
+ const items=[...state.windows.values()].filter(w=>!w.el.hidden)
+ const top=items.sort((a,b)=>Number(b.el.style.zIndex)-Number(a.el.style.zIndex))[0]
+ if(top)front(top)
+ else{state.top=null;updateDock()}
+}
+export function hideAll(){
+ for(const w of state.windows.values())w.el.hidden=true
+ reselect()
+}
+function bounds(w){
+ const a=$('#area'),maxW=a.clientWidth-18,maxH=a.clientHeight-12
+ if(mobile()||w.el.classList.contains('maximized'))return
+ w.el.style.width=Math.min(w.el.offsetWidth||w.width,maxW)+'px'
+ w.el.style.height=Math.min(w.el.offsetHeight||w.height,maxH)+'px'
+ w.el.style.left=Math.max(6,Math.min(w.el.offsetLeft,a.clientWidth-w.el.offsetWidth-6))+'px'
+ w.el.style.top=Math.max(6,Math.min(w.el.offsetTop,a.clientHeight-w.el.offsetHeight-6))+'px'
+}
+function place(w){
+ const primary=w.id==='dashboard'
+ const a=$('#area'),offset=(state.windows.size%4)*19
+ let width=Math.min(w.width,a.clientWidth-(innerWidth>960?144:30))
+ let height=Math.min(w.height,a.clientHeight-46)
+ let x=(a.clientWidth-width)*.43+offset,y=(a.clientHeight-height)*.47+offset*.45
+ if(primary&&innerWidth>960){
+   width=Math.min(890,Math.max(566,innerWidth*.57))
+   height=Math.min(650,Math.max(510,innerHeight*.70),a.clientHeight-34)
+   x=Math.min(Math.max(103,innerWidth*.108),innerWidth-width-14)
+   y=(a.clientHeight-height)*.45
+ }
+ Object.assign(w.el.style,{width:Math.round(width)+'px',height:Math.round(height)+'px',left:Math.round(x)+'px',top:Math.round(y)+'px'})
+ bounds(w)
+}
+function drag(w,bar){
+ bar.addEventListener('pointerdown',e=>{
+  if(e.target.closest('button')||e.button!==0||mobile()||w.el.classList.contains('maximized'))return
+  const x=e.clientX-w.el.offsetLeft,y=e.clientY-w.el.offsetTop
+  bar.setPointerCapture(e.pointerId)
+  const move=e=>{
+    const a=$('#area')
+    w.el.style.left=Math.min(Math.max(4,e.clientX-x),a.clientWidth-w.el.offsetWidth-4)+'px'
+    w.el.style.top=Math.min(Math.max(4,e.clientY-y),a.clientHeight-w.el.offsetHeight-4)+'px'
+  }
+  bar.addEventListener('pointermove',move)
+  bar.addEventListener('lostpointercapture',()=>bar.removeEventListener('pointermove',move),{once:true})
+ })
+}
+export function openApp(id,params){
+ closePopup()
+ if(id==='home'){hideAll();return}
+ let w=state.windows.get(id)
+ if(w){
+  front(w)
+  bounds(w)
+  if(params)attempt(()=>w.navigate?.(params))
+  return w
+ }
+ const cfg=state.apps.get(id)
+ if(!cfg||cfg.adminOnly&&!admin())return
+ const el=document.createElement('section')
+ el.className='win app-'+id
+ el.setAttribute('aria-label',cfg.title)
+ el.innerHTML=`<header class="titlebar"><div class="app-title">${tile(id,25)}<h1>${cfg.title}</h1></div><div class="title-tools">
+ ${tool('refresh','刷新','reload')}<b></b>${tool('minus','最小化','minimize')}${tool('max','最大化','maximize')}${tool('close','关闭','closeWin')}</div></header>
+ <div class="content">${loading()}</div>`
+ $('#area').append(el)
+ const body=$('.content',el)
+ w={id,el,body,width:cfg.size[0],height:cfg.size[1],clean:[],closed:false,
+   html(html){if(!this.closed)body.innerHTML=html},
+   repeat(fn,ms){
+    const t=setInterval(()=>{if(!el.hidden&&!document.hidden&&!this.closed)Promise.resolve(fn()).catch(()=>{})},ms)
+    this.clean.push(()=>clearInterval(t))
+   },
+   close(){
+    this.closed=true
+    this.clean.forEach(fn=>fn())
+    el.remove();state.windows.delete(id);reselect()
+   },
+   minimize(){el.hidden=true;reselect()},
+   maximize(){
+    const max=el.classList.toggle('maximized')
+    const b=$('[data-act=maximize]',el)
+    b.innerHTML=icon(max?'restore':'max');b.title=max?'还原':'最大化';b.setAttribute('aria-label',b.title)
+    if(!max)bounds(this)
+   },
+   async reload(){
+    try{if(this.refresh)await this.refresh();else await cfg.render(this,params)}
+    catch(e){this.html(empty('无法加载','warn',e.message)+`<center>${action('重试','retry','refresh')}</center>`)}
+   }
+ }
+ place(w)
+ state.windows.set(id,w)
+ front(w)
+ el.addEventListener('pointerdown',()=>{if(w!==state.top)front(w)})
+ const bar=$('.titlebar',el)
+ bar.addEventListener('dblclick',e=>{if(!mobile()&&!e.target.closest('button'))w.maximize()})
+ drag(w,bar)
+ el.addEventListener('click',e=>{
+  const b=e.target.closest('[data-act]')
+  if(!b||b.disabled||!el.contains(b))return
+  const act=b.dataset.act
+  if(act==='closeWin')w.close()
+  else if(act==='minimize')w.minimize()
+  else if(act==='maximize')w.maximize()
+  else if(act==='reload'||act==='retry')attempt(()=>w.reload())
+  else if(act==='open')openApp(b.dataset.open)
+  else if(w.act)attempt(()=>w.act(act,b,e))
+ })
+ w.reload()
+ return w
+}
+
+window.addEventListener('resize',()=>{closePopup();state.windows.forEach(w=>bounds(w))})
+document.addEventListener('pointerdown',e=>{if(!e.target.closest('#popup,.popup-trigger'))closePopup()})
+document.addEventListener('keydown',e=>{
+ if($('dialog[open]'))return
+ if(e.key==='Escape'&&!$('#popup').hidden)closePopup()
+ else if(e.altKey&&e.key.toLowerCase()==='m'&&state.top){e.preventDefault();state.top.minimize()}
+})

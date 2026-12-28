@@ -1,0 +1,66 @@
+package host
+
+import (
+	"reflect"
+	"slices"
+	"testing"
+)
+
+func TestPhysicalMembersSurviveReorderOnly(t *testing.T) {
+	base := []Disk{
+		{Name: "sda", Serial: "unrelated", Device: "8:0", Sequence: "23", WWN: "W0", Size: 1 << 31, Sector: 512},
+		{Name: "sdb", Serial: "first", Device: "8:16", Sequence: "24", WWN: "W1", Size: 1 << 31, Sector: 512},
+		{Name: "sdc", Serial: "second", Device: "8:32", Sequence: "25", WWN: "W2", Size: 1 << 31, Sector: 512},
+	}
+	old := slices.Clone(base[1:])
+	old[0].Name, old[1].Name = "vde", "vdd"
+	old[0].Sequence, old[1].Sequence = "2", "3"
+	old[0].Device, old[1].Device = "254:1", "254:2"
+	old[1].Serial = ""
+	names := []string{"sdc", "sdb"}
+	got, e := identify(old, names, base)
+	if e != nil || !reflect.DeepEqual(got, base[1:]) {
+		t.Fatal("reordered media rejected", got, e)
+	}
+	cases := map[string]func([]Disk){
+		"missing serial":     func(d []Disk) { d[1].Serial = "" },
+		"serial changed":     func(d []Disk) { d[1].Serial = "replacement" },
+		"wwn changed":        func(d []Disk) { d[2].WWN = "W3" },
+		"cloned":             func(d []Disk) { d[0].Serial = d[1].Serial },
+		"duplicate wwn":      func(d []Disk) { d[0].WWN = d[2].WWN },
+		"invalid generation": func(d []Disk) { d[1].Sequence = "" },
+		"invalid device":     func(d []Disk) { d[1].Device = ":" },
+		"smaller":            func(d []Disk) { d[1].Size-- },
+		"sector":             func(d []Disk) { d[2].Sector = 4096 },
+	}
+	for name, change := range cases {
+		t.Run(name, func(t *testing.T) {
+			now := slices.Clone(base)
+			change(now)
+			if _, e := identify(old, names, now); e == nil {
+				t.Error("untrusted disk accepted")
+			}
+		})
+	}
+	for _, bad := range [][]string{{"sdb"}, {"sda", "sdb"}, {"sda", "sdb", "sdc"}, {"sdb", "sdb"}} {
+		if _, e := identify(old, bad, base); e == nil {
+			t.Fatal(bad)
+		}
+	}
+	old[0] = old[1]
+	if _, e := identify(old, names, base); e == nil {
+		t.Error("ambiguous record")
+	}
+}
+func TestWritableStateRequiresKnownHealthyArray(t *testing.T) {
+	for _, v := range []string{"read-auto", "clean", "active", "active-idle"} {
+		if !(Array{State: v}).WritableState() {
+			t.Errorf("unexpectedly blocked %q", v)
+		}
+	}
+	for _, v := range []string{"readonly", "clear", "suspended", "inactive", "write-pending", "", "new-state"} {
+		if (Array{State: v}).WritableState() {
+			t.Errorf("unexpectedly accepted %q", v)
+		}
+	}
+}

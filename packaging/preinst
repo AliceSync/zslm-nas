@@ -1,0 +1,17 @@
+#!/bin/sh
+# postinst receives an old version on both an upgrade and a reinstall
+# from the Config-Files state. dpkg distinguishes them here.
+set -eu
+mark=/run/go-nas-package-install
+[ -d /run/systemd/system ] || exit 0
+case "$1" in
+    install)
+        if [ ! -e "$mark" ]; then
+            mkdir -m 0700 "$mark"
+        fi
+        [ -d "$mark" ] && [ ! -L "$mark" ] && [ "$(stat -c '%u:%g:%a' "$mark")" = 0:0:700 ] || exit 1
+        ;;
+    upgrade)
+        if [ -d "$mark" ]; then rmdir -- "$mark"; fi
+        ;;
+esac

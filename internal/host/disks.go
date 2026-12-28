@@ -1,0 +1,230 @@
+package host
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+	"unsafe"
+)
+
+type node struct {
+	Name     string   `json:"kname"`
+	Kind     string   `json:"type"`
+	Size     int64    `json:"size"`
+	Sector   int      `json:"log-sec"`
+	Device   string   `json:"maj:min"`
+	Serial   string   `json:"serial"`
+	Model    string   `json:"model"`
+	WWN      string   `json:"wwn"`
+	RO       *bool    `json:"ro"`
+	RM       *bool    `json:"rm"`
+	FS       string   `json:"fstype"`
+	PT       string   `json:"pttype"`
+	Mounts   []string `json:"mountpoints"`
+	Bus      string   `json:"tran"`
+	Children []node   `json:"children"`
+}
+
+func (n node) mounts() []string {
+	var list []string
+	for _, m := range n.Mounts {
+		if m != "" {
+			list = append(list, m)
+		}
+	}
+	for _, child := range n.Children {
+		list = append(list, child.mounts()...)
+	}
+	return list
+}
+func (n node) disk() Disk {
+	d := Disk{Name: n.Name, Model: strings.TrimSpace(n.Model), Serial: strings.TrimSpace(n.Serial), WWN: strings.TrimSpace(n.WWN), Size: n.Size, Bus: n.Bus, Device: n.Device, Sector: n.Sector, Mounts: n.mounts(), FSType: n.FS}
+	switch {
+	case !driveName.MatchString(n.Name) || n.Kind != "disk":
+		d.Blocked = "不支持的设备类型"
+	case len(d.Mounts) > 0:
+		d.Blocked = "已挂载或正在使用"
+	case n.RO == nil || *n.RO:
+		d.Blocked = "只读或状态未知"
+	case n.RM == nil || *n.RM || n.Bus == "usb":
+		d.Blocked = "可移动设备"
+	case n.PT != "" || n.FS != "" || len(n.Children) > 0:
+		d.Blocked = "有分区、数据签名或从属设备"
+	case d.Size < 1<<30 || d.Sector != 512 && d.Sector != 4096:
+		d.Blocked = "容量或扇区不符合要求"
+	case d.Serial == "" && d.WWN == "":
+		d.Blocked = "缺少稳定硬件标识"
+	}
+	return d
+}
+
+func field(file string) string          { b, _ := os.ReadFile(file); return strings.TrimSpace(string(b)) }
+func diskField(name, key string) string { return field(filepath.Join("/sys/class/block", name, key)) }
+func empty(dir string) bool             { files, e := os.ReadDir(dir); return e == nil && len(files) == 0 }
+
+func readDisks(ctx context.Context, r runner) ([]Disk, error) {
+	b, e := r.run(ctx, 15*time.Second, nil, lsblk, "--bytes", "--json", "--tree", "--exclude", "7", "--output", "KNAME,TYPE,SIZE,LOG-SEC,MODEL,SERIAL,WWN,RO,RM,FSTYPE,PTTYPE,MOUNTPOINTS,TRAN,MAJ:MIN")
+	if e != nil {
+		return nil, e
+	}
+	var data struct {
+		Nodes []node `json:"blockdevices"`
+	}
+	if e = json.Unmarshal(b, &data); e != nil {
+		return nil, e
+	}
+	var out []Disk
+	for _, n := range data.Nodes {
+		if n.Kind != "disk" {
+			continue
+		}
+		d := n.disk()
+		if driveName.MatchString(n.Name) {
+			d.Sequence = diskField(n.Name, "diskseq")
+			if d.Blocked == "" {
+				switch {
+				case !digits.MatchString(d.Sequence) || n.Device != diskField(n.Name, "dev"):
+					d.Blocked = "不能验证设备代次或编号"
+				case !empty("/sys/class/block/" + n.Name + "/holders"):
+					d.Blocked = "设备被占用或无法确认状态"
+				}
+			}
+		}
+		out = append(out, d)
+	}
+	for i := range out {
+		for j := range out {
+			if i == j {
+				continue
+			}
+			a, b := out[i], out[j]
+			if a.WWN != "" && a.WWN == b.WWN || a.Serial != "" && a.Serial == b.Serial {
+				out[i].Blocked = "有重复的硬件标识"
+			}
+		}
+	}
+	return out, nil
+}
+
+func readArrays() []Array {
+	names, _ := filepath.Glob("/sys/block/md[0-9]*")
+	var out []Array
+	for _, dir := range names {
+		name := filepath.Base(dir)
+		if !mdName.MatchString(name) {
+			continue
+		}
+		md := func(key string) string { return field(filepath.Join(dir, "md", key)) }
+		a := Array{Device: name, Level: md("level"), UUID: md("uuid"), State: md("array_state"), Sync: md("sync_action"), Progress: md("sync_completed")}
+		if n, e := strconv.Atoi(md("degraded")); e == nil {
+			a.Degraded = n
+		} else {
+			a.Degraded = -1
+		}
+		n, _ := strconv.ParseInt(field(filepath.Join(dir, "size")), 10, 64)
+		a.Size = n * 512
+		slaves, _ := os.ReadDir(filepath.Join(dir, "slaves"))
+		for _, s := range slaves {
+			a.Disks = append(a.Disks, s.Name())
+		}
+		sort.Strings(a.Disks)
+		out = append(out, a)
+	}
+	return out
+}
+
+func noSignatures(ctx context.Context, r runner, dev string) error {
+	raw, e := r.run(ctx, 15*time.Second, nil, wipefs, "--no-act", "--json", "--output", "TYPE,OFFSET", dev)
+	if e != nil {
+		return e
+	}
+	var sig struct {
+		Signatures []json.RawMessage `json:"signatures"`
+	}
+	if json.Unmarshal(raw, &sig) != nil || sig.Signatures == nil || len(sig.Signatures) > 0 {
+		return errors.New("磁盘已有签名或无法确认签名为空")
+	}
+	return nil
+}
+
+// Absence of signatures cannot establish that a disk has never held data.
+// Sample the edges and interior as an additional conservative refusal rule.
+func sampleBlank(f *os.File, size int64) error {
+	const block = int64(1 << 20)
+	data := make([]byte, block)
+	zero := make([]byte, block)
+	for i := int64(0); i <= 16; i++ {
+		offset := (size - block) / 16 * i
+		offset = offset / 4096 * 4096
+		if i == 16 {
+			offset = size - block
+		}
+		if _, e := f.ReadAt(data, offset); e != nil {
+			return e
+		}
+		if !bytes.Equal(data, zero) {
+			return errors.New("抽样区域包含非零数据，拒绝初始化")
+		}
+	}
+	return nil
+}
+func checkDrive(ctx context.Context, r runner, d Disk) error {
+	if !driveName.MatchString(d.Name) {
+		return errPlan
+	}
+	dev := "/dev/" + d.Name
+	if e := noSignatures(ctx, r, dev); e != nil {
+		return e
+	}
+	fd, e := syscall.Open(dev, syscall.O_RDONLY|syscall.O_EXCL|syscall.O_CLOEXEC|syscall.O_NOFOLLOW, 0)
+	if e != nil {
+		return e
+	}
+	f := os.NewFile(uintptr(fd), dev)
+	defer f.Close()
+	info, e := f.Stat()
+	if e != nil {
+		return e
+	}
+	if info.Mode()&os.ModeDevice == 0 || info.Mode()&os.ModeCharDevice != 0 {
+		return errPlan
+	}
+	var seq uint64
+	// BLKGETDISKSEQ, <linux/fs.h>. Check the actual open device, not just sysfs.
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), 0x80081280, uintptr(unsafe.Pointer(&seq)))
+	if errno != 0 || strconv.FormatUint(seq, 10) != d.Sequence || diskField(d.Name, "dev") != d.Device {
+		return errPlan
+	}
+	return sampleBlank(f, d.Size)
+}
+
+func smart(ctx context.Context, r runner, name string) (Reply, error) {
+	if !driveName.MatchString(name) {
+		return Reply{}, errors.New("无效的物理磁盘名称")
+	}
+	disks, e := readDisks(ctx, r)
+	if e != nil {
+		return Reply{}, e
+	}
+	for _, d := range disks {
+		if d.Name == name {
+			data, e := r.run(ctx, 20*time.Second, nil, smartctl, "-a", "/dev/"+name)
+			var exit *exec.ExitError
+			if e != nil && (!errors.As(e, &exit) || exit.ExitCode()&3 != 0) {
+				return Reply{}, e
+			}
+			return Reply{Text: string(data)}, nil
+		}
+	}
+	return Reply{}, fmt.Errorf("磁盘 %s 不存在", name)
+}

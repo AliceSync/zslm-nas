@@ -1,0 +1,57 @@
+#!/bin/sh
+set -eu
+[ "$1" = configure ] || exit 0
+
+fail() {
+    echo "go-nas: $*" >&2
+    exit 1
+}
+
+for account in go-nas gn-index gn-dedup gn-verify; do
+    if ! getent passwd "$account" >/dev/null; then
+        adduser --quiet --system --group --no-create-home --home /nonexistent \
+            --shell /usr/sbin/nologin "$account"
+    fi
+    uid=$(id -u "$account")
+    gid=$(id -g "$account")
+    [ "$uid" -gt 0 ] && [ "$uid" -lt 1000 ] && [ "$gid" -gt 0 ] &&
+        [ "$(id -gn "$account")" = "$account" ] &&
+        [ "$(id -G "$account")" = "$gid" ] &&
+        [ "$(getent passwd "$account" | cut -d: -f6-7)" = /nonexistent:/usr/sbin/nologin ] &&
+        [ "$(getent group "$account" | cut -d: -f4)" = "" ] ||
+            fail "unexpected privileges or identity for $account"
+done
+
+need_dir() {
+    dir=$1 mode=$2 owner=$3
+    [ ! -L "$dir" ] || fail "refusing symlink $dir"
+    if [ ! -e "$dir" ]; then
+        install -d -m "$mode" -o "$owner" -g "$owner" "$dir"
+    fi
+    [ -d "$dir" ] && [ "$(stat -c '%U:%G:%a' "$dir")" = "$owner:$owner:$mode" ] ||
+        fail "check ownership and mode for $dir (expected $owner:$owner $mode)"
+}
+need_dir /srv/go-nas 755 root
+need_dir /srv/go-nas/local 755 root
+need_dir /srv/go-nas/local/data 700 go-nas
+need_dir /var/lib/go-nas 700 go-nas
+need_dir /var/lib/go-nas-agent 700 root
+
+for unit in go-nas-agent.service go-nas.service; do
+    if deb-systemd-helper --quiet was-enabled "$unit"; then
+        deb-systemd-helper enable "$unit" >/dev/null
+    else
+        deb-systemd-helper update-state "$unit" >/dev/null
+    fi
+done
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    if [ -n "${2:-}" ] && [ ! -d /run/go-nas-package-install ]; then
+        deb-systemd-invoke try-restart go-nas-agent.service go-nas.service
+    else
+        deb-systemd-invoke start go-nas-agent.service go-nas.service
+    fi
+    if [ -d /run/go-nas-package-install ]; then rmdir -- /run/go-nas-package-install; fi
+fi
+echo "Go NAS: HTTPS port 9443. Verify the TLS fingerprint in journalctl -u go-nas.service."
+echo "First launch only: run 'go-nas setup-code' as root on this machine."

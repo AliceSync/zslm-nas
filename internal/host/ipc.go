@@ -1,0 +1,169 @@
+package host
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/AliceSync/go-nas/internal/local"
+	"github.com/AliceSync/go-nas/internal/model"
+	"github.com/AliceSync/go-nas/internal/secure"
+)
+
+const Socket = local.RuntimeDir + "/control.sock"
+
+type Client struct {
+	http   *http.Client
+	socket string
+}
+
+func NewClient(socket string) *Client { return &Client{http: local.Client(socket), socket: socket} }
+
+func (c *Client) submit(req *http.Request) (Reply, error) {
+	resp, e := c.http.Do(req)
+	if e != nil {
+		return Reply{}, fmt.Errorf("主机代理未响应：%w", e)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return Reply{}, errors.New(strings.TrimSpace(string(b)))
+	}
+	var result Reply
+	e = secure.Decode(io.LimitReader(resp.Body, 8<<20), &result)
+	return result, e
+}
+func (c *Client) Do(ctx context.Context, v Request) (Reply, error) {
+	b, e := json.Marshal(v)
+	if e != nil {
+		return Reply{}, e
+	}
+	req, e := http.NewRequestWithContext(ctx, "POST", "http://local/command", bytes.NewReader(b))
+	if e != nil {
+		return Reply{}, e
+	}
+	return c.submit(req)
+}
+func (c *Client) Install(ctx context.Context, v VM, iso io.Reader) error {
+	b, e := json.Marshal(v)
+	if e != nil {
+		return e
+	}
+	req, e := http.NewRequestWithContext(ctx, "POST", "http://local/install", io.LimitReader(iso, MaxISO+1))
+	if e != nil {
+		return e
+	}
+	req.Header.Set("X-VM", base64.RawURLEncoding.EncodeToString(b))
+	_, e = c.submit(req)
+	return e
+}
+
+type bufferedConn struct {
+	net.Conn
+	reader *bufio.Reader
+}
+
+func (b *bufferedConn) Read(p []byte) (int, error) { return b.reader.Read(p) }
+
+func (c *Client) Console(ctx context.Context, name string) (net.Conn, error) {
+	if !model.Name(name) {
+		return nil, errors.New("无效名称")
+	}
+	conn, e := local.Dial(ctx, c.socket)
+	if e != nil {
+		return nil, e
+	}
+	conn.SetDeadline(time.Now().Add(20 * time.Second))
+	req, _ := http.NewRequest("POST", "http://local/console?name="+name, nil)
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "rfb")
+	if e = req.Write(conn); e != nil {
+		conn.Close()
+		return nil, e
+	}
+	reader := bufio.NewReader(conn)
+	resp, e := http.ReadResponse(reader, req)
+	if e != nil || resp.StatusCode != 101 {
+		conn.Close()
+		return nil, errors.New("无法打开控制台，请确认虚拟机正在运行")
+	}
+	conn.SetDeadline(time.Time{})
+	return &bufferedConn{conn, reader}, nil
+}
+
+func Handler(api API, uid int) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if local.UID(r) != uid || uid < 0 || r.Method != "POST" {
+			http.Error(w, "forbidden", 403)
+			return
+		}
+		var result Reply
+		var err error
+		switch r.URL.Path {
+		case "/command":
+			var v Request
+			if err = secure.Decode(http.MaxBytesReader(w, r.Body, 16384), &v); err == nil {
+				result, err = api.Do(r.Context(), v)
+				if v.Op != "health" && v.Op != "inventory" && v.Op != "services" && v.Op != "vms" && v.Action != "status" {
+					log.Printf("agent op=%q name=%q action=%q ok=%v", v.Op, v.Name, v.Action, err == nil)
+				}
+			}
+		case "/install":
+			var v VM
+			b, e := base64.RawURLEncoding.DecodeString(r.Header.Get("X-VM"))
+			if e != nil {
+				err = e
+				break
+			}
+			if err = secure.Decode(bytes.NewReader(b), &v); err == nil {
+				err = api.Install(r.Context(), v, http.MaxBytesReader(w, r.Body, MaxISO+1))
+				log.Printf("install vm=%q ok=%v", v.Name, err == nil)
+			}
+		case "/console":
+			if r.Header.Get("Upgrade") != "rfb" {
+				http.Error(w, "upgrade required", 400)
+				return
+			}
+			server, e := api.Console(r.Context(), r.URL.Query().Get("name"))
+			if e != nil {
+				err = e
+				break
+			}
+			defer server.Close()
+			client, buf, e := http.NewResponseController(w).Hijack()
+			if e != nil {
+				return
+			}
+			defer client.Close()
+			client.SetDeadline(time.Now().Add(4 * time.Hour))
+			server.SetDeadline(time.Now().Add(4 * time.Hour))
+			if _, e = buf.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: rfb\r\n\r\n"); e != nil || buf.Flush() != nil {
+				return
+			}
+			end := make(chan struct{}, 2)
+			go func() { io.Copy(server, buf.Reader); end <- struct{}{} }()
+			go func() { io.Copy(client, server); end <- struct{}{} }()
+			<-end
+			return
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		if err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(result)
+	})
+}

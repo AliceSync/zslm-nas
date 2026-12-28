@@ -1,0 +1,48 @@
+[Unit]
+Description=Go NAS management desktop and file service
+Wants=network-online.target go-nas-agent.service
+After=network-online.target go-nas-agent.service
+
+[Service]
+Type=simple
+User=go-nas
+Group=go-nas
+StateDirectory=go-nas
+StateDirectoryMode=0700
+RuntimeDirectory=go-nas-plugins
+RuntimeDirectoryMode=0711
+UMask=0077
+ExecStart=/usr/bin/go-nas serve
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/srv/go-nas
+InaccessiblePaths=-/var/lib/go-nas-agent -/var/lib/libvirt
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectProc=invisible
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=~@mount @reboot @swap @module @raw-io @obsolete
+SystemCallErrorNumber=EPERM
+LimitCORE=0
+TasksMax=256
+LimitNOFILE=8192
+
+[Install]
+WantedBy=multi-user.target

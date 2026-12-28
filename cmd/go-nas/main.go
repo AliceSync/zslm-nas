@@ -1,0 +1,263 @@
+// Command go-nas runs one of four mutually exclusive processes. Only the
+// local host agent runs as root. No operation installs packages or fetches code.
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"os/user"
+	"path/filepath"
+	"strconv"
+	"syscall"
+	"time"
+
+	"github.com/AliceSync/go-nas/internal/host"
+	"github.com/AliceSync/go-nas/internal/local"
+	"github.com/AliceSync/go-nas/internal/plugin"
+	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/go-nas/internal/web"
+)
+
+const state = "/var/lib/go-nas"
+
+func main() {
+	log.SetFlags(log.Ldate | log.Ltime | log.LUTC)
+	if e := run(os.Args[1:]); e != nil {
+		log.Print(e)
+		os.Exit(1)
+	}
+}
+func run(args []string) error {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	usage := func() error {
+		return errors.New("用法: go-nas demo [-listen 127.0.0.1:9080] | serve | agent | worker ID | setup-code | version")
+	}
+	if len(args) == 0 {
+		return usage()
+	}
+	if len(args) != 1 && args[0] != "worker" && args[0] != "demo" && args[0] != "serve" {
+		return usage()
+	}
+	switch args[0] {
+	case "version":
+		fmt.Println("go-nas", web.Version)
+		return nil
+	case "setup-code":
+		if os.Geteuid() != 0 {
+			return errors.New("仅允许 root 在本机查询初始化码")
+		}
+		uid, _, e := ids("go-nas")
+		if e != nil {
+			return e
+		}
+		token, e := secure.SetupCode(state, uid)
+		if e != nil {
+			return e
+		}
+		fmt.Println("一次性初始化码", token)
+		return nil
+	case "agent":
+		return agent(ctx)
+	case "worker":
+		if os.Geteuid() == 0 || len(args) != 2 {
+			return usage()
+		}
+		return plugin.Run(ctx, args[1], "/broker/broker.sock")
+	case "demo", "serve":
+		return frontend(ctx, args[0] == "demo", args[1:])
+	default:
+		return usage()
+	}
+}
+
+func ids(name string) (int, int, error) {
+	u, e := user.Lookup(name)
+	if e != nil {
+		return 0, 0, e
+	}
+	uid, e1 := strconv.Atoi(u.Uid)
+	gid, e2 := strconv.Atoi(u.Gid)
+	if e1 != nil || e2 != nil || uid <= 0 || gid <= 0 {
+		return 0, 0, errors.New("无效的系统服务身份")
+	}
+	return uid, gid, nil
+}
+
+func agent(ctx context.Context) error {
+	if os.Geteuid() != 0 {
+		return errors.New("主机代理需要 systemd 特权单元")
+	}
+	uid, gid, e := ids("go-nas")
+	if e != nil {
+		return e
+	}
+	m := host.NewMachine(uid, gid)
+	srv, l, e := local.Listen(host.Socket, gid, 0660, host.Handler(m, uid))
+	if e != nil {
+		return e
+	}
+	m.Restore(ctx)
+	stopped := make(chan struct{})
+	go func() {
+		<-ctx.Done()
+		shutdown, cancel := context.WithTimeout(context.Background(), 31*time.Minute)
+		defer cancel()
+		srv.Shutdown(shutdown)
+		close(stopped)
+	}()
+	e = srv.Serve(l)
+	if errors.Is(e, http.ErrServerClosed) {
+		<-stopped
+		return nil
+	}
+	return e
+}
+
+func frontend(ctx context.Context, demo bool, args []string) error {
+	set := flag.NewFlagSet("web", flag.ContinueOnError)
+	addr := ":9443"
+	if demo {
+		addr = "127.0.0.1:9080"
+	}
+	listen := set.String("listen", addr, "管理监听地址")
+	cert, key := "", ""
+	if !demo {
+		set.StringVar(&cert, "cert", "", "自备证书链")
+		set.StringVar(&key, "key", "", "自备私钥")
+	}
+	if e := set.Parse(args); e != nil {
+		return e
+	}
+	if set.NArg() != 0 {
+		return errors.New("多余参数")
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cfg := web.Config{Demo: demo, Workers: map[string]int{}}
+	socket := plugin.Socket
+	mode := os.FileMode(0666)
+	var pair tls.Certificate
+	if demo {
+		h, _, e := net.SplitHostPort(*listen)
+		if e != nil || h != "127.0.0.1" && h != "::1" {
+			return errors.New("演示仅限 127.0.0.1 或 [::1]")
+		}
+		tmp, e := os.MkdirTemp("", "go-nas-demo-")
+		if e != nil {
+			return e
+		}
+		defer os.RemoveAll(tmp)
+		cfg.Dir = filepath.Join(tmp, "state")
+		cfg.Volumes = filepath.Join(tmp, "volumes")
+		cfg.Host = host.NewDemo(cfg.Volumes)
+		socket = filepath.Join(tmp, "demo.sock")
+		mode = 0600
+		for _, id := range plugin.IDs {
+			cfg.Workers[id] = os.Getuid()
+		}
+	} else {
+		uid, _, e := ids("go-nas")
+		if e != nil || uid != os.Geteuid() {
+			return errors.New("网页服务必须使用独立 go-nas 身份运行")
+		}
+		cfg.Dir = state
+		cfg.Volumes = "/srv/go-nas"
+		cfg.CheckVolume = local.Registry(local.RuntimeDir).Verify
+		cfg.Host = host.NewClient(host.Socket)
+		seen := map[int]bool{uid: true}
+		for _, id := range plugin.IDs {
+			n, _, e := ids("gn-" + id)
+			if e != nil || seen[n] {
+				return errors.New("插件进程必须使用唯一的系统账户")
+			}
+			cfg.Workers[id] = n
+			seen[n] = true
+		}
+
+	}
+	lock, e := os.Open(cfg.Dir)
+	if demo && errors.Is(e, os.ErrNotExist) {
+		if e = os.MkdirAll(cfg.Dir, 0700); e == nil {
+			lock, e = os.Open(cfg.Dir)
+		}
+	}
+	if e != nil {
+		return e
+	}
+	defer lock.Close()
+	if e = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); e != nil {
+		return errors.New("状态目录已被其他进程使用")
+	}
+	if !demo {
+		generate := cert == "" && key == ""
+		if generate {
+			cert = filepath.Join(state, "cert.pem")
+			key = filepath.Join(state, "key.pem")
+		}
+		var fp string
+		pair, fp, e = secure.Certificate(cert, key, generate)
+		if e != nil {
+			return e
+		}
+		cfg.TLSUntil = pair.Leaf.NotAfter
+		log.Print("TLS 证书 SHA-256 ", fp)
+	}
+	app, e := web.New(cfg)
+	if e != nil {
+		return e
+	}
+	defer app.Close()
+	broker, listener, e := local.Listen(socket, -1, mode, app.Broker())
+	if e != nil {
+		return e
+	}
+	defer broker.Close()
+	l, e := net.Listen("tcp", *listen)
+	if e != nil {
+		listener.Close()
+		return e
+	}
+	defer l.Close()
+	server := &http.Server{Handler: app, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 5 * time.Minute, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 32 << 10}
+	if !demo {
+		server.TLSConfig = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
+	}
+	errch := make(chan error, 2)
+	go func() { errch <- broker.Serve(listener) }()
+	defer cancel()
+	if demo {
+		for _, id := range plugin.IDs {
+			go plugin.Run(ctx, id, socket)
+		}
+		log.Printf("演示 http://%s/ · 仅回环地址，退出时清理临时数据", l.Addr())
+		go func() { errch <- server.Serve(l) }()
+	} else {
+		go app.Broker().Restore(ctx)
+		log.Printf("HTTPS 管理端 %s · 仅内网或本机", l.Addr())
+		go func() { errch <- server.ServeTLS(l, "", "") }()
+	}
+	select {
+	case <-ctx.Done():
+	case e = <-errch:
+		log.Print(e)
+	}
+	cancel()
+	closed, done := context.WithTimeout(context.Background(), 15*time.Second)
+	defer done()
+	if err := server.Shutdown(closed); err != nil {
+		server.Close()
+	}
+	if errors.Is(e, http.ErrServerClosed) {
+		return nil
+	}
+	return e
+}
