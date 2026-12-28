@@ -101,18 +101,21 @@ func domainXML(v VM, dir string) (string, error) {
 </domain>`, v.Engine, v.Name, v.UUID, v.Memory, v.CPUs, escaped.String(), escaped.String(), network), nil
 }
 
-func saveISO(dst string, r io.Reader, digest string) error {
+func saveISO(dst string, r io.Reader, digest string, size int64) error {
+	if size < 32774 || size > MaxISO {
+		return errors.New("ISO 大小不符合要求")
+	}
 	f, e := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 	if e != nil {
 		return e
 	}
 	defer f.Close()
 	h := sha256.New()
-	n, e := io.Copy(io.MultiWriter(f, h), io.LimitReader(r, MaxISO+1))
+	n, e := io.Copy(io.MultiWriter(f, h), io.LimitReader(r, size+1))
 	if e != nil {
 		return e
 	}
-	if n > MaxISO || n < 32774 || !strings.EqualFold(hex.EncodeToString(h.Sum(nil)), digest) {
+	if n != size || !strings.EqualFold(hex.EncodeToString(h.Sum(nil)), digest) {
 		return errors.New("ISO 大小或 SHA-256 不符合要求")
 	}
 	var magic [5]byte
@@ -224,8 +227,12 @@ func (m *Machine) Install(ctx context.Context, v VM, iso io.Reader) error {
 		return e
 	}
 	diskSize := int64(v.Disk) << 30
-	if int64(stat.Bavail)*stat.Bsize < diskSize+MaxISO+(2<<30) {
-		return errors.New("空间不足，需可用磁盘容量加 18 GiB 镜像与系统余量")
+	if v.ISOSize < 32774 || v.ISOSize > MaxISO {
+		return errors.New("ISO 大小不符合要求")
+	}
+	const reserve = 4 << 30
+	if int64(stat.Bavail)*stat.Bsize < diskSize+v.ISOSize+reserve {
+		return errors.New("空间不足，虚拟机目录需能容纳虚拟磁盘、ISO 副本与 4 GiB 系统余量")
 	}
 	if e = os.Mkdir(dir, 0700); e != nil {
 		return e
@@ -238,8 +245,14 @@ func (m *Machine) Install(ctx context.Context, v VM, iso io.Reader) error {
 			os.Remove(dir)
 		}
 	}()
-	if e = saveISO(filepath.Join(dir, "boot.iso"), iso, v.SHA256); e != nil {
+	if e = saveISO(filepath.Join(dir, "boot.iso"), iso, v.SHA256, v.ISOSize); e != nil {
 		return e
+	}
+	if e = syscall.Statfs(m.images, &stat); e != nil {
+		return e
+	}
+	if int64(stat.Bavail)*stat.Bsize < diskSize+reserve {
+		return errors.New("空间已变化，取消虚拟机安装")
 	}
 	disk, e := os.OpenFile(filepath.Join(dir, "disk.raw"), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 	if e != nil {

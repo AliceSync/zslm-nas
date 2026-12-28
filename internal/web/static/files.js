@@ -9,8 +9,8 @@ function kind(v){
  if(v.dir)return 'folder'
  const x=ext(v)
  if(['png','gif','jpg','jpeg','webp','avif'].includes(x))return 'picture'
- if(['mp4','webm'].includes(x))return 'video'
- if(['flac','mp3','ogg','wav'].includes(x))return 'music'
+ if(['mp4','webm','mov','m4v','mkv'].includes(x))return 'video'
+ if(['flac','mp3','ogg','wav','aac','m4a','opus'].includes(x))return 'music'
  if(['md','txt','log','csv','json','go','ini','yaml','toml','js','html','css','xml','sh','conf','ts','py'].includes(x))return 'code'
  if(['zip','xz','tar','gz','7z','rar'].includes(x))return 'archive'
  if(x==='iso')return 'disk'
@@ -88,13 +88,71 @@ export function picker(mode='dir',initial='/'){
  })
 }
 
-async function preview(v,reload){
+export function mediaType(v){
+ const k=kind(v)
+ return !v.dir&&canRead(v)&&['music','video','picture'].includes(k)?k:''
+}
+export function playFromListing(entries,i){
+ const first=entries[i],k=first&&mediaType(first)
+ if(!k)throw Error('没有可播放的文件')
+ return mediaPreview(first,entries,k)
+}
+function mediaPreview(first,group,k){
+ const items=group.filter(v=>kind(v)===k&&canRead(v))
+ if(!items.some(v=>v.path===first.path))items.push(first)
+ let idx=items.findIndex(v=>v.path===first.path)
+ const tag={music:'audio',video:'video',picture:'img'}[k]
+ let player
+ const multi=items.length>1
+ const cover=k==='music'?`<div class="play-cover">${icon('music',64)}<strong></strong></div>`:''
+ const controls=`<div class="space-between wrap"><small class="play-meta"></small><div class="toolbar">
+ ${multi?tool('left','上一个','prev')+tool('right','下一个','next'):''}
+ ${action('下载','download','download','compact')}</div></div>`
+ const list=multi?`<label class="field"><span>当前列表</span><select name="track">${items.map((v,i)=>`<option value="${i}">${esc(v.name)}</option>`).join('')}</select></label>`:''
+ const panel=`${cover}<div class="play-slot"></div><div class="play-fail" hidden>${hint('浏览器无法播放此文件，可能是编码不受支持或读取权限已更改。可以尝试下载原文件。','warning')}</div>${controls}${list}`
+ const stop=()=>{
+  if(!player)return
+  player.onended=player.onerror=null
+  if(tag!=='img'){player.pause();player.removeAttribute('src');player.load()}
+  player.remove()
+ }
+ return view(first.name,panel,{wide:true,ready:form=>{
+  const sel=$('select',form)
+  const show=(i,play=false)=>{
+   stop()
+   idx=(i+items.length)%items.length
+   const v=items[idx]
+   if(sel)sel.value=idx
+   $('.play-fail',form).hidden=true
+   $('header h2',form).textContent=v.name
+   $('.play-meta',form).textContent=`${idx+1} / ${items.length} · ${bytes(v.size)}`
+   player=document.createElement(tag)
+   player.className='preview-media'
+   player.onerror=()=>{$('.play-fail',form).hidden=false}
+   if(tag==='img')player.alt=v.name
+   else{
+    player.controls=true;player.preload='metadata';player.playsInline=true
+    if(k==='music')$('.play-cover strong',form).textContent=v.name
+    player.onended=()=>{if(idx+1<items.length)show(idx+1,true)}
+   }
+   $('.play-slot',form).append(player)
+   player.src=contentURL(v,true)
+   if(play&&tag!=='img')player.play().catch(()=>{})
+  }
+  if(sel)sel.onchange=()=>show(Number(sel.value),true)
+  form.addEventListener('click',e=>{
+   const act=e.target.closest('[data-act]')?.dataset.act
+   if(act==='prev'||act==='next')show(idx+(act==='prev'?-1:1),true)
+   if(act==='download')downloadURL(contentURL(items[idx]))
+  })
+  show(idx)
+ }}).finally(()=>{stop()})
+}
+
+async function preview(v,reload,list){
  if(!canRead(v))throw Error('无读取权限')
  const k=kind(v),url=contentURL(v,true)
- if(['picture','video','music'].includes(k)){
-  const body=k==='picture'?`<img class="preview-media" alt="${esc(v.name)}" src="${esc(url)}">`:`<${k==='video'?'video':'audio'} controls class="preview-media" src="${esc(url)}"></${k==='video'?'video':'audio'}>`
-  return view(v.name,body+`<div class="space-between"><small>${bytes(v.size)}</small>${action('下载','download','download')}</div>`,{wide:true,ready:form=>{$('[data-act=download]',form).onclick=()=>downloadURL(contentURL(v))}})
- }
+ if(['picture','video','music'].includes(k))return mediaPreview(v,list,k)
  if(k==='code'&&v.size<=2*1024*1024){
   const resp=await api('content?inline=1&path='+pathURL(v.path)+'&etag='+pathURL(v.etag),undefined,{response:true})
   if(Number(resp.headers.get('content-length'))>2*1024*1024){await resp.body?.cancel();throw Error('文件过大，请下载后查看')}
@@ -241,7 +299,7 @@ export async function files(w,params={}){
     <button class="${dir==='/'?'active':''}" data-act="goto" data-path="/">${icon('home')}我的文件</button>
     <label>存储位置</label>${volumeBar}<hr>
     <button data-act="open" data-open="trash">${icon('trash')}回收站</button>
-    ${admin()?`<button data-act="open" data-open="downloads">${icon('download')}下载中心</button>`:''}
+    ${state.me.downloads?`<button data-act="open" data-open="downloads">${icon('download')}下载中心</button>`:''}
    </aside>
    <div class="file-main">
     <div class="crumbs">${tool('up','上一级','up',dir==='/'?'disabled':'')}<div><button data-act="goto" data-path="/">我的文件</button>${crumb}</div>
@@ -356,7 +414,7 @@ export async function files(w,params={}){
   const movable=removable(v),regular=parent(v.path)!=='/'
   const html=(v.dir||canRead(v)?menuItem('browse',v.dir?'folder':'eye',v.dir?'打开':'查看'):'')+
     (canRead(v)?menuItem('download','download',v.dir?'下载 ZIP':'下载'):'')+
-    (v.dir&&canAdd(v)&&admin()?menuItem('remote','cloud','下载到此处'):'')+
+    (v.dir&&canAdd(v)&&state.me.downloads?menuItem('remote','cloud','下载到此处'):'')+
     (admin()&&!v.dir&&ext(v)==='iso'?menuItem('install','vm','安装虚拟机'):'')+
     (regular&&canRead(v)?'<hr>'+menuItem('copy','copy','复制到…'):'')+
     (movable&&canRead(v)?menuItem('move','move','移动到…')+menuItem('rename','edit','重命名'):'')+
@@ -366,7 +424,7 @@ export async function files(w,params={}){
  }
  async function itemAction(act,items){
   const v=items[0];if(!v)return
-  if(act==='browse')return v.dir?go(v.path):preview(v,reload)
+  if(act==='browse')return v.dir?go(v.path):preview(v,reload,list)
   if(act==='detail')return detail(v)
   if(act==='download')return downloadURL(contentURL(v))
   if(act==='remote')return openApp('downloads',{path:v.path})

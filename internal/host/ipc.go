@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/AliceSync/go-nas/gnapp"
 	"github.com/AliceSync/go-nas/internal/local"
 	"github.com/AliceSync/go-nas/internal/model"
 	"github.com/AliceSync/go-nas/internal/secure"
@@ -112,12 +113,19 @@ func Handler(api API, uid int) http.Handler {
 		switch r.URL.Path {
 		case "/command":
 			var v Request
-			if err = secure.Decode(http.MaxBytesReader(w, r.Body, 16384), &v); err == nil {
+			if err = secure.Decode(http.MaxBytesReader(w, r.Body, gnapp.MaxMessage+4096), &v); err == nil {
 				result, err = api.Do(r.Context(), v)
-				if v.Op != "health" && v.Op != "inventory" && v.Op != "services" && v.Op != "vms" && v.Action != "status" {
+				if v.Op != "market" && v.Op != "appliance" && v.Op != "health" && v.Op != "inventory" && v.Op != "services" && v.Op != "vms" && v.Action != "status" {
 					log.Printf("agent op=%q name=%q action=%q ok=%v", v.Op, v.Name, v.Action, err == nil)
 				}
 			}
+		case "/package":
+			importer, ok := api.(Importer)
+			if !ok {
+				http.Error(w, "forbidden", 403)
+				return
+			}
+			result, err = importer.ImportPackage(r.Context(), r.Header.Get("X-Bundle-SHA256"), http.MaxBytesReader(w, r.Body, int64(gnapp.MaxBundle)+1))
 		case "/install":
 			var v VM
 			b, e := base64.RawURLEncoding.DecodeString(r.Header.Get("X-VM"))

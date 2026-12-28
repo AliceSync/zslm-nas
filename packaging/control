@@ -9,4 +9,5 @@ Recommends: smartmontools, openssh-server, libvirt-daemon-system, libvirt-daemon
 Homepage: https://github.com/AliceSync/go-nas
 Description: Local-first NAS management desktop for Debian 13
  Web file service with ACLs, SHA-256 checked downloads, isolated workers,
- storage and service management, SSH and libvirt consoles.
+ a local store for signed GNAPP packages, WebDAV, DLNA, dedicated host
+ maintenance, storage and service management, SSH and libvirt consoles.

@@ -14,3 +14,10 @@
 *.raw
 .env
 .DS_Store
+*.gnapp
+*.img
+*.img.xz
+*.img.zst
+*.seed
+*.p12
+*.crt

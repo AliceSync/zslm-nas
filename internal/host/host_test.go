@@ -180,13 +180,16 @@ func TestDomainAndISO(t *testing.T) {
 	copy(data[32769:], "CD001")
 	v := VM{Name: "lab", CPUs: 2, Memory: 2048, Disk: 20, Engine: "qemu", SHA256: secure.Digest(string(data)), UUID: newID()}
 	dir := t.TempDir()
-	if e := saveISO(filepath.Join(dir, "boot.iso"), bytes.NewReader(data), v.SHA256); e != nil {
+	if e := saveISO(filepath.Join(dir, "boot.iso"), bytes.NewReader(data), v.SHA256, int64(len(data))); e != nil {
 		t.Fatal(e)
 	}
 	if st, e := os.Lstat(filepath.Join(dir, "boot.iso")); e != nil || st.Mode().Perm() != 0400 {
 		t.Fatal("ISO must be private", e)
 	}
-	if e := saveISO(filepath.Join(dir, "bad.iso"), bytes.NewReader(data), strings.Repeat("0", 64)); e == nil {
+	if e := saveISO(filepath.Join(dir, "changed.iso"), bytes.NewReader(append(data, 'x')), v.SHA256, int64(len(data))); e == nil {
+		t.Fatal("accepted changed ISO size")
+	}
+	if e := saveISO(filepath.Join(dir, "bad.iso"), bytes.NewReader(data), strings.Repeat("0", 64), int64(len(data))); e == nil {
 		t.Fatal("hash bypass")
 	}
 	doc, e := domainXML(v, dir)

@@ -14,19 +14,20 @@ import (
 )
 
 type publicUser struct {
-	Name     string   `json:"name"`
-	Role     string   `json:"role"`
-	Groups   []string `json:"groups"`
-	Disabled bool     `json:"disabled"`
-	MFA      bool     `json:"mfa"`
-	DAV      bool     `json:"dav"`
+	Downloads bool     `json:"downloads"`
+	Name      string   `json:"name"`
+	Role      string   `json:"role"`
+	Groups    []string `json:"groups"`
+	Disabled  bool     `json:"disabled"`
+	MFA       bool     `json:"mfa"`
+	DAV       bool     `json:"dav"`
 }
 
 func (s *Server) policyInfo() any {
 	data := s.store.Snapshot()
 	list := []publicUser{}
 	for k, u := range data.Users {
-		list = append(list, publicUser{k, u.Role, u.Groups, u.Disabled, u.MFA != "", u.HasDAV(time.Now())})
+		list = append(list, publicUser{u.Downloads, k, u.Role, u.Groups, u.Disabled, u.MFA != "", u.HasDAV(time.Now())})
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
 	return map[string]any{"users": list, "groups": data.Groups, "rules": data.Rules, "revision": data.Revision}
@@ -36,6 +37,7 @@ func (s *Server) policy(w http.ResponseWriter, r *http.Request, a session) (any,
 		return s.policyInfo(), nil
 	}
 	var in struct {
+		Downloads   bool       `json:"downloads"`
 		Action      string     `json:"action"`
 		Name        string     `json:"name"`
 		Role        string     `json:"role"`
@@ -64,6 +66,11 @@ func (s *Server) policy(w http.ResponseWriter, r *http.Request, a session) (any,
 		}
 		pw = p
 	}
+	s.systemMu.Lock()
+	defer s.systemMu.Unlock()
+	if _, ok := s.valid(a.ID, false); !ok {
+		return nil, errExpired
+	}
 	e := s.files.Policy(paths, false, func(d *model.State) error {
 		if d.Revision != in.Revision {
 			return errors.New("策略已更新，请刷新后重试")
@@ -77,10 +84,13 @@ func (s *Server) policy(w http.ResponseWriter, r *http.Request, a session) (any,
 		case "removeGroup":
 			d.Groups = slices.DeleteFunc(d.Groups, func(v string) bool { return v == in.Name })
 		case "addUser":
+			if in.Name == "root" {
+				return errors.New("root 为保留账户名")
+			}
 			if _, ok := d.Users[in.Name]; ok {
 				return os.ErrExist
 			}
-			d.Users[in.Name] = model.Account{Role: in.Role, Groups: in.Groups, Password: pw, Revision: 1}
+			d.Users[in.Name] = model.Account{Role: in.Role, Downloads: in.Downloads && in.Role == "member", Disabled: in.Disabled, Groups: in.Groups, Password: pw, Revision: 1}
 		case "revokeApps":
 			u, ok := d.Users[in.Name]
 			if !ok {
@@ -99,9 +109,27 @@ func (s *Server) policy(w http.ResponseWriter, r *http.Request, a session) (any,
 			if s.demo && in.Name == demoUser {
 				return os.ErrPermission
 			}
+			if s.managed && u.Role == "admin" && (in.Action == "updateUser" && (in.Disabled || in.Role != "admin") || in.Action == "resetPassword") {
+				if _, er := s.osCall(r.Context(), "revoke", in.Name); er != nil {
+					return er
+				}
+			}
 			if in.Action == "updateUser" {
 				u.Groups = in.Groups
+				if d.Media != nil && d.Media.User == in.Name && (in.Role == "admin" || in.Disabled) {
+					d.Media = nil
+				}
+				if in.Role != "member" || in.Disabled {
+					for id, g := range d.Apps {
+						if g.RunAs == in.Name {
+							g.Every = 0
+							g.RunAs = ""
+							d.Apps[id] = g
+						}
+					}
+				}
 				u.Role = in.Role
+				u.Downloads = in.Downloads && in.Role == "member"
 				u.Disabled = in.Disabled
 			} else if in.Action == "clearMFA" {
 				u.MFA = ""
@@ -130,6 +158,9 @@ func (s *Server) policy(w http.ResponseWriter, r *http.Request, a session) (any,
 	s.audit.record(a.User, ip(r), "权限 · "+in.Action, target, e == nil)
 	if e != nil {
 		return nil, e
+	}
+	if in.Action == "updateUser" || in.Action == "resetPassword" || in.Action == "clearMFA" {
+		s.downloads.Revoke(in.Name)
 	}
 	s.sweep()
 	return s.policyInfo(), nil

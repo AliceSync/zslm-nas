@@ -19,6 +19,111 @@ func (a Array) WritableState() bool {
 
 var errIdentity = errors.New("阵列物理成员的序列号、WWN 或几何信息与记录不符，请停写并核对硬件与备份")
 
+// MemberStatus is an inventory snapshot in the order of Volume.Disks.
+// It is not part of a saved record, and it never authorizes a mount.
+type MemberStatus struct {
+	State   string `json:"state"`
+	Current string `json:"current,omitempty"`
+}
+
+func overlaps(old, d Disk) bool {
+	return old.WWN != "" && old.WWN == d.WWN || old.Serial != "" && old.Serial == d.Serial
+}
+
+func validIdentity(d Disk) bool {
+	return (d.WWN != "" || d.Serial != "") && d.Size >= 1<<30 && (d.Sector == 512 || d.Sector == 4096)
+}
+
+// resolveMember never falls back to a device name from a previous boot.
+// A partial or ambiguous match is useful for excluding media from a new
+// array but must not be described as positive identification.
+func resolveMember(old Disk, inventory []Disk) (Disk, string) {
+	if !validIdentity(old) {
+		return Disk{}, "unknown"
+	}
+	var match *Disk
+	for i := range inventory {
+		d := &inventory[i]
+		if !overlaps(old, *d) {
+			continue
+		}
+		if match != nil {
+			return Disk{}, "ambiguous"
+		}
+		match = d
+	}
+	if match == nil {
+		return Disk{}, "missing"
+	}
+	d := *match
+	if old.Serial != "" && old.Serial != d.Serial || old.WWN != "" && old.WWN != d.WWN || old.Size != d.Size || old.Sector != d.Sector {
+		return Disk{}, "changed"
+	}
+	if !driveName.MatchString(d.Name) || !deviceNumber.MatchString(d.Device) || !digits.MatchString(d.Sequence) {
+		return Disk{}, "unknown"
+	}
+	for i, other := range inventory {
+		if &inventory[i] != match && (other.Name == d.Name || overlaps(d, other) || other.Device == d.Device) {
+			return Disk{}, "ambiguous"
+		}
+	}
+	return d, "matched"
+}
+
+func resolveMembers(record, inventory []Disk) ([]Disk, []MemberStatus) {
+	members := make([]Disk, len(record))
+	report := make([]MemberStatus, len(record))
+	used := make(map[string]int)
+	for i, old := range record {
+		d, state := resolveMember(old, inventory)
+		if state == "matched" {
+			if j, ok := used[d.Name]; ok {
+				report[j] = MemberStatus{State: "ambiguous"}
+				members[j] = Disk{}
+				d, state = Disk{}, "ambiguous"
+			} else {
+				used[d.Name] = i
+			}
+		}
+		members[i] = d
+		report[i] = MemberStatus{State: state, Current: d.Name}
+	}
+	return members, report
+}
+
+// reserveRecorded also covers interrupted array creation and signatures
+// that are no longer readable. Check both preview and commit against the
+// current on-disk records. Never treat a failed inventory as an empty one.
+func reserveRecorded(volumes []Volume, inventory []Disk) error {
+	for _, v := range volumes {
+		if len(v.Disks) < 2 || len(v.Disks) > 16 {
+			return errIdentity
+		}
+		for _, old := range v.Disks {
+			if !validIdentity(old) {
+				return errIdentity
+			}
+			for i, d := range inventory {
+				if overlaps(old, d) && d.Blocked == "" {
+					inventory[i].Blocked = "已登记为 " + v.Name + " 的原始成员"
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func inventoryReply(disks []Disk, arrays []Array, vs []Volume, f *Features) (Reply, error) {
+	if err := reserveRecorded(vs, disks); err != nil {
+		return Reply{}, err
+	}
+	reports := make(map[string][]MemberStatus, len(vs))
+	for _, v := range vs {
+		_, reports[v.Name] = resolveMembers(v.Disks, disks)
+	}
+	return Reply{Disks: disks, Arrays: arrays, Volumes: vs, Members: reports, Features: f}, nil
+}
+
 // identify makes a bijection between the original hardware and today's MD
 // slaves. Linux names, device numbers and diskseq may all change at boot.
 // Validating both UUIDs alone cannot distinguish an attached disk clone.
@@ -26,27 +131,11 @@ func identify(record []Disk, names []string, inventory []Disk) ([]Disk, error) {
 	if len(record) < 2 || len(record) > 16 || len(names) != len(record) {
 		return nil, errIdentity
 	}
-	members := make([]Disk, 0, len(names))
-	seen := make(map[string]bool, len(names))
-	for _, old := range record {
-		if old.WWN == "" && old.Serial == "" || old.Size < 1<<30 || old.Sector != 512 && old.Sector != 4096 {
+	members, report := resolveMembers(record, inventory)
+	for _, m := range report {
+		if m.State != "matched" || !slices.Contains(names, m.Current) {
 			return nil, errIdentity
 		}
-		var match *Disk
-		for i := range inventory {
-			d := &inventory[i]
-			if old.WWN != "" && d.WWN == old.WWN || old.Serial != "" && d.Serial == old.Serial {
-				if match != nil || old.Serial != "" && old.Serial != d.Serial || old.WWN != "" && old.WWN != d.WWN || old.Size != d.Size || old.Sector != d.Sector {
-					return nil, errIdentity
-				}
-				match = d
-			}
-		}
-		if match == nil || seen[match.Name] || !driveName.MatchString(match.Name) || !slices.Contains(names, match.Name) || !deviceNumber.MatchString(match.Device) || !digits.MatchString(match.Sequence) {
-			return nil, errIdentity
-		}
-		seen[match.Name] = true
-		members = append(members, *match)
 	}
 	return members, nil
 }

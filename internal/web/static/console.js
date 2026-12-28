@@ -1,4 +1,4 @@
-import {$,state,demo,api,esc,icon,action,field,hint,dialog,attempt,notice} from './core.js'
+import {$,state,demo,api,esc,icon,action,field,hint,dialog,attempt,notice,openApp} from './core.js'
 
 import {RFBKeyboard,packet,typeKeys,guestPoint} from './rfb-input.js'
 
@@ -238,15 +238,20 @@ export async function terminal(w){
   stop()
   w.html(`<div class="term-start"><div>${icon('terminal',42)}
    <h2>${demo()?'离线演示终端':'连接本机 SSH'}</h2>
-   <p>${demo()?'这里提供几个固定的演示命令。不会启动 Shell 或连接真实主机。':'通过本机 OpenSSH 连接 127.0.0.1:22。仅限 UID 1000–59999 且可登录的本机普通账户。终端内还需独立完成 SSH 身份验证。'}</p>
+   <p>${demo()?'这里提供几个固定的演示命令。不会启动 Shell 或连接真实主机。':'通过本机 OpenSSH 登录你自己的系统账户。请在终端内输入独立系统密码，需要时可以执行 sudo -i。'}</p>
    ${action(demo()?'打开终端':'连接 SSH','connect','terminal','primary')}</div></div>`)
  }
  async function start(){
   if(link)return
+  if(!demo()){
+   if(!state.me.managed)throw Error('请使用专用系统安装脚本启用管理员身份绑定')
+   const identity=await api('system?view=identity')
+   if(!identity.activated){notice('请先激活自己的系统登录账户');openApp('system',{tab:'ssh'});return}
+  }
   const conn=await dialog(demo()?'演示终端':'连接本机 SSH',
     demo()?hint('这是演示模式。输入 help 查看可用命令。'):
-    field('Linux 用户名','name','','text','required placeholder="例如 operator"')+hint('下方确认的是 NAS 管理账户密码，SSH 认证请在终端中完成。'),
-    {pass:true,ok:'连接',submit:x=>api('console',{kind:'ssh',name:x.name||'guest',password:x.password,cols:88,rows:24})})
+    field('系统管理员','name',state.me.ssh,'text','readonly')+hint('下方确认的是 NAS 管理账户密码，SSH 认证请在终端中完成。'),
+    {pass:true,ok:'连接',submit:x=>api('console',{kind:'ssh',name:state.me.ssh||'',password:x.password,cols:88,rows:24})})
   if(!conn||w.closed)return
   const session=streamSession(conn.id);link=session
   const send=text=>attempt(()=>session.send(utf8.encode(text)))

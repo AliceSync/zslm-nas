@@ -210,10 +210,22 @@ func TestPolicyAndRevocation(t *testing.T) {
 	}
 	admin.call(403, "GET", "/api/host?op=health", nil)
 	member.call(403, "GET", "/api/policy", nil)
+	member.call(403, "GET", "/api/downloads", nil)
+	member.call(403, "POST", "/api/downloads", map[string]any{"action": "add"})
 	member.call(403, "POST", "/api/console", map[string]string{"kind": "ssh"})
 	change(map[string]any{"action": "rule", "rule": model.Rule{Path: "/local", Subject: "user:reader", Allow: model.Read | model.Browse}})
 	member.call(200, "GET", "/api/files?path=/local", nil)
 	member.call(403, "PUT", "/api/files?path=/local/x", "file")
+	change(map[string]any{"action": "updateUser", "name": "reader", "role": "member", "downloads": true})
+	member.call(401, "GET", "/api/downloads", nil)
+	granted := parse(t, member.call(200, "POST", "/api/login", credential{User: "reader", Password: testPW}))
+	if granted["downloads"] != true {
+		t.Fatal("grant not reflected")
+	}
+	member.csrf = granted["csrf"].(string)
+	member.call(200, "GET", "/api/downloads", nil)
+	member.call(403, "POST", "/api/downloads", map[string]any{"action": "add", "direct": true})
+	member.call(403, "POST", "/api/downloads", map[string]any{"action": "add", "url": "https://example.com/file", "sha256": secure.Digest("content"), "path": "/local/file"})
 	change(map[string]any{"action": "updateUser", "name": "reader", "role": "member", "disabled": true})
 	member.call(401, "GET", "/api/files?path=/local", nil)
 	admin.call(401, "POST", "/api/host", map[string]any{"request": host.Request{Op: "service", Name: "ssh.service", Action: "stop"}, "password": "wrong"})

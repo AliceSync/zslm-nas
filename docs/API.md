@@ -1,6 +1,6 @@
 # 网页接口参考
 
-本文件描述 0.1.0 自带桌面与 Go 服务之间的同源协议。它是随版本演进的内部 API。第三方文件客户端优先使用[受限 WebDAV](#webdav)。主机代理和插件使用仅限本机的 Unix 套接字，不能暴露给网页以外的调用者。
+本文件描述 0.2.2 自带桌面与 Go 服务之间的同源协议。它是随版本演进的内部 API。第三方文件客户端优先使用[受限 WebDAV](#webdav)。主机代理和插件使用仅限本机的 Unix 套接字，不能暴露给网页以外的调用者。
 
 ## 会话约定
 
@@ -11,8 +11,8 @@
 
 | 方法和路径 | 输入及行为 |
 | --- | --- |
-| `GET /api/session` | 返回 `demo, setup, version`，已登录时还包含 `user, role, csrf, mfa, dav, devices` |
-| `POST /api/setup` | 首次配置时提交 `user, password, token`。token 从可信本机控制台取得 |
+| `GET /api/session` | 返回 `demo, setup, version, managed`，已登录时还包含 `user, role, csrf, mfa, dav, devices` |
+| `POST /api/setup` | 首次配置时提交 `user, password, token`。token 从可信本机控制台取得。专用安装还须提供不同的 `systemPassword`，可选 `publicKey`（单条 OpenSSH Ed25519 公钥）。若返回 `systemError`，网页账户已创建，请在系统设置中重试激活 |
 | `POST /api/login` | `user, password`。若返回 `needOTP`，下一次提交同时带 `otp`。`demo:true` 仅限本地演示 |
 | `GET /api/ping`、`POST /api/logout` | 检查会话、注销当前设备 |
 | `POST /api/account` | `action, password` 加操作字段。支持 `password`（newPassword）、`prepareMFA`、`enableMFA`（otp）、`disableMFA`（otp）、`signoutOthers`、`dav`（label, root, mode, days）、`revokeDAV`（可选 device） |
@@ -43,6 +43,23 @@
 3. 重新选择文件须重新计算已确认的本地前缀，一致后才从 offset 续传。服务端在完成时另返回整个文件的 `sha256`。客户端错过响应时先用 `GET /api/uploads?id=…` 询问进度或回执，再决定是否重试。确认回执不能代替本地源文件的独立摘要。
 4. `GET /api/uploads` 列出此会话的未完成任务。`POST /api/uploads` 发送 `{"action":"cancel","id":"任务编号"}` 仅丢弃未发布的暂存内容。登出、过期、服务重启或失去有效权限后不能继续原任务。
 
+## 应用和远程下载
+
+| 路由 | 行为 |
+| --- | --- |
+| `GET /api/store` | 本机目录、可用授权和 `revision`。普通账户仅看到可用的已安装应用和本人能使用的目录 |
+| `POST /api/apps` | `id, digest, action`，可选 `item, input, source, selected, output`。`open` 打开，`export` 需指定输出目录下的新 `.txt`。`tick` 和 `ping` 由系统保留。响应为声明式页面，可有服务端校验的 `tracks` |
+| `GET /api/app-data` | 本人的应用状态摘要 `entries`，含 `id, bytes, modified, revision`。不接受用户选择 |
+| `POST /api/app-data` | 使用 `password, id, revision`。`action=exportData` 返回 Base64 数据和 SHA-256。`action=clearData` 还需要 `confirm="ERASE 应用ID"` |
+| `GET /api/downloads` | 管理员看到全部任务。已开通的成员只能查看自己的任务 |
+| `POST /api/downloads` | `action=add` 提交 `url, path, sha256, threads`，并发 1 至 8，默认 4。`direct=true` 仅管理员可用。`action=cancel` 提供任务 `id` |
+
+`POST /api/store` 只允许管理员。除 `inspect` 外，每次都要提供网页密码 `password`。
+
+- `inspect` 使用 `path` 查看包的清单、发行者指纹与整体摘要。可传 `digest` 预先核对整包 SHA-256。`trust, untrust, suspend, restore` 传 `key` 和大写操作名加空格与完整公钥指纹作为 `confirm`。`import` 传 `path, digest`。`suspend` 将该公钥签发的所有应用隔离并停用，`restore` 解除隔离后仍需逐个启用。管理员可在 `GET /api/store` 的 `suspended` 查看已隔离的指纹。
+- `install, start, stop, uninstall, forget` 传 `id, digest`。安装、卸载与移出商店另需 `confirm`，分别为 `INSTALL`、`REMOVE` 和 `FORGET` 加空格和 ID。安装取候选摘要，启停和卸载取当前安装摘要。
+- `grant` 传 `revision, id, digest, grant`。授权中的 `users, groups, source, read, output` 控制使用者、列表目录、单文件读取及导出目录。可选 `runAs, every` 指定单独授权的普通成员与间隔分钟数（15、60、360、1440）。`tick` 按上述身份和授权执行一次已设置的任务。完整边界详见[应用指南](APPLICATIONS.md)。
+
 ## 管理员接口
 
 变更管理操作通常需要在 JSON 顶层传入当前管理员 `password`。生产主机的破坏性操作应从网页逐项复核后执行。不要自动确认或重试格式化、强制关机或删除。
@@ -50,18 +67,31 @@
 | 接口 | 功能 |
 | --- | --- |
 | `GET /api/policy` | 返回安全过滤后的用户、组、规则和 `revision` |
-| `POST /api/policy` | 使用上次读取的 `revision`、`action` 和对应字段。支持 `addGroup, removeGroup, addUser, updateUser, resetPassword, clearMFA, revokeApps, rule, removeRule` |
+| `POST /api/policy` | 使用上次读取的 `revision`、`action` 和对应字段。支持 `addGroup, removeGroup, addUser, updateUser, resetPassword, clearMFA, revokeApps, rule, removeRule`。新建或修改普通成员时 `downloads` 控制远程下载权限 |
 | `GET /api/access` | `user` 为用户名或 `plugin:ID`，`path` 为虚拟路径。返回 `effective, granted, denied, matches, pinned` 及可能的 `missingBrowse` 等解释 |
 | `GET /api/host` | `op=inventory, services, smart, logs, vms` 之一，单项查询增加 `name` |
 | `POST /api/host` | `request.op` 为 `plan, commit, mount, service, vm`。预览使用 `name, level, disks`，提交绑定同一会话与未过期的 `token, confirm`。后四类操作必须验密 |
 | `GET /api/plugins`、`GET /api/report?id=…` | 插件运行状态及授权信息、当前代次的详细结果 |
 | `POST /api/plugins` | `id` 为 `index, dedup, verify`，`action` 为 `save, start, stop, remove, run`，另有 verify 专用 `accept`。保存传 `grant`，包含 `source, output, enabled, interval`。接受基线必须传当前报告 `scan`。除 run 以外需验密 |
-| `GET /api/downloads`、`POST /api/downloads` | 列出任务。`action=add` 提交 `url, path, sha256`，`action=cancel` 提供任务 `id` |
 | `POST /api/install` | 传 `path, password, vm`。vm 包含 `name, cpus, memory, disk, network, sha256`。内存单位 MiB，磁盘单位 GiB |
-| `POST /api/console` | `kind=ssh` 使用 `name, cols, rows`，`kind=vnc` 使用受管客户机名称。验密后返回会话专属 `id` |
+| `POST /api/console` | `kind=ssh` 使用 `cols, rows`，只能连接当前管理员在专用系统中激活的账户，`name` 可省略，`kind=vnc` 使用受管客户机名称。验密后返回会话专属 `id` |
 | `GET /api/stream`、`POST /api/input`、`POST /api/disconnect` | 查询参数 `id`。前者为唯一输出流，输入按顺序发送最多 64 KiB 的原始字节。终端尺寸通过 `size=列数x行数` 调整 |
 
+管理员查询 `op=inventory` 时，`volumes[].disks` 记录建卷时的成员，`members` 以卷名为键，按同一顺序返回本次核验结果。只有 `state=matched` 才会带 `current` 设备名。其余状态包括 `missing`、`ambiguous`、`changed` 和 `unknown`。硬件在场不代表 MD 已正确组装，挂载操作仍需重新检查。不要把历史设备名当作当前设备名。
+
 路径权限的 `rule` 包含 `subject, path, allow, deny, selfOnly`。允许与拒绝使用位掩码，浏览 1，读取 2，新建 4，修改 8，删除 16。详见[权限算法](ARCHITECTURE.md)。系统服务 action 为 `start, stop, restart, enable, disable`。虚拟机支持 `start, shutdown, reboot, destroy, eject, delete`。
+
+### 专用主机和文件共享
+
+| 路由 | 行为 |
+| --- | --- |
+| `GET /api/system` | 当前管理员的系统登录状态、SSH 限制、更新记录、固件和代理配置。`view=identity` 仅查询登录信息。`view=packages` 返回当前内核、是否有初装记录和软件包列表，限管理员 |
+| `POST /api/system` | `action=activate` 传 `systemPassword, publicKey`。`settings` 传 `settings`，包含 `mode`（auto、notify 或 off）、`proxy, downloadProxy, useSystem, drivers`。`check` 检查更新。`upgrade` 需 `confirm=UPDATE`。`driver` 需白名单包名 `driver` 和 `confirm=INSTALL`。除检查外均须管理员网页密码 |
+| `POST /api/power` | `action=reboot` 或 `poweroff`，`password` 及对应操作的大写 `confirm`。若任务冲突或状态不明会拒绝。成功仅表示关机请求已提交 |
+| `GET /api/media` | DLNA 局域网接口、共享状态和策略版本，独立软件包安装也支持 |
+| `POST /api/media` | `password, revision, share`。`share` 含 `host, clients, root, user`。传 `null` 停用。只能选择非管理员身份 |
+
+更新和驱动任务交给独立的 systemd 服务。接口返回时安装可能尚未开始，应再次查询状态。网页不接受 shell 命令、任意系统包名或任意主机代理请求。
 
 ### 常见错误
 

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -25,7 +26,7 @@ var (
 	ErrPath    = errors.New("无效的文件或卷路径")
 	ErrLimit   = errors.New("超出数量、大小或深度限制")
 	ErrSpace   = errors.New("可用空间不足，已保留安全余量")
-	ErrPolicy  = errors.New("此路径或子目录仍有关联的权限规则、插件或 WebDAV 授权，请先解除关联")
+	ErrPolicy  = errors.New("此路径或子目录仍有关联的权限规则、应用或共享授权，请先解除关联")
 	ErrChanged = errors.New("目标已改变，请刷新后重试")
 	ErrHash    = errors.New("SHA-256 校验失败，未发布文件")
 )
@@ -37,6 +38,7 @@ const (
 )
 
 type FS struct {
+	changes     atomic.Uint32
 	base        string
 	store       *model.Store
 	mu          sync.RWMutex
@@ -47,6 +49,9 @@ type FS struct {
 	purging     map[string]bool
 	checkVolume func(string, *os.File) error
 }
+
+// ChangeID is a volatile content-directory cache invalidation counter.
+func (fs *FS) ChangeID() uint32 { return fs.changes.Load() }
 
 func New(base string, s *model.Store) *FS {
 	return &FS{base: base, store: s, slots: make(chan struct{}, 8), prepared: map[string]os.FileInfo{}, watches: map[*TreeWatch]struct{}{}}

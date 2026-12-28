@@ -1,5 +1,4 @@
-// Command go-nas runs one of four mutually exclusive processes. Only the
-// local host agent runs as root. No operation installs packages or fetches code.
+// Command go-nas runs separate web, host, maintenance and sandbox processes.
 package main
 
 import (
@@ -19,6 +18,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/AliceSync/go-nas/internal/appliance"
+	"github.com/AliceSync/go-nas/internal/appsvc"
 	"github.com/AliceSync/go-nas/internal/host"
 	"github.com/AliceSync/go-nas/internal/local"
 	"github.com/AliceSync/go-nas/internal/plugin"
@@ -36,21 +37,28 @@ func main() {
 	}
 }
 func run(args []string) error {
+	// The sandbox listener owns SIGTERM. Keep the default disposition so
+	// systemd can retire idle instances without waiting for a web shutdown.
+	if len(args) == 1 && args[0] == "app" {
+		return appsvc.Run()
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	usage := func() error {
-		return errors.New("用法: go-nas demo [-listen 127.0.0.1:9080] | serve | agent | worker ID | setup-code | version")
+		return errors.New("用法: go-nas demo [-listen 127.0.0.1:9080] | serve | agent | worker ID | setup-code | welcome | maintain {daily|manual} | version")
 	}
 	if len(args) == 0 {
 		return usage()
 	}
-	if len(args) != 1 && args[0] != "worker" && args[0] != "demo" && args[0] != "serve" {
+	if len(args) != 1 && args[0] != "maintain" && args[0] != "worker" && args[0] != "demo" && args[0] != "serve" {
 		return usage()
 	}
 	switch args[0] {
 	case "version":
 		fmt.Println("go-nas", web.Version)
 		return nil
+	case "welcome":
+		return welcome(ctx)
 	case "setup-code":
 		if os.Geteuid() != 0 {
 			return errors.New("仅允许 root 在本机查询初始化码")
@@ -65,6 +73,11 @@ func run(args []string) error {
 		}
 		fmt.Println("一次性初始化码", token)
 		return nil
+	case "maintain":
+		if len(args) != 2 {
+			return usage()
+		}
+		return appliance.New().Maintain(ctx, args[1])
 	case "agent":
 		return agent(ctx)
 	case "worker":
@@ -142,7 +155,7 @@ func frontend(ctx context.Context, demo bool, args []string) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cfg := web.Config{Demo: demo, Workers: map[string]int{}}
+	cfg := web.Config{Demo: demo, Managed: demo || appliance.Enabled(), Workers: map[string]int{}}
 	socket := plugin.Socket
 	mode := os.FileMode(0666)
 	var pair tls.Certificate

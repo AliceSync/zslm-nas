@@ -4,13 +4,19 @@ import {dashboard,sync,showAlerts} from './overview.js'
 import {files,trash} from './files.js'
 import {storage,services,plugins,downloads,virtual} from './system.js'
 import {policy,settings,events,applyPrefs} from './accounts.js'
+import {market,refreshApps} from './market.js'
+import {shares} from './shares.js'
+import {appliance} from './appliance.js'
 import {terminal} from './console.js'
 
 register('dashboard','系统概览',[820,608],dashboard)
 register('files','文件管理',[965,620],files)
 register('storage','存储管理',[950,624],storage,true)
 register('downloads','下载中心',[820,550],downloads,true)
-register('plugins','插件中心',[905,600],plugins,true)
+register('market','应用商店',[928,635],market)
+register('shares','文件共享',[790,625],shares)
+register('system','系统管理',[899,634],appliance,true)
+register('plugins','存储工具',[905,600],plugins,true)
 register('vm','虚拟机',[910,615],virtual,true)
 register('terminal','Web SSH',[860,560],terminal,true)
 register('services','系统服务',[890,610],services,true)
@@ -21,8 +27,8 @@ register('settings','设置',[786,552],settings)
 
 const get=id=>state.apps.get(id)
 const titles=ids=>ids.filter(id=>apps().includes(get(id)))
-const appButton=(id,size,label=false)=>`<button data-app="${id}" class="app-link" aria-label="${get(id).title}">${tile(id,size)}<span class="${label?'':'tooltip'}">${get(id).title}</span></button>`
-const defaults=['dashboard','files','storage','downloads','plugins','vm','terminal','settings']
+const appButton=(id,size,label=false)=>`<button data-app="${id}" class="app-link" aria-label="${esc(get(id).title)}">${tile(id,size)}<span class="${label?'':'tooltip'}">${esc(get(id).title)}</span></button>`
+const defaults=['dashboard','files','storage','downloads','market','vm','terminal','settings']
 
 function drawDock(){
  const extras=[...state.windows.keys()].filter(id=>!defaults.includes(id))
@@ -37,7 +43,7 @@ function launcher(anchor){
  const node=$('#popup')
  if(!node.hidden&&node.classList.contains('launcher')){closePopup();return}
  const html=`<label class="finder">${icon('search',16)}<input aria-label="查找应用" placeholder="搜索应用" autocomplete="off"></label>
-  <div>${apps().map(x=>`<button data-act="${x.id}" class="${state.windows.has(x.id)?'running':''}">${tile(x.id,48)}<span>${x.title}</span></button>`).join('')}</div>`
+  <div>${apps().map(x=>`<button data-act="${x.id}" class="${state.windows.has(x.id)?'running':''}">${tile(x.id,48)}<span>${esc(x.title)}</span></button>`).join('')}</div>`
  popup(html,anchor,id=>openApp(id),'launcher')
  const input=$('input',node)
  input.focus()
@@ -63,7 +69,7 @@ function desktop(){
    <button data-do="notices" class="bell" title="系统通知">${icon('bell',18)}<i hidden></i></button><b></b>
    <button data-do="date" class="bar-time popup-trigger"><span id="day"></span><strong id="time"></strong></button>
    <button data-do="user" class="profile popup-trigger" aria-label="账户">${avatar(29)}${icon('chevron',13)}</button></div>`
- const shortcuts=titles(admin()?['files','storage','plugins','terminal','trash']:['files','events','trash','settings'])
+ const shortcuts=titles(admin()?['files','storage','market','system','trash']:['files','market','events','trash','settings'])
  $('#shortcuts').innerHTML=shortcuts.map(id=>appButton(id,54,true)).join('')
  drawDock()
  let previous=state.windows.size
@@ -112,6 +118,7 @@ function desktop(){
    if(e.altKey&&e.code==='Space'&&!$('dialog[open]')){e.preventDefault();launcher($('.launch-top'))}
  })
  openApp('dashboard')
+ refreshApps().catch(()=>{})
  setInterval(()=>{if(!document.hidden)sync(true).catch(()=>{})},3000)
  document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync(true).catch(()=>{})})
  let lastActive=0
@@ -124,17 +131,21 @@ function desktop(){
 }
 
 function login(needOTP=false,prior){
- const setup=state.me.setup
+ const setup=state.me.setup,managed=setup&&state.me.managed
  const area=$('#login')
  area.hidden=false
- area.innerHTML=`<form class="welcome glass">
+ area.innerHTML=`<form class="welcome glass ${managed?'enroll':''}">
   <div class="login-logo"><img src="/logo.svg" alt="">Go NAS</div>
   <h1>${setup?'设置你的 NAS':needOTP?'双因素验证':'欢迎回来'}</h1>
-  <p>${setup?'请在主机上运行 sudo go-nas setup-code，输入一次性初始化码，创建首位管理员。':needOTP?'输入动态口令或一次性恢复码。':'登录晴海存储桌面'}</p>
+  <p>${managed?'请先对照主机屏幕核对 HTTPS 证书指纹，再输入一次性初始化码。':setup?'请在主机上运行 sudo go-nas setup-code，输入一次性初始化码，创建首位管理员。':needOTP?'输入动态口令或一次性恢复码。':'登录晴海存储桌面'}</p>
   ${setup?field('一次性初始化码','token','','password','required'):''}
   ${needOTP?field('验证码','otp','','text','autocomplete="one-time-code" required autofocus'):`<label class="field"><span>${setup?'管理员名称':'账户'}</span><input autocomplete="username" name="user" placeholder="小写字母开头" pattern="[a-z][a-z0-9_\\-]{0,30}" required></label>
-   <label class="field"><span>密码</span><input type="password" name="password" placeholder="${setup?'至少 12 个字符':'请输入密码'}" autocomplete="${setup?'new-password':'current-password'}" required></label>`}
+   <label class="field"><span>${managed?'网页登录密码':'密码'}</span><input type="password" name="password" placeholder="${setup?'至少 12 个字符':'请输入密码'}" autocomplete="${setup?'new-password':'current-password'}" required></label>`}
   ${setup?field('再次输入密码','repeat','','password','required'):''}
+  ${managed?`<div class="enroll-sub">${icon('terminal',17)}系统管理员 · SSH 与 sudo</div>
+  ${field('独立系统密码','systemPassword','','password','required minlength="12" maxlength="128" placeholder="至少 12 个字符，与网页密码不同"')}
+  ${field('确认系统密码','repeatSystem','','password','required')}
+  <div class="enroll-wide">${field('SSH 公钥（可选）','publicKey','','text','maxlength="512" placeholder="ssh-ed25519 …"')}</div>`:''}
   <div class="form-error" role="alert"></div><button class="btn primary" type="submit">${setup?'完成初始化':'登录'}${icon('arrow',18)}</button>
   ${demo()?action('进入本机演示','demo','play','flat'):''}
   ${needOTP?action('返回登录','back','left','flat'):''}
@@ -150,12 +161,18 @@ function login(needOTP=false,prior){
    state.me=me;form.reset();area.replaceChildren()
    sessionStorage.removeItem('loggedOut')
    desktop()
+   if(me.systemError){notice(me.systemError,true);openApp('system',{tab:'ssh'})}
   }catch(e){$('.form-error',form).textContent=e.message;btn.disabled=false}
  }
  form.onsubmit=e=>{
   e.preventDefault()
   const data=Object.fromEntries(new FormData(form))
   if(setup){if(data.password!==data.repeat){$('.form-error',form).textContent='两次密码不一致';return}delete data.repeat}
+  if(managed){
+   const message=data.systemPassword!==data.repeatSystem?'两次系统密码不一致':data.systemPassword===data.password?'请使用独立的系统密码':''
+   if(message){$('.form-error',form).textContent=message;return}
+   delete data.repeatSystem
+  }
   submit({...prior,...data})
  }
  $('[data-act=demo]',form)?.addEventListener('click',()=>submit({demo:true}))

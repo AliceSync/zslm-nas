@@ -1,5 +1,6 @@
 import {strict as assert} from 'node:assert'
 import {test} from 'node:test'
+import {memberInfo} from '../internal/web/static/storage-members.js'
 import {guestPoint,packet,RFBKeyboard,typeKeys} from '../internal/web/static/rfb-input.js'
 
 test('virtual keyboard emits US shifted characters with explicit modifiers',()=>{
@@ -29,4 +30,36 @@ test('fullscreen letterbox preserves actual target coordinates',()=>{
  assert.deepEqual(guestPoint(box,800,600,500,630),[200,400])
  assert.deepEqual(guestPoint(box,800,600,1570,930),[799,599])
  assert.deepEqual(guestPoint({width:400,height:600,left:0,top:0},800,600,300,300),[600,300])
+})
+
+const pool={name:'bay',uuid:'diskset',level:'1',stage:'ready',disks:[
+ {name:'vdb',serial:'A-01'},{name:'vdc',wwn:'WW-02'}
+]}
+const report={bay:[{state:'matched',current:'vdn'},{state:'matched',current:'vdm'}]}
+const md={uuid:pool.uuid,level:'raid1',disks:['vdm','vdn'],size:2048,state:'clean',degraded:0}
+test('offline membership never falls back to historical device names',()=>{
+ for(const state of ['missing','changed','unknown','ambiguous']){
+  const info=memberInfo(pool,[],{bay:[{state},report.bay[1]]})
+  assert.equal(info.canMount,false)
+  assert.equal(info.rows[0].current,'')
+  assert.equal(info.rows[1].current,'vdm')
+  assert.match(info.warning,/A-01/)
+  assert.doesNotMatch(JSON.stringify(info),/vdb|vdc/)
+ }
+ assert.equal(memberInfo(pool,[md]).canMount,false)
+ assert.equal(memberInfo(pool,[md],{bay:report.bay.slice(1)}).canMount,false)
+})
+test('only a unique, healthy array with the same physical members offers a mount',()=>{
+ const info=memberInfo(pool,[md],report)
+ assert.equal(info.canMount,true)
+ assert.equal(info.warning,'')
+ assert.equal(info.summary,'vdm + vdn')
+ assert.equal(info.rows[1].identity,'WWN WW-02')
+ for(const arrays of [[md,md],[],...[
+   {state:'inactive'},{level:'raid5'},{degraded:-1},{degraded:1},{size:0},
+   {disks:['vdm','vdm']},{disks:['vdm','vdc']},{uuid:'other'}
+ ].map(v=>[{...md,...v}])]){
+  assert.equal(memberInfo(pool,arrays,report).canMount,false)
+ }
+ assert.equal(memberInfo({...pool,uuid:''},[{...md,uuid:''}],report).canMount,false)
 })

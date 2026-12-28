@@ -1,0 +1,247 @@
+package market
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/AliceSync/go-nas/gnapp"
+	"github.com/AliceSync/go-nas/internal/appsvc"
+	"github.com/AliceSync/go-nas/internal/model"
+	"github.com/AliceSync/go-nas/internal/secure"
+)
+
+const maxWorkers = 32
+const socketPath = "/run/go-nas-agent/apps/"
+
+type worker struct {
+	stateKey string
+	mu       sync.Mutex
+	id       string
+	name     string
+	live     bool
+	used     time.Time
+}
+
+func unit(ctx context.Context, action, token string) error {
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	unit := "go-nas-app@" + token
+	args := []string{action, unit + ".socket"}
+	if action == "stop" {
+		args = append(args, unit+".service")
+	}
+	cmd := exec.CommandContext(ctx, "/usr/bin/systemctl", args...)
+	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin", "LC_ALL=C"}
+	if cmd.Run() != nil {
+		return errors.New("应用隔离单元操作失败，请检查系统服务与资源限制")
+	}
+	return nil
+}
+func (m *Manager) retire(ctx context.Context, w *worker) error {
+	if w.live && !m.demo {
+		if e := unit(ctx, "stop", w.name); e != nil {
+			return e
+		}
+	}
+	w.live = false
+	if !m.demo {
+		if e := os.RemoveAll(m.path("work", w.name)); e != nil {
+			return e
+		}
+	}
+	return nil
+}
+
+// stop is called under the writer lock, after all active calls have returned.
+func (m *Manager) stop(ctx context.Context, id string) error {
+	return m.stopOwner(ctx, id, "")
+}
+func (m *Manager) stopOwner(ctx context.Context, id, key string) error {
+	m.workers.Lock()
+	defer m.workers.Unlock()
+	for k, w := range m.pool {
+		if w.id == id && (key == "" || w.stateKey == key) {
+			if e := m.retire(ctx, w); e != nil {
+				return e
+			}
+			delete(m.pool, k)
+		}
+	}
+	return nil
+}
+func (m *Manager) get(ctx context.Context, id, token string) (*worker, error) {
+	m.workers.Lock()
+	defer m.workers.Unlock()
+	w := m.pool[token]
+	if w == nil {
+		if len(m.pool) >= maxWorkers {
+			var old *worker
+			for _, x := range m.pool {
+				if (old == nil || x.used.Before(old.used)) && x.mu.TryLock() {
+					if old != nil {
+						old.mu.Unlock()
+					}
+					old = x
+				}
+			}
+			if old == nil {
+				return nil, errLimit
+			}
+			e := m.retire(ctx, old)
+			old.mu.Unlock()
+			if e != nil {
+				return nil, e
+			}
+			delete(m.pool, old.name)
+		}
+		w = &worker{id: id, name: token}
+		m.pool[token] = w
+	}
+	if !w.mu.TryLock() {
+		return nil, errors.New("同一应用正在处理上一项操作")
+	}
+	w.used = time.Now()
+	return w, nil
+}
+func (m *Manager) prepare(ctx context.Context, w *worker, p Package) error {
+	body, e := m.program(p)
+	if e != nil {
+		return e
+	}
+	// The executable is copied only when its content changes. All per-user
+	// roots have their own immutable hard link. No state directory is mounted.
+	cache := m.path("code-" + p.SHA256)
+	if st, e := os.Lstat(cache); e != nil || !st.Mode().IsRegular() || st.Mode().Perm() != 0555 || st.Size() != p.Bytes {
+		if e = m.room(len(body)); e != nil {
+			return e
+		}
+		if e = secure.Replace(cache, body); e != nil {
+			return e
+		}
+		if e = os.Chmod(cache, 0555); e != nil {
+			return e
+		}
+	}
+	cached, e := os.ReadFile(cache)
+	if e != nil || gnapp.Hash(cached) != p.SHA256 {
+		return errPolicy
+	}
+	root := m.path("work", w.name)
+	if e = os.RemoveAll(root); e != nil {
+		return e
+	}
+	if e = os.Mkdir(root, 0755); e != nil {
+		return e
+	}
+	for _, d := range []string{"dev", "etc", "run", "proc", "sys", "tmp"} {
+		if e = os.Mkdir(m.path("work", w.name, d), 0755); e != nil {
+			return e
+		}
+	}
+	if e = os.Link(cache, m.path("work", w.name, "service")); e != nil {
+		return e
+	}
+	w.live = true
+	if e = unit(ctx, "start", w.name); e != nil {
+		_ = m.retire(context.Background(), w)
+		return e
+	}
+	return nil
+}
+func (m *Manager) invoke(ctx context.Context, p Package, generation string, r gnapp.Request, check bool) (gnapp.Page, error) {
+	// Do not put account names in unit names, journals or filesystem paths.
+	token := gnapp.Hash([]byte(p.ID + "\x00" + p.Digest + "\x00" + r.User + "\x00" + generation))[:24]
+	w, e := m.get(ctx, p.ID, token)
+	if e != nil {
+		return gnapp.Page{}, e
+	}
+	defer w.mu.Unlock()
+	w.stateKey = stateID(p.ID, r.User)
+	state := m.path("state", w.stateKey)
+	if !check {
+		r.Data, e = os.ReadFile(state)
+		if e != nil && !errors.Is(e, os.ErrNotExist) {
+			return gnapp.Page{}, e
+		}
+		if len(r.Data) > gnapp.MaxState {
+			return gnapp.Page{}, errLimit
+		}
+	}
+	var page gnapp.Page
+	if m.demo {
+		if !p.Builtin {
+			return page, os.ErrPermission
+		}
+		page = appsvc.Handle(r)
+	} else {
+		if !w.live {
+			if e = m.prepare(ctx, w, p); e != nil {
+				return page, e
+			}
+		}
+		page, e = gnapp.Call(ctx, socketPath+w.name+".sock", r)
+		if e != nil || check && page.Title != "ready" {
+			_ = m.retire(context.Background(), w)
+			return gnapp.Page{}, errors.New("应用未能通过启动检查或响应异常，请核对该应用与隔离单元")
+		}
+		if check {
+			if e = m.retire(ctx, w); e != nil {
+				return gnapp.Page{}, e
+			}
+			return gnapp.Page{}, nil
+		}
+	}
+	if e = page.Validate(); e != nil {
+		return gnapp.Page{}, e
+	}
+	if page.Error != "" {
+		return gnapp.Page{}, errors.New(page.Error)
+	}
+	if len(page.Export) > 0 && (!slices.Contains(p.Permissions, "create") || r.Action != "export") {
+		return gnapp.Page{}, os.ErrPermission
+	}
+	if len(page.Export) > 0 && !utf8.Valid(page.Export) {
+		return gnapp.Page{}, gnapp.ErrResponse
+	}
+	if page.Save {
+		if len(page.Data) > len(r.Data) {
+			if e = m.room(len(page.Data)); e != nil {
+				return gnapp.Page{}, e
+			}
+		}
+		if e = secure.Replace(state, page.Data); e != nil {
+			return gnapp.Page{}, e
+		}
+	}
+	page.Data = nil
+	page.Save = false
+	return page, nil
+}
+func (m *Manager) call(ctx context.Context, s registry, v Request) (Reply, error) {
+	p, ok := s.Installed[v.ID]
+	if !ok || !p.Enabled || s.suspended(p.Key) || p.Builtin && m.catalog(s)[v.ID].Digest != v.Digest || v.Digest != p.Digest || v.Generation == "" || len(v.Generation) > 128 {
+		return Reply{}, errBlocked
+	}
+	r := v.Call
+	if r == nil || r.App != p.ID || !model.Name(r.User) || r.Action == "ping" || r.Data != nil || r.Validate() != nil {
+		return Reply{}, os.ErrPermission
+	}
+	if r.Action == "tick" && (!slices.Contains(p.Permissions, "background") || r.Input != "" || r.Item != "" || r.Selected != "" || len(r.Content) != 0) {
+		return Reply{}, os.ErrPermission
+	}
+	if (len(r.Files) > 0 || r.More) && !slices.Contains(p.Permissions, "list") || (r.Selected != "" || len(r.Content) > 0) && !slices.Contains(p.Permissions, "read") || strings.Contains(r.Selected, "/") {
+		return Reply{}, os.ErrPermission
+	}
+	page, e := m.invoke(ctx, p.Package, v.Generation, *r, false)
+	if e != nil {
+		return Reply{}, e
+	}
+	return Reply{Page: &page}, nil
+}

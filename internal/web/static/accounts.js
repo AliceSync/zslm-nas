@@ -22,14 +22,14 @@ export async function policy(w,params={}){
   const labels={users:'用户',groups:'用户组',rules:'路径权限',evaluate:'权限查询'}
   let body=''
   if(tab==='users'){
-   body=title('本机应用账户',users.length+' 个账户 · 用户名与 Linux 登录账户相互独立',action('新建用户','addUser','plus','primary'))+
+   body=title('本机应用账户',users.length+(state.me.managed?' 个账户 · 仅管理员可激活个人 SSH 账户':' 个账户 · 仅用于网页与文件共享'),action('新建用户','addUser','plus','primary'))+
     `<div class="table-wrap adapt"><table><thead><tr><th>用户名</th><th>角色</th><th>所属组</th><th>安全状态</th><th></th></tr></thead><tbody>
     ${users.map((u,i)=>`<tr data-i="${i}"><td><div class="line">${avatar(28)}<b>${esc(u.name)}</b>${u.name===state.me.user?badge('自己'):''}</div></td>
      <td data-label="角色">${roleName(u.role)}</td><td data-label="所属组"><div class="chips">${u.groups?.map(g=>badge(g,'gray')).join('')||'—'}</div></td>
-     <td data-label="安全状态"><div class="chips">${u.disabled?pill('已停用','red'):pill('正常')}${u.mfa?badge('2FA'):''}${u.dav?badge('DAV'):''}</div></td>
+     <td data-label="安全状态"><div class="chips">${u.disabled?pill('已停用','red'):pill('正常')}${u.mfa?badge('2FA'):''}${u.dav?badge('DAV'):''}${u.downloads?badge('下载'):''}</div></td>
      <td class="actions"><div class="toolbar">${u.name===state.me.user?action('个人设置','self','settings','compact'):tool('edit','角色、组与停用','updateUser')+tool('key','重置密码','resetPassword')+(u.mfa?tool('shield','重置双因素验证','clearMFA'):'')+(u.dav?tool('lock','撤销全部设备令牌','revokeApps'):'')}</div></td></tr>`).join('')}
     </tbody></table></div>`+
-    hint('管理员拥有全部权限。成员按路径授权，观察员可查看系统概览且文件权限仅限浏览和读取。停用账户会撤销登录会话与 WebDAV 令牌。')
+    hint('管理员拥有全部权限。成员按路径授权，远程下载需额外开启。观察员可查看系统概览且文件权限仅限浏览和读取。'+(state.me.managed?' 新管理员首次登录后可在系统管理中设置独立的 SSH 密码，激活后可使用 sudo。':''))
   }else if(tab==='groups'){
    body=title('用户组','编辑用户时可以将其加入多个组。',action('新建组','addGroup','plus','primary'))+
     (groups.length?`<div class="grid2">${groups.map((g,i)=>{
@@ -83,9 +83,14 @@ export async function policy(w,params={}){
  }
  const editUser=u=>dialog(u?'编辑 · '+u.name:'新建用户',
    (u?'':nameField('用户名')+strongField())+select('角色','role',roleLabels,u?.role||'member')+
+   check('允许成员使用远程下载（还需目录新建权限）','downloads',u?.downloads)+
    (data.groups.length?`<div class="stack compact"><span class="label">所属组</span><div class="checklist">${data.groups.map(g=>check(g,'groups',u?.groups?.includes(g),g)).join('')}</div></div>`:'')+
-   (u?check('停用此用户','disabled',u.disabled)+hint('保存会撤销此用户的登录会话与 WebDAV 令牌。','warning'):''),
-   {pass:true,ok:'保存',submit:(x,fd)=>save(u?'updateUser':'addUser',{name:u?.name||x.name,password:x.password,newPassword:x.newPassword,role:x.role,groups:fd.getAll('groups'),disabled:!!x.disabled})})
+   (u?check('停用此用户','disabled',u.disabled)+hint('保存会撤销此用户的登录会话与 WebDAV 令牌，并取消进行中的下载。','warning'):''),
+   {pass:true,ok:'保存',ready:f=>{
+     const {role,downloads}=f.elements
+     role.onchange=()=>{downloads.disabled=role.value!=='member';downloads.closest('label').hidden=downloads.disabled}
+     role.onchange()
+    },submit:(x,fd)=>save(u?'updateUser':'addUser',{name:u?.name||x.name,password:x.password,newPassword:x.newPassword,role:x.role,downloads:x.role==='member'&&!!x.downloads,groups:fd.getAll('groups'),disabled:!!x.disabled})})
 
  async function rule(path=defaultDir(),subject='',old=null){
   const subjects={}

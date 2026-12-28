@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/AliceSync/go-nas/internal/appliance"
 	"github.com/AliceSync/go-nas/internal/model"
 	"github.com/AliceSync/go-nas/internal/secure"
 )
@@ -174,12 +175,16 @@ func (s *Server) logout(w http.ResponseWriter, a session) {
 	s.sweep()
 }
 
-func (s *Server) identity(a session) any {
-	data := map[string]any{"demo": s.demo, "setup": len(s.store.Snapshot().Users) == 0, "version": Version}
+func (s *Server) identity(a session) map[string]any {
+	data := map[string]any{"demo": s.demo, "setup": len(s.store.Snapshot().Users) == 0, "version": Version, "managed": s.managed}
 	if a.ID != "" {
 		u := s.store.Snapshot().Users[a.User]
 		data["user"] = a.User
+		if a.Admin && s.managed {
+			data["ssh"] = appliance.Login(a.User)
+		}
 		data["role"] = a.Role
+		data["downloads"] = u.CanDownload()
 		data["csrf"] = a.CSRF
 		data["mfa"] = u.MFA != ""
 		now := time.Now()
@@ -194,21 +199,31 @@ func (s *Server) identity(a session) any {
 }
 
 type credential struct {
-	User     string `json:"user"`
-	Password string `json:"password"`
-	OTP      string `json:"otp"`
-	Token    string `json:"token"`
-	Demo     bool   `json:"demo"`
+	SystemPassword string `json:"systemPassword"`
+	PublicKey      string `json:"publicKey"`
+	User           string `json:"user"`
+	Password       string `json:"password"`
+	OTP            string `json:"otp"`
+	Token          string `json:"token"`
+	Demo           bool   `json:"demo"`
 }
 
 func (s *Server) setup(in credential) error {
-	if s.demo || !model.Name(in.User) || len(s.store.Snapshot().Users) > 0 {
+	if s.demo || !model.Name(in.User) || in.User == "root" || len(s.store.Snapshot().Users) > 0 {
 		return os.ErrPermission
 	}
 	file := filepath.Join(s.dir, "bootstrap.key")
 	code, e := secure.SetupCode(s.dir, os.Geteuid())
 	if e != nil || !secure.Same(code, in.Token) {
 		return errAuth
+	}
+	if s.managed {
+		if secure.Same(in.Password, in.SystemPassword) {
+			return errors.New("网页密码与系统密码须不同")
+		}
+		if _, err := appliance.Credentials(in.SystemPassword, in.PublicKey); err != nil {
+			return err
+		}
 	}
 	pw, e := secure.NewPassword(in.Password)
 	if e != nil {
@@ -301,7 +316,15 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) (any, error) {
 	sess := s.issue(w, in.User, u)
 	s.auth.reset(key)
 	ok = true
-	return s.identity(sess), nil
+	result := s.identity(sess)
+	if s.managed && r.URL.Path == "/api/setup" {
+		_, err := s.activate(sess, in.SystemPassword, in.PublicKey)
+		s.audit.record(sess.User, ip(r), "初始化系统账户", appliance.Login(sess.User), err == nil)
+		if err != nil {
+			result["systemError"] = "网页管理员已创建。系统登录尚未就绪，请在系统管理中重试。" + err.Error()
+		}
+	}
+	return result, nil
 }
 
 func (s *Server) confirm(a session, password string) error {

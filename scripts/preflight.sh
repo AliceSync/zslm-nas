@@ -59,7 +59,7 @@ if command -v ss >/dev/null; then
         passed 'No listening TCP socket seen on 9443'
     fi
 fi
-advice 'Check available space. VM installation needs guest disk size plus 18 GiB on the image filesystem.'
+advice 'Check available space. VM installation needs the guest disk, an ISO copy and 4 GiB headroom on the image filesystem.'
 df -h /srv /var/lib 2>/dev/null || true
 advice 'Review firewall, backups and the provenance of installation media separately. No disk has been selected or modified.'
 exit "$failed"

@@ -37,6 +37,10 @@ need_dir /srv/go-nas/local/data 700 go-nas
 need_dir /var/lib/go-nas 700 go-nas
 need_dir /var/lib/go-nas-agent 700 root
 
+if [ -f /etc/go-nas/appliance ]; then
+    install -d -m 0755 /etc/systemd/system/ssh.service.d
+    printf '[Unit]\nRequires=go-nas-hostkeys.service\nAfter=go-nas-hostkeys.service\n' > /etc/systemd/system/ssh.service.d/go-nas.conf
+fi
 for unit in go-nas-agent.service go-nas.service; do
     if deb-systemd-helper --quiet was-enabled "$unit"; then
         deb-systemd-helper enable "$unit" >/dev/null
@@ -50,8 +54,21 @@ if [ -d /run/systemd/system ]; then
         deb-systemd-invoke try-restart go-nas-agent.service go-nas.service
     else
         deb-systemd-invoke start go-nas-agent.service go-nas.service
+        if [ -f /etc/go-nas/appliance ]; then
+            # A dedicated reinstall must restore OS maintenance. Ordinary
+            # upgrades leave manually stopped or disabled units unchanged.
+            systemctl enable go-nas-hostkeys.service go-nas-maintain.timer go-nas-welcome@tty1.service
+            deb-systemd-invoke start go-nas-hostkeys.service go-nas-maintain.timer
+            if [ ! -e /var/lib/go-nas/policy.json.initialized ]; then
+                deb-systemd-invoke start go-nas-welcome@tty1.service
+            fi
+        fi
     fi
     if [ -d /run/go-nas-package-install ]; then rmdir -- /run/go-nas-package-install; fi
 fi
 echo "Go NAS: HTTPS port 9443. Verify the TLS fingerprint in journalctl -u go-nas.service."
+if [ -f /etc/go-nas/appliance ]; then
+    echo "On first boot, check the fingerprint and setup code on the local console."
+    exit 0
+fi
 echo "First launch only: run 'go-nas setup-code' as root on this machine."

@@ -58,7 +58,7 @@ export function showAlerts(){
  const rows=state.overview?.alerts||[]
  if(!admin())return openApp('events')
  const list=rows.map((a,i)=>`<button type="button" class="health-row" data-idx="${i}"><span class="mini-icon ${a.level==='red'?'red':''}">${icon('warn',17)}</span><span><strong>${esc(a.title)}</strong><small>${esc(a.detail)}</small></span>${icon('right',16)}</button>`).join('')
- return view('系统通知',`<div class="notices">${list||empty('当前没有系统告警','shield','此处显示阵列、容量、插件与证书提醒。')}</div>${action('打开活动日志','events','log','flat')}`,{
+ return view('系统通知',`<div class="notices">${list||empty('当前没有系统告警','shield','此处显示存储、系统维护、应用、共享与证书提醒。')}</div>${action('打开活动日志','events','log','flat')}`,{
   ready(form,dlg){
    form.addEventListener('click',e=>{
     const b=e.target.closest('[data-idx],[data-act=events]')

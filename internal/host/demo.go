@@ -15,9 +15,14 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/AliceSync/go-nas/internal/appliance"
+	"github.com/AliceSync/go-nas/internal/market"
 )
 
 type Demo struct {
+	market  *market.Manager
+	system  appliance.Demo
 	mu      sync.Mutex
 	base    string
 	plans   planner
@@ -29,7 +34,7 @@ type Demo struct {
 }
 
 func NewDemo(base string) *Demo {
-	d := &Demo{base: base}
+	d := &Demo{base: base, market: market.New(filepath.Join(base, ".gonas-market"), true)}
 	for i, name := range []string{"sda", "sdb", "sdc", "sdd", "sde", "sdf"} {
 		disk := Disk{Name: name, Model: "Harumi Archive 4T", Bus: "sata", Size: 4000787030016, Device: fmt.Sprintf("8:%d", 16*i), Sequence: fmt.Sprint(i + 1), Serial: fmt.Sprintf("DEMO-4028-%02d", i+1), Sector: 512}
 		if i < 2 {
@@ -50,13 +55,30 @@ func NewDemo(base string) *Demo {
 	return d
 }
 
-func (d *Demo) Do(_ context.Context, r Request) (Reply, error) {
+func (d *Demo) Do(ctx context.Context, r Request) (Reply, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	f := &Features{RAID: true, SMART: true, Libvirt: true}
 	switch r.Op {
+	case "power":
+		if r.Action == "reboot" && r.Confirm == "REBOOT" || r.Action == "poweroff" && r.Confirm == "POWEROFF" {
+			return Reply{}, nil
+		}
+		return Reply{}, os.ErrPermission
+	case "market":
+		if r.Market == nil {
+			return Reply{}, os.ErrPermission
+		}
+		st, e := d.market.Do(ctx, *r.Market)
+		return Reply{Market: &st}, e
+	case "appliance":
+		if r.System == nil {
+			return Reply{}, os.ErrPermission
+		}
+		st, e := d.system.Do(*r.System)
+		return Reply{System: &st}, e
 	case "inventory", "health":
-		return Reply{Disks: slices.Clone(d.disks), Arrays: slices.Clone(d.arrays), Volumes: slices.Clone(d.volumes), Features: f}, nil
+		return inventoryReply(slices.Clone(d.disks), slices.Clone(d.arrays), slices.Clone(d.volumes), f)
 	case "plan":
 		for _, v := range d.volumes {
 			if v.Name == r.Name {
@@ -160,7 +182,7 @@ func (d *Demo) Install(_ context.Context, v VM, iso io.Reader) error {
 		return e
 	}
 	defer os.RemoveAll(temp)
-	if e = saveISO(filepath.Join(temp, "boot.iso"), iso, strings.ToLower(v.SHA256)); e != nil {
+	if e = saveISO(filepath.Join(temp, "boot.iso"), iso, strings.ToLower(v.SHA256), v.ISOSize); e != nil {
 		return e
 	}
 	v.Engine = "qemu"

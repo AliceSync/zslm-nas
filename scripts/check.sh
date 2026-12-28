@@ -4,6 +4,12 @@ set -eu
 cd "$(dirname "$0")/.."
 . ./scripts/offline.sh
 check_source
+for f in scripts/*.sh packaging/preinst packaging/postinst packaging/prerm packaging/postrm; do
+    case "$f" in
+        scripts/make-image.sh) bash -n "$f" ;;
+        *) sh -n "$f" ;;
+    esac
+done
 go version
 go vet ./...
 go test -count=1 -timeout=180s ./...

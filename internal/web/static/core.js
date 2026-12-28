@@ -197,7 +197,8 @@ export const menuItem=(id,ico,label,extra='')=>`<button data-act="${id}" ${extra
 export function register(id,title,size,render,adminOnly=false){
   state.apps.set(id,{id,title,size,render,adminOnly})
 }
-export function apps(){return [...state.apps.values()].filter(x=>admin()||!x.adminOnly)}
+const allowed=cfg=>admin()||!cfg.adminOnly||cfg.id==='downloads'&&state.me.downloads
+export function apps(){return [...state.apps.values()].filter(allowed)}
 export function mobile(){return innerWidth<=760}
 function front(w){
   $$('.win.active').forEach(el=>el.classList.remove('active'))
@@ -273,11 +274,11 @@ export function openApp(id,params){
   return w
  }
  const cfg=state.apps.get(id)
- if(!cfg||cfg.adminOnly&&!admin())return
+ if(!cfg||!allowed(cfg))return
  const el=document.createElement('section')
  el.className='win app-'+id
  el.setAttribute('aria-label',cfg.title)
- el.innerHTML=`<header class="titlebar"><div class="app-title">${tile(id,25)}<h1>${cfg.title}</h1></div><div class="title-tools">
+ el.innerHTML=`<header class="titlebar"><div class="app-title">${tile(id,25)}<h1>${esc(cfg.title)}</h1></div><div class="title-tools">
  ${tool('refresh','刷新','reload')}<b></b>${tool('minus','最小化','minimize')}${tool('max','最大化','maximize')}${tool('close','关闭','closeWin')}</div></header>
  <div class="content">${loading()}</div>`
  $('#area').append(el)

@@ -1,5 +1,23 @@
 #!/bin/sh
 set -eu
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+    if [ -f /etc/go-nas/appliance ]; then
+        for job in manual daily; do
+            state=$(systemctl show --value --property=ActiveState "go-nas-maintain@$job.service")
+            case "$state" in
+                inactive|failed) ;;
+                *) echo 'Wait until system maintenance has finished.' >&2; exit 1 ;;
+            esac
+        done
+        systemctl disable --now go-nas-maintain.timer
+        systemctl stop 'go-nas-welcome@*.service'
+        systemctl disable go-nas-hostkeys.service go-nas-welcome@tty1.service go-nas-welcome@ttyS0.service
+        drop=/etc/systemd/system/ssh.service.d/go-nas.conf
+        if printf '[Unit]\nRequires=go-nas-hostkeys.service\nAfter=go-nas-hostkeys.service\n' | cmp -s - "$drop"; then
+            rm -f -- "$drop"
+            systemctl daemon-reload
+        fi
+        echo 'Dedicated SSH policy, accounts and APT sources preserved. Arrange OS maintenance after removal.'
+    fi
     deb-systemd-invoke stop go-nas.service go-nas-agent.service
 fi

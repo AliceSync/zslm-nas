@@ -15,11 +15,15 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/AliceSync/go-nas/internal/appliance"
 	"github.com/AliceSync/go-nas/internal/local"
+	"github.com/AliceSync/go-nas/internal/market"
 	"github.com/AliceSync/go-nas/internal/secure"
 )
 
 type Machine struct {
+	market              *market.Manager
+	appliance           *appliance.Engine
 	r                   runner
 	db, volumes, images string
 	uid, gid            int
@@ -31,11 +35,25 @@ type Machine struct {
 }
 
 func NewMachine(uid, gid int) *Machine {
-	return &Machine{r: commands{}, registry: local.Registry(local.RuntimeDir), uid: uid, gid: gid, db: "/var/lib/go-nas-agent", volumes: "/srv/go-nas", images: "/var/lib/libvirt/images/go-nas"}
+	return &Machine{market: market.New(appliance.Root+"/market", false), appliance: appliance.New(), r: commands{}, registry: local.Registry(local.RuntimeDir), uid: uid, gid: gid, db: "/var/lib/go-nas-agent", volumes: "/srv/go-nas", images: "/var/lib/libvirt/images/go-nas"}
 }
 
 func (m *Machine) Do(ctx context.Context, v Request) (Reply, error) {
 	switch v.Op {
+	case "power":
+		return Reply{}, m.power(ctx, v)
+	case "market":
+		if v.Market == nil || m.market == nil {
+			return Reply{}, os.ErrPermission
+		}
+		st, e := m.market.Do(ctx, *v.Market)
+		return Reply{Market: &st}, e
+	case "appliance":
+		if v.System == nil || m.appliance == nil {
+			return Reply{}, os.ErrPermission
+		}
+		status, e := m.appliance.Do(ctx, *v.System)
+		return Reply{System: &status}, e
 	case "health":
 		vs, e := m.records()
 		return Reply{Arrays: readArrays(), Volumes: vs}, e
@@ -46,7 +64,10 @@ func (m *Machine) Do(ctx context.Context, v Request) (Reply, error) {
 		}
 		vs, e := m.records()
 		f := features()
-		return Reply{Disks: disks, Arrays: readArrays(), Volumes: vs, Features: &f}, e
+		if e != nil {
+			return Reply{}, e
+		}
+		return inventoryReply(disks, readArrays(), vs, &f)
 	case "plan", "commit", "mount":
 		if !m.storageMu.TryLock() {
 			return Reply{}, errors.New("另一个存储任务正在进行")
@@ -67,13 +88,25 @@ func (m *Machine) Do(ctx context.Context, v Request) (Reply, error) {
 func (m *Machine) recordFile(name string) string {
 	return filepath.Join(m.db, "array-"+name+".json")
 }
-func (m *Machine) records() ([]Volume, error) {
-	files, err := filepath.Glob(m.recordFile("*"))
+func (m *Machine) savedVolumes() ([]Volume, error) {
+	files, err := os.ReadDir(m.db)
 	if err != nil {
 		return nil, err
 	}
 	var out []Volume
-	for _, file := range files {
+	for _, entry := range files {
+		name := entry.Name()
+		if !strings.HasPrefix(name, "array-") || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() {
+			return nil, errors.New("阵列记录类型无效")
+		}
+		file := filepath.Join(m.db, name)
 		var v Volume
 		if err = secure.Load(file, &v); err != nil {
 			return nil, err
@@ -81,6 +114,18 @@ func (m *Machine) records() ([]Volume, error) {
 		if !volumeName.MatchString(v.Name) || v.Name == "local" || m.recordFile(v.Name) != file {
 			return nil, errors.New("阵列记录无效")
 		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+func (m *Machine) records() ([]Volume, error) {
+	out, err := m.savedVolumes()
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		v := &out[i]
 		point := filepath.Join(m.volumes, v.Name)
 		num, mounted := mountInfo(point)
 		data, statErr := os.Lstat(filepath.Join(point, "data"))
@@ -89,7 +134,6 @@ func (m *Machine) records() ([]Volume, error) {
 		if issue, ok := m.identityIssues.Load(v.Name); ok {
 			v.IdentityIssue = issue.(string)
 		}
-		out = append(out, v)
 	}
 	return out, nil
 }
@@ -121,6 +165,13 @@ func (m *Machine) storage(ctx context.Context, req Request) (Reply, error) {
 	}
 	devices, e := readDisks(ctx, m.r)
 	if e != nil {
+		return Reply{}, e
+	}
+	records, e := m.savedVolumes()
+	if e != nil {
+		return Reply{}, e
+	}
+	if e = reserveRecorded(records, devices); e != nil {
 		return Reply{}, e
 	}
 	var plan Plan

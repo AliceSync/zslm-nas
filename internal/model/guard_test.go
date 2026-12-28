@@ -1,10 +1,11 @@
 package model
 
 import (
-	"github.com/AliceSync/go-nas/internal/secure"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/AliceSync/go-nas/internal/secure"
 )
 
 func TestEnrolledPolicyMissingOrInvalid(t *testing.T) {

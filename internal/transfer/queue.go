@@ -3,7 +3,6 @@ package transfer
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -24,18 +23,21 @@ const Sample = "晴海 NAS · 离线下载校验样本\n本文件由本地服务
 const SampleURL = "demo://local/sample.txt"
 
 type Task struct {
-	ID       string     `json:"id"`
-	User     string     `json:"user"`
-	Source   string     `json:"source"`
-	Path     string     `json:"path"`
-	Hash     string     `json:"sha256"`
-	Status   string     `json:"status"`
-	Error    string     `json:"error,omitempty"`
-	Bytes    int64      `json:"bytes"`
-	Total    int64      `json:"total"`
-	Created  time.Time  `json:"created"`
-	Finished *time.Time `json:"finished,omitempty"`
-	cancel   context.CancelFunc
+	ID          string     `json:"id"`
+	User        string     `json:"user"`
+	Source      string     `json:"source"`
+	Path        string     `json:"path"`
+	Hash        string     `json:"sha256"`
+	Status      string     `json:"status"`
+	Threads     int        `json:"threads,omitempty"`
+	Connections int        `json:"connections,omitempty"`
+	Proxied     bool       `json:"proxied,omitempty"`
+	Error       string     `json:"error,omitempty"`
+	Bytes       int64      `json:"bytes"`
+	Total       int64      `json:"total"`
+	Created     time.Time  `json:"created"`
+	Finished    *time.Time `json:"finished,omitempty"`
+	cancel      context.CancelFunc
 }
 type Queue struct {
 	mu     sync.Mutex
@@ -76,6 +78,7 @@ func (q *Queue) Close() {
 	}
 	q.mu.Unlock()
 	q.wg.Wait()
+	q.client.CloseIdleConnections()
 }
 func (q *Queue) List(who string, admin bool) []Task {
 	q.mu.Lock()
@@ -91,7 +94,21 @@ func (q *Queue) List(who string, admin bool) []Task {
 
 var sha = regexp.MustCompile("^[0-9a-fA-F]{64}$")
 
-func (q *Queue) Add(who, raw, p, digest string) (string, error) {
+func (q *Queue) AddWith(who, raw, p, digest string, threads int, proxy string, permitted func() bool) (string, error) {
+	if permitted == nil || !permitted() {
+		return "", os.ErrPermission
+	}
+	if threads < 1 || threads > MaxThreads {
+		return "", errors.New("下载连接数必须是 1 至 8")
+	}
+	transport := q.client
+	if proxy != "" {
+		var err error
+		transport, err = proxiedClient(proxy)
+		if err != nil {
+			return "", err
+		}
+	}
 	host := "本机样本"
 	if q.demo {
 		if raw != SampleURL {
@@ -121,6 +138,9 @@ func (q *Queue) Add(who, raw, p, digest string) (string, error) {
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if !permitted() {
+		return "", os.ErrPermission
+	}
 	if q.closed {
 		return "", errors.New("服务正在停止")
 	}
@@ -137,7 +157,7 @@ func (q *Queue) Add(who, raw, p, digest string) (string, error) {
 		return "", errors.New("下载队列已满")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Hour)
-	t := &Task{ID: secure.Random(12), User: who, Source: host, Path: p, Hash: strings.ToLower(digest), Status: "waiting", Created: time.Now().UTC(), cancel: cancel}
+	t := &Task{ID: secure.Random(12), User: who, Source: host, Path: p, Hash: strings.ToLower(digest), Threads: threads, Proxied: proxy != "", Status: "waiting", Created: time.Now().UTC(), cancel: cancel}
 	list := []*Task{t}
 	done := 0
 	for _, old := range q.list {
@@ -155,10 +175,21 @@ func (q *Queue) Add(who, raw, p, digest string) (string, error) {
 	}
 	q.list = list
 	q.wg.Add(1)
-	go q.start(ctx, t, raw)
+	go q.start(ctx, t, raw, transport, permitted)
 	return t.ID, nil
 }
 
+// Revoke interrupts active and waiting transfers after an account change.
+// The independently checked publication guard also covers racing submissions.
+func (q *Queue) Revoke(who string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, t := range q.list {
+		if t.User == who && t.cancel != nil {
+			t.cancel()
+		}
+	}
+}
 func (q *Queue) Cancel(who, id string, admin bool) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -170,7 +201,10 @@ func (q *Queue) Cancel(who, id string, admin bool) error {
 	}
 	return os.ErrNotExist
 }
-func (q *Queue) start(ctx context.Context, t *Task, raw string) {
+func (q *Queue) start(ctx context.Context, t *Task, raw string, transport *http.Client, permitted func() bool) {
+	if t.Proxied {
+		defer transport.CloseIdleConnections()
+	}
 	defer q.wg.Done()
 	var err error
 	select {
@@ -180,7 +214,11 @@ func (q *Queue) start(ctx context.Context, t *Task, raw string) {
 		q.mu.Lock()
 		t.Status = "running"
 		q.mu.Unlock()
-		err = q.fetch(ctx, t, raw)
+		if !permitted() {
+			err = os.ErrPermission
+		} else {
+			err = q.fetch(ctx, t, raw, transport, permitted)
+		}
 		<-q.slots
 	}
 	q.mu.Lock()
@@ -207,45 +245,34 @@ func (q *Queue) start(ctx context.Context, t *Task, raw string) {
 	}
 }
 
-func (q *Queue) fetch(ctx context.Context, t *Task, raw string) error {
+func (q *Queue) fetch(ctx context.Context, t *Task, raw string, transport *http.Client, permitted func() bool) error {
 	var r io.Reader
 	var total int64
+	connections := 1
 	if q.demo {
 		r = strings.NewReader(Sample)
 		total = int64(len(Sample))
 	} else {
-		req, e := http.NewRequestWithContext(ctx, "GET", raw, nil)
-		if e != nil {
-			return errURL
+		source, err := openSource(ctx, transport, raw, t.Threads)
+		if err != nil {
+			return err
 		}
-		req.Header.Set("User-Agent", "Go-NAS")
-		resp, e := q.client.Do(req)
-		if e != nil {
-			return connectionError(e)
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != 200 {
-			if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-				return fmt.Errorf("服务器返回 HTTP %d，已阻止跳转，请使用最终直链", resp.StatusCode)
-			}
-			return fmt.Errorf("下载站点返回 HTTP %d", resp.StatusCode)
-		}
-		if resp.ContentLength > MaxSize {
-			return vault.ErrLimit
-		}
-		total = resp.ContentLength
-		r = resp.Body
+		defer source.Close()
+		total = source.size
+		connections = source.threads
+		r = source
 	}
 	q.mu.Lock()
+	t.Connections = connections
 	t.Total = total
 	q.mu.Unlock()
-	_, err := q.fs.Put(ctx, t.User, t.Path, r, vault.WriteOptions{SHA256: t.Hash, Limit: MaxSize, Progress: func(n int64) {
+	_, err := q.fs.Put(ctx, t.User, t.Path, r, vault.WriteOptions{Authorize: permitted, SHA256: t.Hash, Limit: MaxSize, Progress: func(n int64) {
 		q.mu.Lock()
 		t.Bytes = n
 		q.mu.Unlock()
 	}})
 	if err != nil {
-		for _, e := range []error{vault.ErrHash, vault.ErrLimit, vault.ErrSpace, os.ErrPermission, os.ErrExist, context.Canceled, context.DeadlineExceeded} {
+		for _, e := range []error{errProxy, errDNS, errTLS, errURL, errRange, vault.ErrHash, vault.ErrLimit, vault.ErrSpace, os.ErrPermission, os.ErrExist, context.Canceled, context.DeadlineExceeded} {
 			if errors.Is(err, e) {
 				return e
 			}

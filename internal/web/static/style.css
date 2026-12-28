@@ -1,4 +1,5 @@
 @import url("/apps.css");
+@import url("/extra.css");
 :root {
  --blue:#297df2; --blue2:#196be0; --blue-bg:#e8f3ff; --ink:#1c304b; --text:#405775; --muted:#74869e;
  --line:#dfe8f1; --green:#13a882; --red:#d94c56; --orange:#dd8632;
@@ -296,7 +297,7 @@ body.plain #wall{background:radial-gradient(ellipse at 87% 15%,#fae3c8 2%,transp
  #dock .app-link .tile{width:min(44px,calc((100vw - 88px)/7));height:min(44px,calc((100vw - 88px)/7))}
 }
 @media(max-width:355px){
- #bar .window-top,#dock [data-app=plugins]{display:none}
+ #bar .window-top,#dock [data-app=downloads]{display:none}
  #dock .app-link .tile{width:calc((100vw - 80px)/6);height:calc((100vw - 80px)/6)}
  #bar #connectivity{display:none}
 }

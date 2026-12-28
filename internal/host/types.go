@@ -7,6 +7,9 @@ import (
 	"io"
 	"net"
 	"time"
+
+	"github.com/AliceSync/go-nas/internal/appliance"
+	"github.com/AliceSync/go-nas/internal/market"
 )
 
 type API interface {
@@ -16,25 +19,30 @@ type API interface {
 }
 
 type Request struct {
-	Op      string   `json:"op"`
-	Name    string   `json:"name,omitempty"`
-	Action  string   `json:"action,omitempty"`
-	Level   string   `json:"level,omitempty"`
-	Disks   []string `json:"disks,omitempty"`
-	Token   string   `json:"token,omitempty"`
-	Confirm string   `json:"confirm,omitempty"`
-	Owner   string   `json:"owner,omitempty"`
+	Market  *market.Request    `json:"market,omitempty"`
+	System  *appliance.Request `json:"system,omitempty"`
+	Op      string             `json:"op"`
+	Name    string             `json:"name,omitempty"`
+	Action  string             `json:"action,omitempty"`
+	Level   string             `json:"level,omitempty"`
+	Disks   []string           `json:"disks,omitempty"`
+	Token   string             `json:"token,omitempty"`
+	Confirm string             `json:"confirm,omitempty"`
+	Owner   string             `json:"owner,omitempty"`
 }
 
 type Reply struct {
-	Disks    []Disk    `json:"disks,omitempty"`
-	Arrays   []Array   `json:"arrays,omitempty"`
-	Volumes  []Volume  `json:"volumes,omitempty"`
-	Plan     *Plan     `json:"plan,omitempty"`
-	Services []Service `json:"services,omitempty"`
-	Text     string    `json:"text,omitempty"`
-	VMs      []VM      `json:"vms,omitempty"`
-	Features *Features `json:"features,omitempty"`
+	Market   *market.Reply             `json:"market,omitempty"`
+	System   *appliance.Status         `json:"system,omitempty"`
+	Disks    []Disk                    `json:"disks,omitempty"`
+	Arrays   []Array                   `json:"arrays,omitempty"`
+	Volumes  []Volume                  `json:"volumes,omitempty"`
+	Members  map[string][]MemberStatus `json:"members,omitempty"`
+	Plan     *Plan                     `json:"plan,omitempty"`
+	Services []Service                 `json:"services,omitempty"`
+	Text     string                    `json:"text,omitempty"`
+	VMs      []VM                      `json:"vms,omitempty"`
+	Features *Features                 `json:"features,omitempty"`
 }
 
 type Disk struct {
@@ -105,6 +113,7 @@ type VM struct {
 	UUID    string `json:"uuid,omitempty"`
 	State   string `json:"state,omitempty"`
 	ISO     bool   `json:"iso"`
+	ISOSize int64  `json:"isoSize,omitempty"`
 	Engine  string `json:"engine,omitempty"`
 }
 type Features struct {

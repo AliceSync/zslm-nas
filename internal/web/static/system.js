@@ -1,6 +1,7 @@
 import {$,$$,state,demo,api,hostInfo,hostAction,icon,tile,esc,action,tool,badge,pill,hint,empty,field,select,check,dialog,view,pre,bytes,date,fmt,ago,openApp,notice,attempt,copyText,defaultDir,join,parent,paths,localDownload} from './core.js'
 import {sync,volumeUsage} from './overview.js'
 import {pathField,bindPaths,picker} from './files.js'
+import {memberInfo} from './storage-members.js'
 import {openVNC} from './console.js'
 
 const pair=arr=>`<div class="metric-pair">${arr.map(([k,v])=>`<div><small>${esc(k)}</small><b>${esc(v)}</b></div>`).join('')}</div>`
@@ -45,19 +46,19 @@ async function createArray(disks,reload){
   }})
  if(result){notice('已创建存储卷');await sync();await reload()}
 }
-function poolCard(v,a){
+function poolCard(v,inventory={}){
+ const {array:a,rows,summary,warning,canMount}=memberInfo(v,inventory?.arrays,inventory?.members)
  const vol=paths().find(x=>x.name===v.name)
  const usage=vol?volumeUsage(vol):null, local=v.name==='local'
  const syncing=a?.sync&&a.sync!=='idle'&&a.sync!=='frozen'
- const health=local?'已连接':a?.degraded>0?'降级':v.identityIssue?'身份不符':!v.mounted?'离线':!a||a.degraded<0?'状态未知':syncing?'同步中':'已挂载'
- const canMount=['formatted','ready'].includes(v.stage)&&a?.degraded===0&&a.disks?.length===v.disks?.length&&a.size>0&&['active','active-idle','clean','read-auto'].includes(a.state)
- return `<article class="card stack">
- <div class="line">${tile(local?'files':'storage',39)}<div class="stack-info grow"><strong>${local?'本地存储':esc(v.name)}</strong><small>${local?'/local · 系统数据目录':'RAID '+esc(v.level)+' · ext4 · '+esc(a?.device||v.stage)}</small></div>${pill(health,!v.mounted||v.identityIssue||a?.degraded>0?'red':local||health==='已挂载'?'green':'orange')}</div>
- ${v.identityIssue?hint(v.identityIssue,'danger'):usage?`<div><div class="space-between"><small>已用 ${usage.used} / ${usage.total}</small><b>${usage.percent}%</b></div><div class="meter ${local?'violet':''}"><i style="width:${usage.percent}%"></i></div></div>`:hint('状态 '+v.stage+'。未验证阵列和文件系统身份时不会自动挂载。','warning')}
- <div class="space-between"><small>${local?'独立于托管阵列':esc((a?.disks||v.disks.map(x=>x.name)).join(' + '))}</small>${v.mounted&&vol?action('打开','folder','folder','compact','data-volume="'+esc(v.name)+'"'):action('挂载','mount','disk','compact','data-volume="'+esc(v.name)+'"'+(canMount?'':' disabled'))}</div>
+ const health=local?'已连接':a?.degraded>0?'降级':v.identityIssue||v.mounted&&warning?'身份不符':!v.mounted?'离线':!a||a.degraded<0?'状态未知':syncing?'同步中':'已挂载'
+ return `<article class="card stack" data-pool="${esc(v.name)}">
+ <div class="line">${tile(local?'files':'storage',39)}<div class="stack-info grow"><strong>${local?'本地存储':esc(v.name)}</strong><small>${local?'/local · 系统数据目录':'RAID '+esc(v.level)+' · ext4 · '+esc(a?.device||v.stage)}</small></div>${pill(health,!v.mounted||v.identityIssue||!local&&warning||a?.degraded>0?'red':local||health==='已挂载'?'green':'orange')}</div>
+ ${v.identityIssue?hint(v.identityIssue,'danger'):!local&&warning?hint(warning,'warning'):usage?`<div><div class="space-between"><small>已用 ${usage.used} / ${usage.total}</small><b>${usage.percent}%</b></div><div class="meter ${local?'violet':''}"><i style="width:${usage.percent}%"></i></div></div>`:hint('状态 '+v.stage+'。未验证阵列和文件系统身份时不会自动挂载。','warning')}
+ <div class="space-between"><small>${local?'独立于托管阵列':esc(summary)}</small>${v.mounted&&vol?action('打开','folder','folder','compact','data-volume="'+esc(v.name)+'"'):action('挂载','mount','disk','compact','data-volume="'+esc(v.name)+'"'+(canMount?'':' disabled'))}</div>
  ${a?.degraded>0?hint('有 '+a.degraded+' 个成员异常。请优先检查独立备份与原始成员序列号。','danger'):''}
  ${syncing?hint(a.sync+' · '+a.progress):''}
- ${local?'':`<details><summary>卷身份与状态</summary>${keyValues([['MD UUID',v.uuid||'待确认'],['ext4 UUID',v.fsid||'待确认'],['状态',a?.state||v.stage],['初始成员',v.disks?.map(d=>d.serial||d.wwn||d.name).join(' · ')],['当前设备',a?.disks?.join(' · ')||'暂未组装'],['创建时间',date(v.created)]])}</details>`}
+ ${local?'':`<details><summary>卷身份与状态</summary>${keyValues([['MD UUID',v.uuid||'待确认'],['ext4 UUID',v.fsid||'待确认'],['状态',a?.state||v.stage],...rows.map((r,i)=>['原盘 '+(i+1),r.identity+' · '+r.state]),['MD 当前成员',a?.disks?.join(' · ')||'暂未组装'],['创建时间',date(v.created)]])}</details>`}
  </article>`
 }
 
@@ -67,8 +68,8 @@ export async function storage(w){
   inventory=await hostInfo('inventory')
   const {features,disks=[],arrays=[],volumes=[]}=inventory
   const free=disks.filter(d=>!d.blocked).length
-  const pools=volumes.map(v=>poolCard(v,arrays.find(a=>a.uuid===v.uuid))).join('')
-  const other=arrays.filter(a=>!volumes.some(v=>v.uuid===a.uuid)).map(a=>`<article class="card stack"><div class="space-between"><h3>${esc(a.device)} · ${esc(a.level)}</h3>${badge('非托管','gray')}</div><p>${esc(a.state)} · ${bytes(a.size)} · ${esc(a.disks?.join(' + '))}</p></article>`).join('')
+  const pools=volumes.map(v=>poolCard(v,inventory)).join('')
+  const other=arrays.filter(a=>!a.uuid||!volumes.some(v=>v.uuid===a.uuid)).map(a=>`<article class="card stack"><div class="space-between"><h3>${esc(a.device)} · ${esc(a.level)}</h3>${badge('非托管','gray')}</div><p>${esc(a.state)} · ${bytes(a.size)} · ${esc(a.disks?.join(' + '))}</p></article>`).join('')
   const sys=paths().find(v=>v.name==='local')
   w.html(`<div class="page">
    ${title('存储卷与磁盘',`${disks.length} 块物理磁盘 · ${free} 块候选盘 · ${arrays.length} 个阵列`,action('新建 RAID','create','plus','primary',features?.raid?'':'disabled'))}
@@ -251,10 +252,10 @@ export async function downloads(w,params={}){
    const percent=complete?100:t.total>0?Math.floor(t.bytes*100/t.total):0
    return `<div class="card stack" data-i="${i}">
     <div class="line"><span class="mini-icon ${complete?'mint':''}">${icon(complete?'circle':'download',21)}</span>
-    <div class="stack-info grow"><strong>${esc(t.path.split('/').pop())}</strong><small>${esc(t.source)} · ${esc(t.path)}</small></div>${badge(stages[t.status],complete?'green':t.status==='failed'?'red':live?'blue':'gray')}</div>
+    <div class="stack-info grow"><strong>${esc(t.path.split('/').pop())}</strong><small>${esc(t.user)} · ${esc(t.source)} · ${esc(t.path)}</small></div>${badge(stages[t.status],complete?'green':t.status==='failed'?'red':live?'blue':'gray')}</div>
     ${live?`<progress ${t.total>0?'value="'+percent+'"':''} max="100"></progress>`:''}
     ${t.error?hint(t.error,'warning'):''}
-    <div class="space-between wrap"><small>${bytes(t.bytes)} ${t.total>0?'/ '+bytes(t.total):''} · ${date(t.created)}</small><div class="toolbar">
+    <div class="space-between wrap"><small>${bytes(t.bytes)} ${t.total>0?'/ '+bytes(t.total):''} · ${date(t.created)} · ${t.connections||1} 路连接 · ${t.proxied?'代理':'直连'}</small><div class="toolbar">
     ${tool('info','查看任务详情','details')}${live?action('取消','cancel','stop','compact'):complete?action('所在目录','folder','folder','compact'):action('重新提交','retry','restart','compact')}</div></div>
    </div>`
   }).join('')
@@ -269,20 +270,22 @@ export async function downloads(w,params={}){
    pathField('保存到','directory',path||starting())+
    field('文件名','file',old?.path.split('/').pop()||(demo()?'校验样本.txt':''),'text','required')+
    field('发布方 SHA-256','sha256',old?.sha256||(demo()?sample.sampleHash:''),'text','required pattern="[A-Fa-f0-9]{64}" maxlength="64" spellcheck="false"')+
-   hint(demo()?'样本由程序在本机生成。此演示不会连接公网。':'直接连接公网 443 端口，不使用环境代理，不跟随重定向。历史仅保留来源主机，不保存完整链接。'),{
+   select('最大并发连接数','threads',Object.fromEntries(Array.from({length:8},(_,i)=>[i+1,i+1+' 路'])),String(old?.threads||4))+
+   (state.me.managed&&state.me.role==='admin'?check('此次直连，跳过下载代理','direct',false):'')+
+   hint(demo()?'样本由程序在本机生成。此演示不会连接公网。':'仅限公网 HTTPS 443，不跟随重定向。服务器不支持分段时使用单连接。管理员可在系统管理中配置下载代理。'),{
     ok:'开始下载',ready:form=>{
      bindPaths(form)
      form.elements.url.onchange=e=>{try{if(!form.elements.file.value)form.elements.file.value=decodeURIComponent(new URL(e.target.value).pathname.split('/').pop())}catch{}}
     },
-    submit:x=>api('downloads',{action:'add',url:x.url,path:join(x.directory,x.file),sha256:x.sha256})
+    submit:x=>api('downloads',{action:'add',url:x.url,path:join(x.directory,x.file),sha256:x.sha256,threads:Number(x.threads),direct:!!x.direct})
    })
   if(ok){notice('下载任务已提交');await load();setTimeout(()=>attempt(load),500)}
  }
  w.act=async(act,b)=>{
-  if(act==='add')return create(demo()?'/local/下载':starting())
+  if(act==='add')return create(demo()&&state.me.role==='admin'?'/local/下载':starting())
   const t=tasks[Number(b.closest('[data-i]').dataset.i)]
   if(act==='cancel'){await api('downloads',{action:'cancel',id:t.id});await load()}
-  if(act==='details')return view('任务详情',keyValues([['来源主机',t.source],['保存位置',t.path],['预期 SHA-256',t.sha256],['状态',stages[t.status]],['完成时间',date(t.finished)]]))
+  if(act==='details')return view('任务详情',keyValues([['来源主机',t.source],['保存位置',t.path],['预期 SHA-256',t.sha256],['并发连接',String(t.connections||1)+' / '+(t.threads||1)],['连接方式',t.proxied?'使用代理':'直连'],['状态',stages[t.status]],['完成时间',date(t.finished)]]))
   if(act==='folder')return openApp('files',{path:parent(t.path)})
   if(act==='retry')return create(parent(t.path),t)
  }
@@ -327,7 +330,7 @@ export async function virtual(w,params={}){
    field('发布方 SHA-256','sha256','','text','required pattern="[A-Fa-f0-9]{64}" maxlength="64" spellcheck="false"')+
    `<div class="form-grid">${field('vCPU 数量','cpus',2,'number','min="1" max="16" required')}${field('内存 MiB','memory',2048,'number','min="512" max="32768" required')}
    ${field('虚拟磁盘 GiB','disk',32,'number','min="4" max="512" required')}${select('网络','net',{none:'隔离 · 无网卡',nat:'默认 NAT'},'none')}</div>`+
-   hint('使用 x86-64、Q35 和 VirtIO 磁盘。创建时将校验镜像并预留磁盘空间，主机需额外留有 18 GiB。仅使用来自可信发布方的镜像。','warning'),
+   hint('使用 x86-64、Q35 和 VirtIO 磁盘。创建时将校验镜像并预留磁盘空间，虚拟机目录需能容纳磁盘、ISO 副本和 4 GiB 余量。仅使用来自可信发布方的镜像。','warning'),
    {wide:true,pass:true,ok:'创建并启动',progress:'校验并安装…',ready:bindPaths,submit:x=>api('install',{password:x.password,path:x.path,vm:{name:x.name,cpus:Number(x.cpus),memory:Number(x.memory),disk:Number(x.disk),network:x.net==='nat',sha256:x.sha256}})})
   if(done){notice('虚拟机已启动');await load()}
  }

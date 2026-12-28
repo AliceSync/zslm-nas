@@ -265,6 +265,7 @@ func TestGuestInstallIPCValidatesStream(t *testing.T) {
 	v := sampleGuest()
 	b := make([]byte, 65536)
 	copy(b[32769:], "CD001")
+	v.ISOSize = int64(len(b))
 	if e = c.Install(t.Context(), v, bytes.NewReader(b)); e == nil {
 		t.Fatal("bad ISO hash accepted")
 	}
@@ -278,5 +279,22 @@ func TestGuestInstallIPCValidatesStream(t *testing.T) {
 	out, e := c.Do(t.Context(), Request{Op: "vms"})
 	if e != nil || len(out.VMs) != 2 || out.VMs[1].Name != v.Name || out.VMs[1].State != "running" {
 		t.Fatal(e, out)
+	}
+}
+
+func TestPowerReadiness(t *testing.T) {
+	if e := powerReady(nil, ""); e != nil {
+		t.Fatal(e)
+	}
+	if e := powerReady([]Array{{Sync: "idle"}}, ""); e != nil {
+		t.Fatal(e)
+	}
+	for _, a := range []Array{{Sync: "idle", Degraded: 1}, {Sync: "resync"}, {Sync: "recover"}, {Sync: "unknown"}, {Sync: "idle", Degraded: -1}} {
+		if powerReady([]Array{a}, "") == nil {
+			t.Errorf("unsafe %+v", a)
+		}
+	}
+	if powerReady(nil, "outside-guest") == nil {
+		t.Fatal("active guest ignored")
 	}
 }

@@ -21,15 +21,16 @@ import (
 )
 
 type Account struct {
-	Role     string          `json:"role"`
-	Groups   []string        `json:"groups"`
-	Disabled bool            `json:"disabled"`
-	Revision uint64          `json:"revision"`
-	Password secure.Password `json:"password"`
-	DAV      []DAVToken      `json:"dav,omitempty"`
-	MFA      string          `json:"mfa,omitempty"`
-	LastStep int64           `json:"lastStep,omitempty"`
-	Recovery []string        `json:"recovery,omitempty"`
+	Role      string          `json:"role"`
+	Groups    []string        `json:"groups"`
+	Disabled  bool            `json:"disabled"`
+	Downloads bool            `json:"downloads,omitempty"`
+	Revision  uint64          `json:"revision"`
+	Password  secure.Password `json:"password"`
+	DAV       []DAVToken      `json:"dav,omitempty"`
+	MFA       string          `json:"mfa,omitempty"`
+	LastStep  int64           `json:"lastStep,omitempty"`
+	Recovery  []string        `json:"recovery,omitempty"`
 }
 
 type Rule struct {
@@ -49,12 +50,14 @@ type Grant struct {
 }
 
 type State struct {
-	Schema   int                `json:"schema"`
-	Revision uint64             `json:"revision"`
-	Users    map[string]Account `json:"users"`
-	Groups   []string           `json:"groups"`
-	Rules    []Rule             `json:"rules"`
-	Plugins  map[string]Grant   `json:"plugins"`
+	Media    *MediaGrant         `json:"media,omitempty"`
+	Apps     map[string]AppGrant `json:"apps,omitempty"`
+	Schema   int                 `json:"schema"`
+	Revision uint64              `json:"revision"`
+	Users    map[string]Account  `json:"users"`
+	Groups   []string            `json:"groups"`
+	Rules    []Rule              `json:"rules"`
+	Plugins  map[string]Grant    `json:"plugins"`
 }
 
 type Store struct {
@@ -192,7 +195,16 @@ func Under(root, p string) bool { return root == "/" || p == root || strings.Has
 
 func Plugin(id string) bool { return id == "index" || id == "dedup" || id == "verify" }
 
+// CanDownload is independent of the ability to read a file from the NAS.
+// It allows an outbound request, still subject to the destination ACL.
+func (u Account) CanDownload() bool {
+	return !u.Disabled && (u.Role == "admin" || u.Role == "member" && u.Downloads)
+}
+
 func validAccount(u Account) bool {
+	if u.Downloads && u.Role != "member" {
+		return false
+	}
 	if u.Revision == 0 || !u.Password.Valid() || !validDevices(u.DAV) {
 		return false
 	}
@@ -265,7 +277,10 @@ func (s *State) validate() error {
 			return errors.New("插件授权无效，输入和报告目录必须分开，周期为 0 或 5 至 10080 分钟")
 		}
 	}
-	return nil
+	if e := s.validateMedia(); e != nil {
+		return e
+	}
+	return s.validateApps()
 }
 
 type Access uint8
@@ -395,6 +410,14 @@ func (s *State) Can(who, p string, need Access) bool {
 
 // Block namespace changes that would strand rules or redirect a grant.
 func (s *State) Pinned(p string) bool {
+	if s.Media != nil && Under(p, s.Media.Root) {
+		return true
+	}
+	for _, g := range s.Apps {
+		if g.Source != "" && Under(p, g.Source) || g.Output != "" && Under(p, g.Output) {
+			return true
+		}
+	}
 	if s.deviceRootUnder(p, time.Now()) {
 		return true
 	}

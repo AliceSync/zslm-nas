@@ -51,7 +51,22 @@ type alert struct {
 
 func (s *Server) notices(ctx context.Context, visible []vault.Entry) []alert {
 	h, offline := s.health.snapshot(ctx, s.host)
-	return assess(h, offline, visible, s.plugins.Status(), time.Now(), s.tlsUntil, s.demo)
+	rows := assess(h, offline, visible, s.plugins.Status(), time.Now(), s.tlsUntil, s.demo)
+	if s.managed {
+		rows = s.maintenance.appendTo(rows)
+	}
+	if share := s.store.Snapshot().Media; share != nil && !s.demo {
+		if m := s.media.Status(); m.Share != nil && (!m.Running || !m.Discovery || m.Warning != "") {
+			rows = append(rows, alert{"orange", "DLNA 服务异常", "请在文件共享中检查监听地址、发现服务和授权目录。", "shares"})
+		}
+	}
+	for id, g := range s.store.Snapshot().Apps {
+		if g.Every > 0 && s.schedules.status(id, g).Result == "error" {
+			rows = append(rows, alert{"orange", "应用计划未完成", "请在商店中检查 " + id + " 的运行成员、权限和最近一次结果。", "market"})
+		}
+	}
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].Level == "red" && rows[j].Level != "red" })
+	return rows
 }
 func assess(h host.Reply, offline bool, visible []vault.Entry, plugins []plugin.Status, now, expiry time.Time, demo bool) []alert {
 	out := []alert{}

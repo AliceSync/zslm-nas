@@ -72,6 +72,7 @@ type TreeWatch struct {
 }
 
 func (fs *FS) invalidate(p string) {
+	fs.changes.Add(1)
 	for w := range fs.watches {
 		if model.Under(w.source, p) || model.Under(p, w.source) {
 			w.changed.Store(true)

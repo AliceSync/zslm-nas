@@ -32,8 +32,11 @@ func init() {
 var global6 = netip.MustParsePrefix("2000::/3")
 
 func public(ip netip.Addr) bool {
+	if ip.Zone() != "" {
+		return false
+	}
 	ip = ip.Unmap()
-	if !ip.IsValid() || ip.Zone() != "" || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.Is6() && !global6.Contains(ip) {
+	if !ip.IsValid() || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.Is6() && !global6.Contains(ip) {
 		return false
 	}
 	for _, prefix := range blocked {
@@ -45,7 +48,7 @@ func public(ip netip.Addr) bool {
 }
 
 var domain = regexp.MustCompile(`^[a-zA-Z0-9.-]+$`)
-var errDNS = errors.New("无法直接解析公网域名，请检查 DNS。下载服务不使用环境代理")
+var errDNS = errors.New("无法解析公网域名，请检查 NAS 的 DNS。使用代理时也需本机验证目标地址")
 var errTLS = errors.New("HTTPS 证书验证失败，请检查站点证书和 NAS 系统时间")
 var errURL = errors.New("仅接受公网 HTTPS 地址，不允许凭据、跳转、特殊域名或非 443 端口")
 
@@ -111,7 +114,10 @@ func checkedDial(lookup lookupFunc, dial dialFunc) dialFunc {
 		}
 		// Never pass an unvalidated hostname to net.Dial, even on fallback.
 		for _, ip := range ips {
-			conn, e := dial(ctx, "tcp", net.JoinHostPort(ip.String(), "443"))
+			// Use the same normalized address that passed policy. In
+			// particular, a resolver's mapped A record must use the
+			// IPv4 CONNECT authority, even on an IPv4-only proxy.
+			conn, e := dial(ctx, "tcp", net.JoinHostPort(ip.Unmap().String(), "443"))
 			if e == nil {
 				return conn, nil
 			}
@@ -127,6 +133,8 @@ func connectionError(e error) error {
 	var cert *tls.CertificateVerificationError
 	var timeout net.Error
 	switch {
+	case errors.Is(e, errProxy):
+		return errProxy
 	case errors.Is(e, errDNS):
 		return errDNS
 	case errors.Is(e, errURL):
@@ -134,9 +142,9 @@ func connectionError(e error) error {
 	case errors.As(e, &cert):
 		return errTLS
 	case errors.As(e, &timeout) && timeout.Timeout():
-		return errors.New("连接超时，请检查公网 443 端口的直连能力")
+		return errors.New("连接超时，请检查公网 443 端口与代理设置")
 	default:
-		return errors.New("HTTPS 直连失败，请检查目标站点与网络策略")
+		return errors.New("HTTPS 连接失败，请检查目标站点与网络策略")
 	}
 }
 
@@ -147,7 +155,7 @@ func client() *http.Client {
 			DialContext:         checkedDial(net.DefaultResolver.LookupNetIP, dialer.DialContext),
 			TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
 			TLSHandshakeTimeout: 15 * time.Second, ResponseHeaderTimeout: 20 * time.Second,
-			DisableCompression: true, DisableKeepAlives: true, MaxResponseHeaderBytes: 64 << 10,
+			DisableCompression: true, MaxIdleConnsPerHost: MaxThreads, MaxIdleConns: 2 * MaxThreads, IdleConnTimeout: 30 * time.Second, MaxResponseHeaderBytes: 64 << 10,
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Timeout:       12 * time.Hour,

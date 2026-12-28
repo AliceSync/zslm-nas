@@ -16,11 +16,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/AliceSync/go-nas/internal/console"
 	"github.com/AliceSync/go-nas/internal/host"
+	"github.com/AliceSync/go-nas/internal/media"
 	"github.com/AliceSync/go-nas/internal/model"
 	"github.com/AliceSync/go-nas/internal/plugin"
 	"github.com/AliceSync/go-nas/internal/secure"
@@ -28,12 +30,13 @@ import (
 	"github.com/AliceSync/go-nas/internal/vault"
 )
 
-const Version = "0.1.0"
+const Version = "0.2.2"
 
 //go:embed static/*
 var desktop embed.FS
 
 type Config struct {
+	Managed     bool
 	Dir         string
 	Volumes     string
 	Host        host.API
@@ -43,22 +46,31 @@ type Config struct {
 	CheckVolume func(string, *os.File) error
 }
 type Server struct {
-	dir       string
-	demo      bool
-	host      host.API
-	store     *model.Store
-	files     *vault.FS
-	uploads   *vault.Uploads
-	audit     audit
-	auth      auth
-	hub       console.Hub
-	plugins   *plugin.Broker
-	downloads *transfer.Queue
-	metrics   metrics
-	health    healthCache
-	tlsUntil  time.Time
-	static    http.Handler
-	cancel    context.CancelFunc
+	maintenance maintenanceAlerts
+	loops       sync.WaitGroup
+	writeGate   sync.RWMutex
+	stopping    bool
+	media       *media.Controller
+	marketMu    sync.RWMutex
+	schedules   appSchedules
+	systemMu    sync.Mutex
+	managed     bool
+	dir         string
+	demo        bool
+	host        host.API
+	store       *model.Store
+	files       *vault.FS
+	uploads     *vault.Uploads
+	audit       audit
+	auth        auth
+	hub         console.Hub
+	plugins     *plugin.Broker
+	downloads   *transfer.Queue
+	metrics     metrics
+	health      healthCache
+	tlsUntil    time.Time
+	static      http.Handler
+	cancel      context.CancelFunc
 }
 
 func New(cfg Config) (*Server, error) {
@@ -68,7 +80,7 @@ func New(cfg Config) (*Server, error) {
 	if e := os.MkdirAll(cfg.Dir, 0700); e != nil {
 		return nil, e
 	}
-	s := &Server{dir: cfg.Dir, demo: cfg.Demo, host: cfg.Host, tlsUntil: cfg.TLSUntil}
+	s := &Server{managed: cfg.Managed, dir: cfg.Dir, demo: cfg.Demo, host: cfg.Host, tlsUntil: cfg.TLSUntil}
 	var e error
 	s.store, e = model.Open(filepath.Join(s.dir, "policy.json"))
 	if e != nil {
@@ -118,13 +130,28 @@ func New(cfg Config) (*Server, error) {
 	s.metrics.init(s.demo)
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
-	go s.monitor(ctx)
+	if err := s.schedules.init(s.dir); err != nil {
+		cancel()
+		s.downloads.Close()
+		return nil, err
+	}
+	s.schedules.wg.Add(1)
+	go s.scheduleLoop(ctx)
+	s.media = media.New(s.store, s.files, s.demo)
+	s.loops.Go(func() { s.media.Watch(ctx) })
+	s.loops.Go(func() { s.monitor(ctx) })
+	if cfg.Managed && !cfg.Demo {
+		s.loops.Go(func() { s.watchMaintenance(ctx) })
+	}
 	return s, nil
 }
 
 func (s *Server) Broker() *plugin.Broker { return s.plugins }
 func (s *Server) Close() {
 	s.cancel()
+	s.loops.Wait()
+	s.schedules.wg.Wait()
+	s.media.Close()
 	s.downloads.Close()
 	s.uploads.Sweep(func(string) bool { return false })
 	s.hub.Sweep(func(string) bool { return false })
@@ -263,6 +290,17 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, os.ErrPermission)
 		return
 	}
+	if r.Method != "GET" && r.Method != "HEAD" && r.Method != "PROPFIND" && r.Method != "OPTIONS" && r.URL.Path != "/api/power" {
+		if !s.writeGate.TryRLock() {
+			respond(w, http.StatusServiceUnavailable, map[string]string{"error": "系统正在检查关机条件，请稍后再试"})
+			return
+		}
+		defer s.writeGate.RUnlock()
+		if s.stopping {
+			respond(w, http.StatusServiceUnavailable, map[string]string{"error": "系统即将停止"})
+			return
+		}
+	}
 	if r.URL.Path == "/dav" || strings.HasPrefix(r.URL.Path, "/dav/") {
 		s.dav(w, r)
 		return
@@ -335,11 +373,25 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) (any, error) {
 			result["system"] = s.metrics.system
 			result["cores"] = s.metrics.cores
 		}
-		if s.demo && a.Admin {
+		if s.demo && s.store.Snapshot().Users[a.User].CanDownload() {
 			result["sampleURL"] = transfer.SampleURL
 			result["sampleHash"] = secure.Digest(transfer.Sample)
 		}
 		return result, nil
+	case "GET /api/downloads", "POST /api/downloads":
+		if !s.store.Snapshot().Users[a.User].CanDownload() {
+			return nil, os.ErrPermission
+		}
+		if method == "GET" {
+			return s.downloads.List(a.User, a.Admin), nil
+		}
+		return s.download(w, r, a)
+	case "GET /api/store", "POST /api/store":
+		return s.storeAPI(w, r, a)
+	case "GET /api/app-data", "POST /api/app-data":
+		return s.personalAPI(w, r, a)
+	case "POST /api/apps":
+		return s.runApp(w, r, a)
 	case "GET /api/events":
 		return s.audit.list(a.User, a.Admin, 500), nil
 	case "GET /api/uploads", "POST /api/uploads", "PUT /api/uploads":
@@ -351,6 +403,12 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, os.ErrPermission
 	}
 	switch method + " " + p {
+	case "GET /api/media", "POST /api/media":
+		return s.mediaAPI(w, r, a)
+	case "POST /api/power":
+		return s.power(w, r, a)
+	case "GET /api/system", "POST /api/system":
+		return s.systemAPI(w, r, a)
 	case "GET /api/access":
 		return s.access(r)
 	case "POST /api/policy", "GET /api/policy":
@@ -365,10 +423,6 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) (any, error) {
 		return s.plugins.Report(r.URL.Query().Get("id"))
 	case "POST /api/plugins":
 		return s.configure(w, r, a)
-	case "GET /api/downloads":
-		return s.downloads.List(a.User, true), nil
-	case "POST /api/downloads":
-		return s.download(w, r, a)
 	case "POST /api/console", "GET /api/stream", "POST /api/input", "POST /api/disconnect":
 		return s.consoleAPI(w, r, a)
 	}
@@ -396,6 +450,9 @@ func (s *Server) hostAPI(w http.ResponseWriter, r *http.Request, a session) (any
 		return nil, e
 	}
 	v := in.Request
+	if v.System != nil || v.Market != nil {
+		return nil, os.ErrPermission
+	}
 	switch v.Op {
 	case "plan":
 	case "commit", "mount", "service", "vm":
@@ -441,6 +498,7 @@ func (s *Server) installVM(w http.ResponseWriter, r *http.Request, a session) (a
 	if v.Size > host.MaxISO || !strings.HasSuffix(strings.ToLower(v.Name), ".iso") {
 		return nil, errors.New("请选择 16 GiB 以内的 ISO 安装镜像")
 	}
+	in.VM.ISOSize = v.Size
 	e = s.host.Install(r.Context(), in.VM, f)
 	s.audit.record(a.User, ip(r), "安装虚拟机", in.VM.Name, e == nil)
 	return success, e
@@ -472,22 +530,38 @@ func (s *Server) configure(w http.ResponseWriter, r *http.Request, a session) (a
 }
 func (s *Server) download(w http.ResponseWriter, r *http.Request, a session) (any, error) {
 	var in struct {
-		ID     string `json:"id"`
-		Action string `json:"action"`
-		URL    string `json:"url"`
-		Path   string `json:"path"`
-		Hash   string `json:"sha256"`
+		ID      string `json:"id"`
+		Action  string `json:"action"`
+		URL     string `json:"url"`
+		Path    string `json:"path"`
+		Hash    string `json:"sha256"`
+		Threads int    `json:"threads"`
+		Direct  bool   `json:"direct"`
 	}
 	if e := input(w, r, &in); e != nil {
 		return nil, e
 	}
 	if in.Action == "cancel" {
-		return success, s.downloads.Cancel(a.User, in.ID, true)
+		return success, s.downloads.Cancel(a.User, in.ID, a.Admin)
 	}
-	if in.Action != "add" {
+	if in.Action != "add" || in.Direct && !a.Admin {
 		return nil, os.ErrPermission
 	}
-	id, e := s.downloads.Add(a.User, in.URL, in.Path, in.Hash)
+	proxy := ""
+	if s.managed && !in.Direct {
+		info, err := s.osCall(r.Context(), "proxy", a.User)
+		if err != nil {
+			return nil, err
+		}
+		proxy = info.Settings.Download()
+	}
+	if in.Threads == 0 {
+		in.Threads = 4
+	}
+	id, e := s.downloads.AddWith(a.User, in.URL, in.Path, in.Hash, in.Threads, proxy, func() bool {
+		current := s.store.Snapshot().Users[a.User]
+		return current.CanDownload() && current.Revision == a.Revision
+	})
 	s.audit.record(a.User, ip(r), "提交下载", in.Path, e == nil)
 	return map[string]string{"id": id}, e
 }
@@ -530,6 +604,18 @@ func (s *Server) consoleAPI(w http.ResponseWriter, r *http.Request, a session) (
 	var e error
 	switch in.Kind {
 	case "ssh":
+		if s.managed {
+			current, err := s.osCall(r.Context(), "whoami", a.User)
+			if err != nil {
+				return nil, err
+			}
+			if !current.Activated || in.Name != "" && in.Name != current.SSH {
+				return nil, os.ErrPermission
+			}
+			in.Name = current.SSH
+		} else if !s.demo {
+			return nil, errors.New("请先使用专用系统安装脚本启用管理员身份绑定")
+		}
 		if s.demo {
 			conn = console.Demo()
 		} else {

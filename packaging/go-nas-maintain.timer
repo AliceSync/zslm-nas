@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily Debian updates for Go NAS
+ConditionPathExists=/etc/go-nas/appliance
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=45min
+Persistent=yes
+Unit=go-nas-maintain@daily.service
+
+[Install]
+WantedBy=timers.target

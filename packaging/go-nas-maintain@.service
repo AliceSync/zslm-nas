@@ -1,0 +1,22 @@
+[Unit]
+Description=Debian maintenance for Go NAS (%i)
+ConditionPathExists=/etc/go-nas/appliance
+Wants=network-online.target
+After=network-online.target
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0022
+Environment=DEBIAN_FRONTEND=noninteractive
+ExecStart=/usr/bin/go-nas maintain %i
+TimeoutStartSec=infinity
+TimeoutStopSec=35min
+KillMode=mixed
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+LimitCORE=0
