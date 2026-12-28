@@ -137,8 +137,7 @@ function login(needOTP=false,prior){
  area.innerHTML=`<form class="welcome glass ${managed?'enroll':''}">
   <div class="login-logo"><img src="/logo.svg" alt="">Go NAS</div>
   <h1>${setup?'设置你的 NAS':needOTP?'双因素验证':'欢迎回来'}</h1>
-  <p>${managed?'请先对照主机屏幕核对 HTTPS 证书指纹，再输入一次性初始化码。':setup?'请在主机上运行 sudo go-nas setup-code，输入一次性初始化码，创建首位管理员。':needOTP?'输入动态口令或一次性恢复码。':'登录晴海存储桌面'}</p>
-  ${setup?field('一次性初始化码','token','','password','required'):''}
+  <p>${setup?'请核对主机的 HTTPS 证书指纹。首个完成注册的人将成为管理员，请在可信网络中操作。':needOTP?'输入动态口令或一次性恢复码。':'登录晴海存储桌面'}</p>
   ${needOTP?field('验证码','otp','','text','autocomplete="one-time-code" required autofocus'):`<label class="field"><span>${setup?'管理员名称':'账户'}</span><input autocomplete="username" name="user" placeholder="小写字母开头" pattern="[a-z][a-z0-9_\\-]{0,30}" required></label>
    <label class="field"><span>${managed?'网页登录密码':'密码'}</span><input type="password" name="password" placeholder="${setup?'至少 12 个字符':'请输入密码'}" autocomplete="${setup?'new-password':'current-password'}" required></label>`}
   ${setup?field('再次输入密码','repeat','','password','required'):''}

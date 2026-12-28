@@ -9,7 +9,7 @@ import (
 
 func TestCommandGuardrails(t *testing.T) {
 	for _, args := range [][]string{
-		nil, {"unknown"}, {"agent", "unexpected"}, {"version", "x"}, {"setup-code", "x"}, {"worker"}, {"worker", "index", "other"},
+		nil, {"unknown"}, {"agent", "unexpected"}, {"version", "x"}, {"setup-code"}, {"worker"}, {"worker", "index", "other"},
 		{"demo", "-listen", ":8080"}, {"demo", "-listen", "localhost:80"}, {"demo", "-listen", "0.0.0.0:9090"},
 		{"demo", "-listen", "[::]:9090"}, {"demo", "-listen", "192.168.0.2:9090"}, {"demo", "-listen", "example.com:9080"},
 		{"demo", "-listen", "127.0.0.1"}, {"demo", "extra"}, {"serve", "extra"},

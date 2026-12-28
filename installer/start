@@ -1,0 +1,29 @@
+#!/bin/sh
+# PID 1 of the read-only installer. No systemd units, shell, SSH or HTTP.
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 HOME=/run/gnas
+umask 077
+stop() {
+    echo 'Go NAS installer stopped. Check the display, keyboard and installation medium. Power off to retry.'
+    while :; do sleep 60; done
+}
+[ "$$" -eq 1 ] && [ -s /run/gnas/source ] || exit 1
+trap stop EXIT
+mount -t tmpfs -o mode=1777,nosuid,nodev,size=128m tmpfs /tmp
+mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /etc/udev/rules.d
+ln -s /dev/null /etc/udev/rules.d/64-md-raid-assembly.rules
+# Bring up device discovery only. The clean filesystem is copied later
+# through a non-recursive bind mount without these temporary overrides.
+/usr/lib/systemd/systemd-udevd --daemon --resolve-names=never
+for driver in evdev i8042 atkbd psmouse usbhid hid_generic bochs virtio_gpu; do
+    modprobe -q "$driver" 2>/dev/null || :
+done
+udevadm trigger --type=subsystems --action=add
+udevadm trigger --type=devices --action=add
+udevadm settle --timeout=30 || :
+echo 'Go NAS: opening installer ...'
+cd /run/gnas
+if ./installer; then
+    sync
+    /bin/busybox poweroff -f
+fi

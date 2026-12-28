@@ -17,7 +17,7 @@ stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 trap 'exit 1' HUP INT TERM
 root=$stage/package
-version=$(sed -n 's/^const Version = "\([0-9.]*\)"$/\1/p' internal/web/server.go)
+version=$(./scripts/version.sh)
 [ -n "$version" ]
 go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o "$stage/go-nas" ./cmd/go-nas
 go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o "$stage/gnapp" ./cmd/gnapp
@@ -31,7 +31,7 @@ install -dm755 "$docs" "$root/usr/lib/go-nas"
     cat packaging/GO-LICENSE
 } >"$docs/copyright"
 install -m755 scripts/preflight.sh "$root/usr/lib/go-nas/preflight"
-for doc in README.md LICENSE SECURITY.md CONTRIBUTING.md packaging/GO-LICENSE scripts/install.sh scripts/make-image.sh scripts/preflight.sh docs/*.md docs/images/*.png; do
+for doc in README.md LICENSE SECURITY.md CONTRIBUTING.md website/README.md packaging/GO-LICENSE scripts/install.sh scripts/make-image.sh scripts/preflight.sh docs/*.md docs/images/*.png; do
     install -Dm644 "$doc" "$docs/$doc"
 done
 for unit in packaging/*.service packaging/*.socket packaging/*.slice packaging/*.timer; do

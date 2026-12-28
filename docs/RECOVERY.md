@@ -8,7 +8,7 @@
 | --- | --- |
 | 用户数据 | 分别备份 `/srv/go-nas/local/data` 与每个已验证的 `/srv/go-nas/<卷>/data`。确认源卷已经挂载。不能把离线时的空目录当作有效的新版本 |
 | 回收站和暂存 | 需要保留回收项时将 `.gonas-trash` 连同元数据一起备份。排除 `.gonas-staging` 中未完成的传输。网页 ZIP 不包含内部目录或整个策略 |
-| 账户、权限和密钥 | `/var/lib/go-nas` 整个目录，尤其是 `policy.json` 和 `policy.json.initialized`、证书私钥、`reports/verify.json` 及 `reports/verify.initialized`。首次初始化前的临时码不能作为日常恢复凭据 |
+| 账户、权限和密钥 | `/var/lib/go-nas` 整个目录，尤其是 `policy.json` 和 `policy.json.initialized`、证书私钥、`reports/verify.json` 及 `reports/verify.initialized`。初始化标记须与策略一同备份 |
 | 阵列和 VM 身份 | `/var/lib/go-nas-agent`，同时保存卷名、MD UUID、ext4 UUID、初始盘序列号、WWN 与机箱槽位的离线清单 |
 | 应用状态 | `/var/lib/go-nas-agent/market` 下的 `registry.json`、`initialized`、`objects` 和 `state` 要成套保留。前两项在首次变更前可以不存在。排除实例根目录 `work` 和临时的 `code-*` 副本 |
 | 专用系统 | `/etc/go-nas`、`/var/lib/go-nas-agent`、`/etc/ssh`、受管 sudo 配置、用户与组记录、管理员家目录和使用的系统软件包版本。保留 `/var/backups/go-nas-before-install`，并另备系统盘 |
@@ -60,7 +60,7 @@ sudo mdadm --detail --scan
 
 ## 账户、密钥与应用状态
 
-- 首次安装才有 `sudo go-nas setup-code`。完成初始化后无法用该命令重新进入系统。丢失验证器时先用一枚未使用的恢复码。忘记密码时由另一个受信管理员重置。没有应急账户时，隔离客户端并从先前验证过的离线备份恢复。
+- 首次注册只开放一次。请勿删除初始化标记或策略文件来重置账户。丢失验证器时先用一枚未使用的恢复码。忘记密码时由另一个受信管理员重置。没有应急账户时，隔离客户端并从先前验证过的离线备份恢复。
 - 账户策略缺失、无有效管理员或初始化标记异常时，先保全当前状态。停止服务，在隔离主机核实并成对恢复 `policy.json` 与标记，检查 `go-nas` 所有权、目录 `0700` 与文件 `0600`。**不要删除状态目录来获得新的注册入口。**
 - 还原旧备份可能复活旧令牌、已使用的恢复码或旧密码。恢复期间不要放开客户端访问。依次轮换管理员密码、TOTP、受影响设备授权和必要的证书，然后复核用户、组、路径和插件。
 - 证书错误时先核对系统时间、完整证书链、私钥所有权和地址。用[安装手册](INSTALL.md)的 systemd 覆盖切换到新证书，复核新指纹后再向客户端发布。不要只删掉证书或私钥的一半。

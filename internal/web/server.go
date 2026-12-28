@@ -28,9 +28,10 @@ import (
 	"github.com/AliceSync/go-nas/internal/secure"
 	"github.com/AliceSync/go-nas/internal/transfer"
 	"github.com/AliceSync/go-nas/internal/vault"
+	"github.com/AliceSync/go-nas/internal/version"
 )
 
-const Version = "0.2.2"
+const Version = version.Number
 
 //go:embed static/*
 var desktop embed.FS
@@ -54,6 +55,7 @@ type Server struct {
 	marketMu    sync.RWMutex
 	schedules   appSchedules
 	systemMu    sync.Mutex
+	setupMu     sync.Mutex
 	managed     bool
 	dir         string
 	demo        bool
@@ -95,18 +97,6 @@ func New(cfg Config) (*Server, error) {
 	s.auth.init()
 	if cfg.Demo {
 		if e = s.seed(cfg.Volumes); e != nil {
-			return nil, e
-		}
-	} else if len(s.store.Snapshot().Users) == 0 {
-		key := filepath.Join(s.dir, "bootstrap.key")
-		if _, err := os.Lstat(key); errors.Is(err, os.ErrNotExist) {
-			if e = secure.Replace(key, []byte(secure.Random(24)+"\n")); e != nil {
-				return nil, e
-			}
-		} else if err != nil {
-			return nil, err
-		}
-		if _, e := secure.SetupCode(s.dir, os.Geteuid()); e != nil {
 			return nil, e
 		}
 	}
@@ -222,6 +212,8 @@ func status(e error) (int, string) {
 		return 403, "权限不足或路径不安全"
 	case errors.Is(e, os.ErrNotExist):
 		return 404, "文件、资源或系统组件不存在"
+	case errors.Is(e, model.ErrClaimed):
+		return 409, e.Error()
 	case errors.Is(e, os.ErrExist), errors.Is(e, syscall.ENOTEMPTY):
 		return 409, "同名目标已存在"
 	case errors.Is(e, vault.ErrChanged), errors.Is(e, vault.ErrPolicy):
@@ -247,12 +239,12 @@ func fail(w http.ResponseWriter, e error) {
 }
 
 func (s *Server) allowed(r *http.Request) bool {
-	addr, err := netip.ParseAddr(ip(r))
-	if err != nil {
-		return false
-	}
-	addr = addr.Unmap()
 	if s.demo {
+		addr, err := netip.ParseAddr(ip(r))
+		if err != nil {
+			return false
+		}
+		addr = addr.Unmap()
 		h, _, err := net.SplitHostPort(r.Host)
 		if err != nil {
 			h = r.Host
@@ -260,7 +252,7 @@ func (s *Server) allowed(r *http.Request) bool {
 		if !addr.IsLoopback() || h != "127.0.0.1" && h != "localhost" && h != "::1" {
 			return false
 		}
-	} else if r.TLS == nil || !addr.IsLoopback() && !addr.IsPrivate() && !addr.IsLinkLocalUnicast() {
+	} else if r.TLS == nil {
 		return false
 	}
 	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {

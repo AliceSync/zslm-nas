@@ -19,14 +19,14 @@ func urls() string {
 	addrs, _ := net.InterfaceAddrs()
 	for _, a := range addrs {
 		ip, _, e := net.ParseCIDR(a.String())
-		if e != nil || ip.To4() == nil || !ip.IsPrivate() {
+		if e != nil || !ip.IsGlobalUnicast() {
 			continue
 		}
-		list = append(list, "https://"+ip.String()+":9443/")
+		list = append(list, "https://"+net.JoinHostPort(ip.String(), "9443")+"/")
 	}
 	slices.Sort(list)
 	if len(list) == 0 {
-		return "Waiting for a private IPv4 address (DHCP)..."
+		return "Waiting for a network address..."
 	}
 	return strings.Join(list, "\n  ")
 }
@@ -53,12 +53,11 @@ func welcome(ctx context.Context) error {
 			}
 			return nil
 		}
-		token, e := secure.SetupCode(state, uid)
-		if e == nil {
+		if _, e := os.Stat(filepath.Join(state, "policy.json.initialized")); os.IsNotExist(e) {
 			_, fp, x := secure.Certificate(filepath.Join(state, "cert.pem"), filepath.Join(state, "key.pem"), false)
 			display := urls()
 			if x == nil && (display != shown || !repeat.IsZero() && time.Now().After(repeat)) {
-				if _, err := fmt.Printf("\n\n  GO NAS   |   First boot   |   Debian 13\n\n  %s\n\n  Verify TLS SHA-256 before setup\n  %s\n\n  One-time setup code\n  %s\n\n  Finish setup in your browser. Keep this code private.\n\n", display, fp, token); err != nil {
+				if _, err := fmt.Printf("\033[2J\033[H\n  GO NAS   |   First boot   |   Debian 13\n\n  %s\n\n  Verify the HTTPS certificate SHA-256 before setup\n  %s\n\n  The first completed registration becomes administrator.\n  Finish setup in your browser on a trusted network.\n\n", display, fp); err != nil {
 					// A getty can revoke the tty while initializing. Let systemd reopen
 					// the device instead of silently losing the first-boot instructions.
 					return err

@@ -21,3 +21,17 @@
 *.seed
 *.p12
 *.crt
+/build/
+/lab/
+**/__pycache__/
+*.pyc
+*.fd
+*.sock
+*.fs
+*.iso.sha256
+*.gnapp.sha256
+/go-nas-*.tar.gz
+/go-nas-*.tar.gz.sha256
+/SHA256SUMS
+/SHA256SUMS.sig
+.go-nas-dist.*/

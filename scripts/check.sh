@@ -4,12 +4,30 @@ set -eu
 cd "$(dirname "$0")/.."
 . ./scripts/offline.sh
 check_source
-for f in scripts/*.sh packaging/preinst packaging/postinst packaging/prerm packaging/postrm; do
-    case "$f" in
-        scripts/make-image.sh) bash -n "$f" ;;
+# Linux pathname sockets have a 108-byte sun_path, including the NUL.
+# Testing from a deep checkout with TMPDIR inside it must work as well.
+test_tmp=
+cleanup() {
+    if [ -n "$test_tmp" ]; then rm -rf -- "$test_tmp"; fi
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+if [ -n "${TMPDIR:-}" ] && [ "${#TMPDIR}" -gt 32 ]; then
+    test_tmp=$(mktemp -d /tmp/go-nas.XXXXXXXX)
+    export TMPDIR="$test_tmp"
+fi
+for f in scripts/*.sh tools/ci/*.sh tools/lab/*.sh packaging/preinst packaging/postinst packaging/prerm packaging/postrm installer/start installer/initramfs/gonas; do
+    case "$(head -n 1 "$f")" in
+        *bash*) bash -n "$f" ;;
         *) sh -n "$f" ;;
     esac
 done
+if command -v python3 >/dev/null; then
+    python3 -I -c 'from pathlib import Path; import sys
+for path in sys.argv[1:]:
+    compile(Path(path).read_bytes(), path, "exec")' tools/*.py tools/lab/*.py installer/*.py tests/*.py
+    python3 -I tests/distribution.py
+fi
 go version
 go vet ./...
 go test -count=1 -timeout=180s ./...
@@ -17,16 +35,17 @@ if [ "${RACE:-0}" = 1 ]; then
     CGO_ENABLED=1 go test -race -count=1 -timeout=240s ./...
 fi
 if command -v node >/dev/null; then
-    for src in internal/web/static/*.js tests/*.mjs; do
+    for src in internal/web/static/*.js website/*.js tests/*.mjs tools/lab/*.mjs; do
         node --check "$src"
     done
     node tests/input.mjs
+    node tests/releases.mjs
     if [ "${DESKTOP:-0}" = 1 ]; then
-        tmp=$(mktemp -d)
-        trap 'rm -rf -- "$tmp"' EXIT
-        trap 'exit 1' HUP INT TERM
+        if [ -z "$test_tmp" ]; then test_tmp=$(mktemp -d); fi
+        tmp=$test_tmp
         go build -trimpath -buildvcs=false -o "$tmp/go-nas" ./cmd/go-nas
-        node tests/desktop.mjs "$tmp/go-nas"
+        ./scripts/build-site.sh "$tmp/site" example/test-fork
+        node tests/desktop.mjs "$tmp/go-nas" "$tmp/site"
     fi
 elif [ "${DESKTOP:-0}" = 1 ]; then
     echo 'missing Node.js for browser tests' >&2

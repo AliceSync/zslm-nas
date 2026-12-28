@@ -101,14 +101,10 @@ func fixture(t *testing.T, setup bool) (*Server, *httptest.Server, *browser) {
 	t.Cleanup(ts.Close)
 	b := makeBrowser(t, ts)
 	if setup {
-		key, e := os.ReadFile(filepath.Join(dir, "bootstrap.key"))
-		if e != nil {
-			t.Fatal(e)
-		}
-		data := parse(t, b.call(200, "POST", "/api/setup", credential{User: "tester", Password: testPW, Token: strings.TrimSpace(string(key))}))
+		data := parse(t, b.call(200, "POST", "/api/setup", credential{User: "tester", Password: testPW}))
 		b.csrf = data["csrf"].(string)
 		if _, e = os.Stat(filepath.Join(dir, "bootstrap.key")); !os.IsNotExist(e) {
-			t.Error("bootstrap not consumed")
+			t.Error("bootstrap file should not be created")
 		}
 	}
 	return s, ts, b
@@ -122,13 +118,18 @@ func TestOriginAndAuthentication(t *testing.T) {
 	b.call(403, "POST", "/api/login", credential{Demo: true}, "Origin", "https://untrusted.example")
 	b.call(403, "POST", "/api/setup", credential{Demo: true}, "X-Go-NAS", "")
 	b.call(401, "POST", "/api/login", credential{Demo: true})
-	b.call(401, "POST", "/api/setup", credential{User: "tester", Password: testPW, Token: "bad"})
+	b.call(400, "POST", "/api/setup", credential{User: "root", Password: testPW})
+	b.call(400, "POST", "/api/setup", credential{User: "tester", Password: "bad"})
+	b.call(400, "POST", "/api/setup", map[string]string{"user": "tester", "password": testPW, "token": "obsolete"})
+	if s.allowed(httptest.NewRequest("GET", "http://nas/api/session", nil)) {
+		t.Fatal("production over plaintext")
+	}
 	for _, addr := range []string{"203.0.113.4:123", "8.8.8.8:456", "[2001:4860:4860::8888]:80"} {
 		r := httptest.NewRequest("GET", "https://nas/api/session", nil)
 		r.RemoteAddr = addr
 		r.TLS = &tls.ConnectionState{}
-		if s.allowed(r) {
-			t.Fatal("public IP", addr)
+		if !s.allowed(r) {
+			t.Fatal("rejected TLS client", addr)
 		}
 	}
 	for _, a := range []string{"192.168.1.100:2345", "[fd11::10]:10", "127.0.0.1:12"} {
@@ -142,7 +143,7 @@ func TestOriginAndAuthentication(t *testing.T) {
 
 func TestWebFileManagementAndDAV(t *testing.T) {
 	s, _, b := fixture(t, true)
-	b.call(403, "POST", "/api/setup", credential{User: "evil", Password: testPW})
+	b.call(409, "POST", "/api/setup", credential{User: "evil", Password: testPW})
 	b.call(403, "POST", "/api/files", map[string]string{"action": "mkdir", "path": "/local/sub"}, "X-CSRF-Token", "wrong")
 	b.call(200, "POST", "/api/files", map[string]string{"action": "mkdir", "path": "/local/sub"})
 	b.call(200, "PUT", "/api/files?path=/local/sub/file.txt", "hello world")

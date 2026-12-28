@@ -1,0 +1,90 @@
+// Run only against the freshly built site. Mock release metadata before
+// loading the document, and leave download links unvisited.
+import {strict as assert} from 'node:assert'
+import {pathToFileURL} from 'node:url'
+import {join} from 'node:path'
+
+function releaseAPI(){
+  if(location.protocol !== 'file:') return
+  window.fetch=async (url,options)=>{
+    const repo=document.documentElement.dataset.repo
+    if(url!=='https://api.github.com/repos/'+repo+'/releases?per_page=100' ||
+       options.credentials!=='omit'||options.redirect!=='error') throw Error('metadata request')
+    if(location.search==='?offline') throw Error('offline')
+    const release=(version,files)=>{
+      const tag='v'+version
+      const assets=['SHA256SUMS',...files.map(f=>'go-nas-'+version+'-'+f)]
+      return {tag_name:tag,draft:false,prerelease:false,assets:assets.map(name=>({
+        state:'uploaded',name,size:1024**2,
+        browser_download_url:'https://github.com/'+repo+'/releases/download/'+tag+'/'+name
+      }))}
+    }
+    return {ok:true,json:async()=>[
+      release('1.5.0',['source.tar.gz']),
+      release('1.4.0',['install-amd64.tar.gz']),
+      release('1.3.0',['install-amd64.tar.gz','install-amd64.iso','disk-amd64.img.xz'])
+    ]}
+  }
+}
+
+export async function checkWebsite(root,{send,js,click,until,resize,has}){
+  const page=name=>pathToFileURL(join(root,name+'.html')).href
+  const script=await send('goog/cdp/execute',{cmd:'Page.addScriptToEvaluateOnNewDocument',
+    params:{source:'('+releaseAPI.toString()+')()'}})
+  async function layout(){
+    for(const width of [1440,820,390,320]){
+      await resize(width,900,width<=390)
+      const sizes=await js('return [document.documentElement.scrollWidth,innerWidth]')
+      assert(sizes[0]<=sizes[1],'page overflow at '+width)
+    }
+    await resize(1280,900)
+    assert.deepEqual(await js(`return [...document.querySelectorAll('a[href^="#"]')].filter(
+      a=>!document.getElementById(a.hash.slice(1))).map(a=>a.hash)`),[])
+  }
+  async function clickInView(selector){
+    // WebDriver's automatic scroll can race the site's smooth scrolling.
+    await js('document.querySelector(arguments[0]).scrollIntoView({block:"center",behavior:"instant"})',selector)
+    await click(selector)
+  }
+  async function gallery(name){
+    await clickInView('[data-img="'+name+'"]')
+    await until(()=>js(`const button=document.querySelector('[data-img="'+arguments[0]+'"]')
+      const img=button.closest('[data-gallery]').querySelector('figure img')
+      return button.getAttribute('aria-pressed')==='true'&&img.complete&&img.naturalWidth>0&&
+        img.src.endsWith('/'+arguments[0]+'.png')&&img.alt===button.dataset.alt`,name),
+      'missing gallery image '+name)
+  }
+  try{
+    await send('url',{url:page('index')})
+    await layout()
+    await gallery('store')
+    await gallery('linux-guest')
+    await gallery('desktop')
+    await clickInView('a[href="install.html#download"]')
+    await has('#release-status','最高正式版本')
+    await layout()
+    const repo=await js('return document.documentElement.dataset.repo')
+    const releases='https://github.com/'+repo+'/releases'
+    for(const [kind,v,suffix] of [
+      ['iso','1.3.0','install-amd64.iso'],['raw','1.3.0','disk-amd64.img.xz'],
+      ['installer','1.4.0','install-amd64.tar.gz'],['source','1.5.0','source.tar.gz']
+    ]){
+      const url=releases+'/download/v'+v+'/'
+      assert.deepEqual(await js(`const card=document.querySelector('[data-kind="'+arguments[0]+'"]')
+        return [card.querySelector('.download-link').href,
+                card.querySelector('.related [href$=SHA256SUMS]').href]`,kind),
+        [url+'go-nas-'+v+'-'+suffix,url+'SHA256SUMS'])
+    }
+    await has('[data-version]','1.4.0')
+    await gallery('install-wifi')
+    await gallery('install-network')
+    await send('url',{url:page('install')+'?offline'})
+    await has('#release-status','暂时无法读取')
+    assert.deepEqual(await js(`return [...document.querySelectorAll('.download-link')].map(a=>a.href)`),
+                     Array(4).fill(releases))
+    assert.deepEqual((await send('log',{type:'browser'})).filter(x=>x.level==='SEVERE'),[])
+    console.log('PASS  website, responsive galleries, release downloads, checksum links and offline fallback')
+  }finally{
+    await send('goog/cdp/execute',{cmd:'Page.removeScriptToEvaluateOnNewDocument',params:script})
+  }
+}

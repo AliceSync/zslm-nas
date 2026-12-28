@@ -70,6 +70,15 @@ func (h Password) Check(p string) bool {
 // Replace commits a private file on one filesystem. A failure after rename
 // indicates uncertain durability, never a partially encoded JSON file.
 func Replace(file string, b []byte) error {
+	return persist(file, b, false)
+}
+
+// CreateOnce publishes an entire file without replacing an earlier writer.
+func CreateOnce(file string, b []byte) error {
+	return persist(file, b, true)
+}
+
+func persist(file string, b []byte, exclusive bool) error {
 	dir := filepath.Dir(file)
 	d, err := os.Open(dir)
 	if err != nil {
@@ -88,7 +97,11 @@ func Replace(file string, b []byte) error {
 		err = e
 	}
 	if err == nil {
-		err = os.Rename(f.Name(), file)
+		if exclusive {
+			err = os.Link(f.Name(), file)
+		} else {
+			err = os.Rename(f.Name(), file)
+		}
 	}
 	if err == nil {
 		err = d.Sync()

@@ -45,7 +45,7 @@ func run(args []string) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	usage := func() error {
-		return errors.New("用法: go-nas demo [-listen 127.0.0.1:9080] | serve | agent | worker ID | setup-code | welcome | maintain {daily|manual} | version")
+		return errors.New("用法: go-nas demo [-listen 127.0.0.1:9080] | serve | agent | worker ID | welcome | maintain {daily|manual} | version")
 	}
 	if len(args) == 0 {
 		return usage()
@@ -59,20 +59,6 @@ func run(args []string) error {
 		return nil
 	case "welcome":
 		return welcome(ctx)
-	case "setup-code":
-		if os.Geteuid() != 0 {
-			return errors.New("仅允许 root 在本机查询初始化码")
-		}
-		uid, _, e := ids("go-nas")
-		if e != nil {
-			return e
-		}
-		token, e := secure.SetupCode(state, uid)
-		if e != nil {
-			return e
-		}
-		fmt.Println("一次性初始化码", token)
-		return nil
 	case "maintain":
 		if len(args) != 2 {
 			return usage()

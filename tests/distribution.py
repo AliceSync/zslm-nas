@@ -1,0 +1,229 @@
+"""Offline tests for release selection, publication checks and fork exports."""
+from pathlib import Path
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+VERSION = subprocess.check_output([ROOT / "scripts/version.sh"], text=True).strip()
+KIT = f"go-nas-{VERSION}-install-amd64.tar.gz"
+SOURCE = f"go-nas-{VERSION}-source.tar.gz"
+SETS = {"installer": [KIT], "source": [SOURCE], "full": [
+    KIT, f"go-nas-{VERSION}-install-amd64.iso", f"go-nas-{VERSION}-disk-amd64.img.xz"]}
+
+
+def call(*argv, ok=True, cwd=ROOT, env=None):
+    result = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, env=env)
+    if ok != (result.returncode == 0):
+        raise AssertionError(f"{argv}: exit {result.returncode}\n{result.stdout}\n{result.stderr}")
+    return result.stdout
+
+
+class DistributionTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name)
+        self.assets = self.path / "release"
+        self.assets.mkdir()
+
+    def create(self, mode):
+        for name in SETS[mode]:
+            (self.assets / name).write_text(name)
+        call("./scripts/check-assets.sh", "--create", mode, VERSION, self.assets)
+
+    def test_publish(self):
+        # No credentials or GitHub access. The mock handles all three commands.
+        gh = self.path / "gh"
+        gh.write_text("""#!/bin/sh
+set -eu
+case "$1:$2" in
+    api:repos/example/fork/git/matching-refs/tags/*) echo "$REFS" ;;
+    release:list) echo "$DRAFTS" ;;
+    release:create) printf '%s\\n' "$@" >"$RECORDED" ;;
+    *) exit 3 ;;
+esac
+""")
+        gh.chmod(0o700)
+        output = self.path / "args"
+        env = dict(PATH=f"{self.path}:/usr/bin:/bin", GITHUB_REPOSITORY="example/fork",
+                   GITHUB_SHA="a"*40, RECORDED=str(output), REFS="", DRAFTS="")
+        tag = "v" + VERSION
+        for mode, names in SETS.items():
+            with self.subTest(mode):
+                self.create(mode)
+                cmd = ["./tools/ci/publish.sh", mode, self.assets]
+                for publish in ("false", "true"):
+                    call(*cmd, publish, env=env)
+                    args = output.read_text().splitlines()
+                    self.assertEqual(args[:5], ["release", "create", tag, "--repo", "example/fork"])
+                    self.assertEqual("--draft" in args, publish == "false")
+                    self.assertEqual(args[args.index("--target")+1], env["GITHUB_SHA"])
+                    self.assertEqual(sorted(Path(a).name for a in args if a.startswith(str(self.assets)+"/")),
+                                     sorted(names + ["SHA256SUMS"]))
+                    output.unlink()
+                for var, value in (("REFS", "refs/tags/" + tag), ("DRAFTS", tag)):
+                    call(*cmd, "true", env={**env, var: value}, ok=False)
+                    self.assertFalse(output.exists())
+                for file in self.assets.iterdir():
+                    file.unlink()
+
+    def test_bad_assets(self):
+        self.create("full")
+        def verify(ok=False):
+            call("./scripts/check-assets.sh", "--verify", "full", VERSION, self.assets, ok=ok)
+        verify(True)
+        extra = self.assets / ".extra"
+        extra.touch()
+        verify()
+        extra.unlink()
+        sums = self.assets / "SHA256SUMS"
+        expected = sums.read_text()
+        sums.write_text(expected.replace(KIT, "../" + KIT))
+        verify()
+        sums.write_text(expected)
+        kit = self.assets / KIT
+        kit.write_text("corrupt")
+        verify()
+        kit.unlink()
+        verify()
+        link = self.path / "other"
+        link.write_text(KIT)
+        kit.symlink_to(link)
+        verify()
+        kit.unlink()
+        with kit.open("wb") as f:
+            f.truncate(2**31)
+        verify()
+
+    @unittest.skipIf(os.geteuid() == 0, "QEMU labs are intentionally unprivileged")
+    def test_guest_arguments(self):
+        # Record flags, never start QEMU or access a real device here.
+        qemu = self.path / "qemu-system-x86_64"
+        args = self.path / "argv"
+        qemu.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >"$RECORDED"\n')
+        qemu.chmod(0o700)
+        env = dict(PATH=f"{self.path}:/usr/bin:/bin", RECORDED=str(args),
+                   GONAS_VM_DISPLAY="none", GONAS_VM_BUS="nvme", GONAS_VM_DATA="2",
+                   GONAS_VM_PORT="19443", GONAS_VM_SSH="12222", GONAS_VM_TCG="1")
+        iso = self.path / "checked.iso"
+        iso.write_bytes(b"argument test only")
+        vm = self.path / "vm"
+        cmd = ["./scripts/qemu.sh", "install", vm, iso]
+        call(*cmd, env=env)
+        before = args.read_text()
+        self.assertIn("hostfwd=tcp:127.0.0.1:19443-:9443", before)
+        self.assertIn("hostfwd=tcp:127.0.0.1:12222-:22", before)
+        self.assertIn("restrict=on", before)
+        self.assertIn(f"file={iso},format=raw,readonly=on", before)
+        self.assertIn("nvme,drive=os", before)
+        self.assertIn("name=opt/org.seabios/pci64,string=off", before)
+        self.assertNotIn("file=/dev/", before)
+        self.assertNotIn("-virtfs", before)
+        self.assertEqual(vm.stat().st_mode & 0o777, 0o700)
+        self.assertEqual((vm/"data2.img").stat().st_size, 20*2**30)
+        call(*cmd, env=env, ok=False)
+        boot = ["./scripts/qemu.sh", "boot", vm]
+        call(*boot, env=env)
+        self.assertNotIn(str(iso), args.read_text())
+        self.assertIn("nvme,drive=os", args.read_text())
+        (vm/"data1.img").unlink()
+        (vm/"data1.img").symlink_to(iso)
+        call(*boot, env=env, ok=False)
+        self.assertEqual(iso.read_bytes(), b"argument test only")
+
+    def test_fork_website(self):
+        site = self.path / "site"
+        call("./scripts/build-site.sh", site, "ExampleOrg/my-nas")
+        call("./scripts/build-site.sh", site, "ExampleOrg/my-nas", ok=False)
+        call("./scripts/build-site.sh", self.path / "bad", 'owner/repo" onclick="1', ok=False)
+        for page in ("index.html", "install.html"):
+            html = (site / page).read_text()
+            self.assertNotRegex(html, r"@[A-Z]+@|AliceSync/go-nas")
+            self.assertIn("https://github.com/ExampleOrg/my-nas/releases", html)
+            for path in re.findall(r'(?:src|href)="([^"]+)"', html):
+                if path.startswith(("https://", "#")):
+                    continue
+                self.assertTrue((site / path.split("#")[0]).is_file(), path)
+        self.assertFalse(any(p.suffix in (".iso", ".xz", ".deb", ".gz") for p in site.rglob("*")))
+
+    def test_site_archive(self):
+        repo = "ExampleOrg/my-nas"
+        site, upload = self.path / "site", self.path / "upload"
+        call("./scripts/build-site.sh", site, repo)
+        call("./scripts/pack-site.sh", upload, repo)
+        call("./scripts/pack-site.sh", upload, repo, ok=False)
+        call("sha256sum", "--strict", "-c", "SHA256SUMS", cwd=upload)
+        expected = {f"website/{file.relative_to(site)}": file.read_bytes()
+                    for file in site.rglob("*") if file.is_file()}
+        with tarfile.open(upload / f"go-nas-{VERSION}-website.tar.gz") as archive:
+            for item in archive:
+                if item.isdir():
+                    self.assertIn(item.name, ("website", "website/assets"))
+                else:
+                    self.assertTrue(item.isfile())
+                    self.assertEqual(archive.extractfile(item).read(), expected.pop(item.name))
+        self.assertFalse(expected)
+
+    @unittest.skipUnless(shutil.which("git"), "needs local Git")
+    def test_git_export_boundary(self):
+        # Use a private, empty Git index. No credentials, network or remote.
+        source = self.path / "tree"
+        env = {key: val for key, val in os.environ.items() if not key.startswith("GIT_")}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")
+        call("git", "init", "-q", source, env=env)
+        for folder in ("cmd", "internal/version", "gnapp", "examples", "docs", "scripts", "tools",
+                       "tests", "installer/initramfs", ".github/workflows", "packaging", "website"):
+            (source / folder).mkdir(parents=True, exist_ok=True)
+        for item in ("scripts/version.sh", "scripts/source.sh", "internal/version/version.go"):
+            shutil.copy2(ROOT / item, source / item)
+        for item in (".gitignore", "go.mod", "README.md", "LICENSE", "CONTRIBUTING.md", "SECURITY.md",
+                     ".github/workflows/release.yml", "installer/start", "installer/initramfs/gonas",
+                     "packaging/control", "packaging/preinst", "packaging/postinst", "packaging/prerm",
+                     "packaging/postrm", "packaging/GO-LICENSE", "docs/user.md"):
+            (source / item).touch()
+        call("git", "add", "--all", env=env, cwd=source)
+        (source / "docs/local.md").write_text("private notes")
+        (source / "tests/scratch.mjs").write_text("private test script")
+        (source / "docs/personal.png").write_bytes(b"private image")
+        call("./scripts/source.sh", self.assets, cwd=source, env=env)
+        with tarfile.open(self.assets / SOURCE) as archive:
+            paths = {entry.name.split("/", 1)[1] for entry in archive}
+        registered = call("git", "ls-files", env=env, cwd=source).splitlines()
+        self.assertEqual(paths, set(registered))
+        (source / "docs/user.md").unlink()
+        call("./scripts/source.sh", self.path / "bad-export", cwd=source, env=env, ok=False)
+
+    def test_source_export(self):
+        target = self.path / "source"
+        call("./scripts/dist.sh", "source", target)
+        call("./scripts/dist.sh", "source", target, ok=False)
+        call("./scripts/check-assets.sh", "--verify", "source", VERSION, target)
+        prefix = SOURCE.removesuffix(".tar.gz") + "/"
+        with tarfile.open(target / SOURCE) as archive:
+            members = set()
+            for entry in archive:
+                self.assertTrue(entry.isfile() and entry.name.startswith(prefix))
+                name = entry.name[len(prefix):]
+                self.assertTrue(name and not name.startswith("/") and ".." not in Path(name).parts)
+                self.assertNotIn(name, members)
+                members.add(name)
+                self.assertNotRegex(name, r"^(\.git/|dist/|lab/)|\.(key|pem|deb|img|iso|env)$")
+                if os.access(ROOT / name, os.X_OK):
+                    self.assertTrue(entry.mode & 0o100, name)
+                self.assertEqual(hashlib.sha256(archive.extractfile(entry).read()).digest(),
+                                 hashlib.sha256((ROOT / name).read_bytes()).digest(), name)
+        for name in (".github/workflows/release.yml", "scripts/dist.sh", "website/index.html",
+                     "tools/debian-mirror.py", "tools/lab/monitor.py", "tools/lab/smoke-host.mjs",
+                     "tools/lab/smoke-iso.py", "tools/lab/verify-images.sh", "scripts/pack-site.sh", "installer/start",
+                     "internal/version/version.go", "LICENSE", "tests/distribution.py"):
+            self.assertIn(name, members)
+
+
+if __name__ == "__main__":
+    unittest.main()

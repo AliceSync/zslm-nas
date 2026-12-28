@@ -1,0 +1,18 @@
+# 文档索引
+
+| 目标 | 文档 |
+| --- | --- |
+| 下载、制作 U 盘、选盘、配网、初始化和升级 | [安装指南](INSTALL.md) |
+| 桌面、文件、共享、账户与应用 | [用户手册](USER-GUIDE.md) |
+| SSH、系统更新、驱动和代理 | [系统管理](SYSTEM.md) |
+| 台账、备份、恢复与故障处理 | [恢复指南](RECOVERY.md) |
+| 编译 Go、生成安装包、制作 ISO、离线构建 | [构建指南](BUILD.md) |
+| 创建虚拟机、试装、调试与验收 | [本地 QEMU](QEMU.md) |
+| GitHub 三种发行方式、校验和签名 | [发行指南](RELEASE.md) |
+| 部署官网、配置 fork 的下载仓库 | [静态网站](../website/README.md) |
+| 开发应用、签名、授权与服务协议 | [应用 SDK](APPLICATIONS.md) |
+| 进程边界、身份、ACL、磁盘和网络 | [架构与安全边界](ARCHITECTURE.md) |
+| 桌面与服务端的数据接口 | [HTTP API](API.md) |
+| 已验证的配置和未覆盖的情形 | [验证记录](VALIDATION.md) |
+
+[项目首页](../README.md) · [贡献指南](../CONTRIBUTING.md) · [安全报告](../SECURITY.md)

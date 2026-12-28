@@ -3,8 +3,6 @@ package web
 import (
 	"encoding/base64"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -15,11 +13,7 @@ import (
 func TestManagedEnrollmentStoreAndGrants(t *testing.T) {
 	s, ts, b := fixture(t, false)
 	s.managed = true
-	key, e := os.ReadFile(filepath.Join(s.dir, "bootstrap.key"))
-	if e != nil {
-		t.Fatal(e)
-	}
-	req := credential{User: "tester", Password: testPW, Token: strings.TrimSpace(string(key)), SystemPassword: testPW}
+	req := credential{User: "tester", Password: testPW, SystemPassword: testPW}
 	b.call(400, "POST", "/api/setup", req)
 	req.SystemPassword = "independent temporary passphrase"
 	data := parse(t, b.call(200, "POST", "/api/setup", req))

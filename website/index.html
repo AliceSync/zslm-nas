@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN" data-repo="@REPO@">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src https://api.github.com; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="site.css">
+  <script defer src="site.js"></script>
+  <meta name="description" content="Go NAS 晴海是基于 Debian 13 的开源 NAS 系统。通过浏览器管理磁盘阵列、文件共享、应用和虚拟机，支持图形化安装。">
+  <title>Go NAS 晴海 · 开源的家庭存储系统</title>
+</head>
+<body class="home">
+<a class="skip" href="#main">跳至正文</a>
+@HEADER@
+<main id="main">
+  <section class="hero" aria-labelledby="title">
+    <div class="wrap">
+      <div class="hero-copy">
+        <span class="eyebrow"><span class="sun"></span> 晴海 <span class="slash">/</span> 开源 NAS 系统</span>
+        <h1 id="title">Go <span>NAS</span></h1>
+        <p class="tagline">家里的文件，随手可及。</p>
+        <p class="lead">把一台电脑变成家庭存储服务器。打开浏览器，就能整理照片、共享文件，管理磁盘和应用。</p>
+        <div class="actions">
+          <a class="button" href="install.html#download">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>下载 Go NAS
+          </a>
+          <a class="button secondary" href="install.html">安装指南 <span aria-hidden="true">→</span></a>
+        </div>
+        <ul class="specs" aria-label="系统信息"><li>Debian 13</li><li>x86-64</li><li>MIT 许可</li></ul>
+      </div>
+    </div>
+  </section>
+
+  <div class="wrap benefits">
+    <article><div class="symbol">
+      <svg viewBox="0 0 28 28" aria-hidden="true"><rect x="3.5" y="5" width="21" height="8" rx="3"/><rect x="3.5" y="15" width="21" height="8" rx="3"/><path d="M8 9h5m-5 10h5M20 9h.1M20 19h.1"/></svg>
+    </div><h2>磁盘与阵列</h2><p>识别磁盘，查看 SMART 健康信息，组建 RAID 1、5、6 或 10。</p></article>
+    <article><div class="symbol">
+      <svg viewBox="0 0 28 28" aria-hidden="true"><path d="M3 10V7a2 2 0 0 1 2-2h6l3 3h8a2 2 0 0 1 2 2v3M5 23a2 2 0 0 1-2-2V10h9l2 2h10a1.5 1.5 0 0 1 1.5 2l-2 7a3 3 0 0 1-3 2H5Z"/></svg>
+    </div><h2>文件与共享</h2><p>按成员和目录分配权限。通过 WebDAV 访问文件，向电视共享媒体。</p></article>
+    <article><div class="symbol">
+      <svg viewBox="0 0 28 28" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="2"/><rect x="16" y="16" width="8" height="8" rx="2"/><rect x="4" y="16" width="8" height="8" rx="2"/><path d="M20 4v8m-4-4h8"/></svg>
+    </div><h2>应用与下载</h2><p>审查应用签名和授权目录，管理分段下载、代理和文件校验。</p></article>
+    <article><div class="symbol">
+      <svg viewBox="0 0 28 28" aria-hidden="true"><rect x="3.5" y="4" width="21" height="16" rx="3"/><path d="m9 10 2.5 2.5L9 15m5 0h4m-8 9h8m-4-4v4"/></svg>
+    </div><h2>系统与虚拟机</h2><p>在网页管理 Debian 更新和系统服务，使用 SSH 终端与虚拟机控制台。</p></article>
+  </div>
+
+  <section class="showcase" id="desktop" aria-labelledby="preview-title" data-gallery>
+    <div class="wrap">
+      <p class="section-label">浏览器桌面</p>
+      <h2 id="preview-title">一张桌面，管理整台 NAS</h2>
+      <div class="choices" aria-label="切换产品截图">
+        <button type="button" aria-pressed="true" data-img="desktop" data-alt="晴海桌面上的文件管理与系统概览">系统桌面</button>
+        <button type="button" aria-pressed="false" data-img="store" data-alt="应用商店与安装权限">应用商店</button>
+        <button type="button" aria-pressed="false" data-img="linux-guest" data-alt="已启动的 Linux 虚拟机控制台">虚拟机</button>
+      </div>
+      <figure class="product"><img src="assets/desktop.png" loading="lazy" alt="晴海桌面上的文件管理与系统概览"></figure>
+    </div>
+  </section>
+  <section class="wrap start">
+    <div>
+      <p class="section-label">图形化安装</p>
+      <h2>选好网络和系统盘，<br>其余设置在浏览器完成。</h2>
+      <p>从 U 盘启动安装器，或在全新的 Debian 13 上运行安装程序。安装文件由 GitHub Releases 提供。</p>
+      <a class="button" href="install.html">选择安装方式 <span aria-hidden="true">→</span></a>
+    </div>
+    <img src="assets/install-disk.png" width="1024" height="768" alt="安装器按设备名和容量列出磁盘，已禁用安装介质" loading="lazy">
+  </section>
+</main>
+@FOOTER@
+</body>
+</html>

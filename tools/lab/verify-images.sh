@@ -1,0 +1,93 @@
+#!/bin/bash
+# Read-only inspection of the three outputs in a trusted full release.
+# Does not mount filesystems, invoke package hooks, or run any bundled code.
+set -euo pipefail
+export LC_ALL=C PATH="$PATH:/usr/sbin:/sbin"
+umask 077
+[[ $EUID != 0 && $# == 1 && -d $1 && ! -L $1 ]] ||
+    { echo 'usage as ordinary user: tools/lab/verify-images.sh FULL_RELEASE_DIR' >&2; exit 1; }
+assets=$(realpath -e -- "$1")
+repo=$(cd -- "$(dirname -- "$0")/../.." && pwd -P)
+v=$("$repo/scripts/version.sh")
+"$repo/scripts/check-assets.sh" --verify full "$v" "$assets"
+for cmd in xorriso unsquashfs debugfs sfdisk python3 dpkg-deb xz cpio gzip; do
+    command -v "$cmd" >/dev/null || { echo "missing $cmd" >&2; exit 1; }
+done
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+trap 'exit 1' INT TERM HUP
+tmp=$(realpath -e -- "$tmp")
+cd "$tmp"
+kit=go-nas-$v-install-amd64
+tar -xOzf "$assets/$kit.tar.gz" "$kit/go-nas_${v}_amd64.deb" >package.deb
+[[ $(dpkg-deb -f package.deb Package) == go-nas && $(dpkg-deb -f package.deb Version) == "$v" ]]
+dpkg-deb --fsys-tarfile package.deb >package.tar
+# Only extract selected regular files. The media are never booted or modified.
+extract=()
+for name in VERSION DEBIAN-PACKAGES DEBIAN-SOURCES vmlinuz initrd system.squashfs LICENSE; do
+    extract+=(-extract_single "/live/$name" "$name")
+done
+xorriso -indev "$assets/$kit.iso" -report_el_torito plain -report_system_area plain \
+    -osirrox on "${extract[@]}" >layout 2>&1 || { cat layout >&2; exit 1; }
+for arch in BIOS UEFI; do grep -Eq "^El Torito boot img +: +[0-9]+ +$arch +y" layout; done
+grep -Eq 'System area summary:.*MBR.*GPT' layout
+cmp LICENSE "$repo/LICENSE"
+[[ $(cat VERSION) == "$v" && -s DEBIAN-SOURCES ]]
+grep -Fxq $'go-nas\t'"$v" DEBIAN-PACKAGES
+unsquashfs -lln system.squashfs >root.list
+initrd=$(awk '$(NF-2)=="squashfs-root/initrd.img" && $(NF-1)=="->" {print $NF}' root.list)
+[[ $initrd =~ ^boot/initrd.img-[0-9a-z.+-]+-amd64$ ]]
+kernel="boot/vmlinuz-${initrd#boot/initrd.img-}"
+unsquashfs -cat system.squashfs "$kernel" | cmp - vmlinuz
+unsquashfs -cat system.squashfs "$initrd" >base.initrd
+size=$(stat -c '%s' base.initrd)
+((size>0))
+cmp -n "$size" initrd base.initrd
+tail -c "+$((size+1))" initrd | gzip -dc >installer.cpio
+cpio --quiet -i --to-stdout gonas/system.sha256 <installer.cpio >embedded
+sha256sum system.squashfs | cmp - embedded
+cpio --quiet -i --to-stdout gonas/start <installer.cpio | cmp - "$repo/installer/start"
+cpio --quiet -i --to-stdout scripts/gonas <installer.cpio | cmp - "$repo/installer/initramfs/gonas"
+echo 'OK BIOS, UEFI, hybrid ISO, kernel, initramfs, embedded SquashFS digest'
+xz -dc -- "$assets/go-nas-$v-disk-amd64.img.xz" | cp --sparse=always /dev/stdin disk.img
+offset=$(sfdisk --json disk.img | python3 -I -c '
+import json, sys
+table = json.load(sys.stdin)["partitiontable"]
+parts = table["partitions"]
+types = ["21686148-6449-6E6F-744E-656564454649", "C12A7328-F81F-11D2-BA4B-00A0C93EC93B",
+         "0FC63DAF-8483-4772-8E79-3D69D8477DE4"]
+if (table["label"] != "gpt" or table["sectorsize"] != 512 or
+        [part["type"].upper() for part in parts] != types):
+    sys.exit("unexpected disk layout")
+print(parts[2]["start"] * 512)')
+disk="disk.img?offset=$offset"
+from_disk() {
+    debugfs -R "$1" "$disk" 2>debug
+    if grep -qv '^debugfs ' debug; then cat debug >&2; exit 1; fi
+}
+for path in usr/bin/go-nas usr/bin/gnapp usr/share/doc/go-nas/DEBIAN-{PACKAGES,SOURCES} \
+            etc/apt/sources.list.d/go-nas.sources etc/ssh/sshd_config etc/fstab "$kernel" "$initrd"; do
+    unsquashfs -cat system.squashfs "$path" >copy
+    test -s copy
+    from_disk "cat /$path" | cmp - copy
+    case "$path" in
+        usr/bin/*) tar -xOf package.tar "./$path" | cmp - copy ;;
+        usr/share/doc/*) cmp "${path##*/}" copy ;;
+        etc/ssh/sshd_config) grep -Fxq 'PermitRootLogin no' copy ;;
+        etc/apt/*)
+            grep -Fxq 'URIs: https://deb.debian.org/debian' copy
+            grep -Fxq 'URIs: https://security.debian.org/debian-security' copy ;;
+    esac
+done
+from_disk "cat /etc/machine-id" >id
+test ! -s id
+unsquashfs -cat system.squashfs etc/machine-id | cmp - id
+from_disk 'ls -p /etc/ssh' >identity
+from_disk 'ls -p /var/lib/go-nas' >>identity
+for file in identity root.list; do
+    if grep -E '/(ssh_host_[^ /]+|policy\.json(\.initialized)?|bootstrap\.key|cert\.pem|key\.pem)(/|$)' "$file"; then
+        echo 'unexpected machine identity or enrollment state' >&2
+        exit 1
+    fi
+done
+echo "OK Go NAS $v package, ISO and GPT disk match, machine is unclaimed"

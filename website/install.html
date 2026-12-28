@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="zh-CN" data-repo="@REPO@">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src https://api.github.com; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="site.css">
+  <script defer src="site.js"></script>
+  <script defer src="releases.js"></script>
+  <meta name="description" content="从 GitHub Releases 下载 Go NAS 图形安装 ISO、Debian 安装包或源码，完成磁盘选择、网络配置和网页初始化。">
+  <title>下载与安装 · Go NAS 晴海</title>
+</head>
+<body class="guide">
+<a class="skip" href="#main">跳至正文</a>
+@HEADER@
+<main id="main">
+  <div class="page-title">
+    <div class="wrap">
+      <p class="eyebrow"><span class="sun"></span> Go NAS <span class="slash">/</span> 晴海</p>
+      <h1>下载与安装</h1>
+      <p>准备一台 x86-64 电脑，接好显示器和键盘。完成系统安装后，用浏览器管理你的 NAS。</p>
+    </div>
+  </div>
+  <section class="wrap download" id="download" aria-labelledby="choose">
+    <div class="download-nav">
+      <h2 id="choose">选择安装方式</h2>
+      <a class="arrow" href="https://github.com/@REPO@/releases">全部 GitHub 版本 ↗</a>
+    </div>
+    <p class="muted" id="release-status" role="status">安装文件由 GitHub Releases 提供。选择包含对应附件的发行版本。</p>
+    <div class="downloads">
+      <article class="primary-download" data-kind="iso">
+        <span class="filetype">ISO</span><h3>全新安装</h3>
+        <p>制作启动 U 盘，图形化安装 Debian 13 与 Go NAS。</p>
+        <p class="release-info">需要可清空的系统盘</p>
+        <a class="button download-link" href="https://github.com/@REPO@/releases">在 GitHub 查找 ISO ↗</a>
+        <div class="related"><a href="#iso">安装步骤 ↓</a></div>
+      </article>
+      <article data-kind="installer">
+        <span class="filetype">TAR.GZ</span><h3>已有 Debian 13</h3>
+        <p>在全新、专用的 Debian 13 上运行 Go NAS 安装程序。</p>
+        <p class="release-info">需要本机控制台和网络</p>
+        <a class="button secondary download-link" href="https://github.com/@REPO@/releases">在 GitHub 查找安装包 ↗</a>
+        <div class="related"><a href="#debian">安装步骤 ↓</a></div>
+      </article>
+      <article data-kind="source">
+        <span class="filetype">SOURCE</span><h3>从源码构建</h3>
+        <p>获取 Go 服务、网页、安装器、制镜工具和测试代码。</p>
+        <p class="release-info">使用 Go @GO@ 与 GNU 工具</p>
+        <a class="button secondary download-link" href="https://github.com/@REPO@/releases">在 GitHub 查找源码 ↗</a>
+        <div class="related"><a href="https://github.com/@REPO@/blob/HEAD/docs/BUILD.md">构建指南 ↗</a></div>
+      </article>
+    </div>
+    <details class="advanced" data-kind="raw">
+      <summary>高级方式 · 直接写入整盘镜像</summary>
+      <p>解压 <code>.img.xz</code> 后将原始镜像写入专用系统盘。此方式会覆盖整盘，不经过图形选盘。首启使用有线 DHCP。请先确认容量和逻辑扇区大小。</p>
+      <p class="release-info">只在完整发行版中提供</p>
+      <div class="related"><a class="download-link" href="https://github.com/@REPO@/releases">查看 GitHub 发行附件 ↗</a><a href="https://github.com/@REPO@/blob/HEAD/docs/INSTALL.md#整盘镜像">整盘写入说明 ↗</a></div>
+    </details>
+  </section>
+  <div class="wrap manual">
+    <aside aria-label="安装指南目录">
+      <nav>
+        <strong>安装指南</strong>
+        <a href="#before">安装前准备</a>
+        <a href="#verify">校验下载</a>
+        <a href="#iso">用 U 盘安装</a>
+        <a href="#debian">在 Debian 上安装</a>
+        <a href="#setup">创建管理员</a>
+        <a href="#trouble">常见问题</a>
+      </nav>
+    </aside>
+    <div class="prose">
+      <section id="before">
+        <h2>安装前准备</h2>
+        <ul>
+          <li>准备 x86-64 设备，建议 4 GiB 以上内存。支持传统 BIOS 或关闭安全启动的 UEFI。</li>
+          <li>图形安装需要至少 16 GiB 的固定系统盘、至少 2 GB 的空 U 盘、显示器和键盘。建议接入有线网络。</li>
+          <li>先备份系统盘与 U 盘。安装前断开数据盘，安装完成后再接回。</li>
+        </ul>
+        <div class="notice"><strong>先隔离初始管理网络</strong>首个成功提交初始化表单的人将成为管理员。请只让自己的设备接入，完成注册后再开放其他设备访问。</div>
+      </section>
+      <section id="verify">
+        <h2>校验下载</h2>
+        <p>确认发行仓库为 <a href="https://github.com/@REPO@/releases">@REPO@</a>。在同一个版本下载所需附件和 <code>SHA256SUMS</code>，按完整文件名比对 SHA-256。不同附件可能来自不同版本。</p>
+        <div class="terminal"><span>Linux</span><pre><code>sha256sum --ignore-missing -c SHA256SUMS</code></pre></div>
+        <p>Windows 使用 PowerShell 的 <code>Get-FileHash -Algorithm SHA256 文件名</code>。确认目标文件本身校验通过。摘要不符立即停止，另向维护者核对来源和摘要。</p>
+      </section>
+      <section id="iso">
+        <h2>用 U 盘安装</h2>
+        <ol class="steps">
+          <li><h3>制作启动盘</h3><p>在磁盘工具中选择「恢复磁盘映像」，将校验过的 ISO 写入空 U 盘。核对容量和型号再写入。完成后安全弹出。</p></li>
+          <li><h3>从 U 盘启动</h3><p>接入待安装的电脑，从固件启动菜单选择 U 盘。进入 <b>Graphical installer</b>。按 Tab 切换控件，Enter 确认，也可用鼠标。</p></li>
+          <li><h3>配置网络</h3><p>默认对有线网卡使用 DHCP。也可选定一块网卡并指定静态 IPv4。无线网卡识别后可扫描 SSID，支持 WPA2 个人版（AES）。</p>
+            <div data-gallery>
+              <div class="choices"><button type="button" aria-pressed="true" data-img="install-network" data-alt="有线或 Wi-Fi 网卡选择">网卡选择</button><button type="button" aria-pressed="false" data-img="install-wifi" data-alt="无线网络选择和密码输入">Wi-Fi 连接</button></div>
+              <figure><img src="assets/install-network.png" alt="有线或 Wi-Fi 网卡选择" width="1024" height="768" loading="lazy"></figure>
+            </div>
+          </li>
+          <li><h3>确认系统盘</h3><p>核对型号、容量、序列号和设备名。输入设备名并勾选备份确认，选择「清空并安装」。此操作会清除目标盘所有分区。</p>
+            <figure><img src="assets/install-disk.png" alt="图形安装器中的磁盘选择" width="1024" height="768" loading="lazy"></figure>
+          </li>
+          <li><h3>移除安装介质</h3><p>等待检查完成，在安装器中关机，拔掉 U 盘。重新开机，从系统盘启动，然后<a href="#setup">创建管理员</a>。</p></li>
+        </ol>
+      </section>
+      <section id="debian">
+        <h2>在 Debian 上安装</h2>
+        <p>仅适用于全新、专用的 Debian 13 amd64。脚本将接管 APT 源、系统维护、SSH 和管理员账户，并禁止 root 远程登录。请在本机文本控制台执行。</p>
+        <ol class="steps">
+          <li><h3>解压已核验的安装包</h3>
+            <p>在下载目录执行。将第一行的版本号换成安装包的实际版本。</p>
+            <div class="terminal"><span>Debian 13</span><pre><code>v=<span data-version>@VERSION@</span>
+kit="go-nas-$v-install-amd64"
+tar -xzf "$kit.tar.gz"
+cd "$kit"
+sha256sum -c SHA256SUMS
+cat START.txt</code></pre></div>
+          </li>
+          <li><h3>运行 START.txt 中的安装命令</h3><p>检查脚本、软件包名称及摘要。使用文件中带完整摘要的 <code>sudo ./install.sh --dedicated …</code> 命令。阅读提示后输入 <code>INSTALL GO NAS</code>。若当前已是 root，去掉 sudo。</p></li>
+        </ol>
+      </section>
+      <section id="setup">
+        <h2>创建管理员</h2>
+        <ol class="steps">
+          <li><h3>查看设备屏幕</h3><p>找到 <b>GO NAS | First boot</b> 下的 HTTPS 地址和证书指纹。用同一可信网络中的浏览器打开屏幕所示地址，默认端口 <code>9443</code>。</p></li>
+          <li><h3>核对证书</h3><p>在浏览器证书详情中核对 SHA-256 与设备屏幕完全一致。无法核实或指纹不符时停止输入。</p></li>
+          <li><h3>完成首次注册</h3><p>填写管理员名称，设置两个不同的密码，分别用于网页和系统登录。可添加 Ed25519 SSH 公钥。第一位管理员注册成功后，初始化入口关闭。</p>
+            <figure><img src="assets/first-run.png" alt="首次设置管理员和系统密码的网页" loading="lazy"></figure>
+          </li>
+          <li><h3>开始使用</h3><p>在「用户与权限」添加成员。关机接回数据盘后，在存储管理中逐一核对并挂载。已有数据的磁盘不要重新创建阵列。</p></li>
+        </ol>
+      </section>
+      <section id="trouble">
+        <h2>常见问题</h2>
+        <details><summary>GitHub 最新版本没有 ISO 怎么办？</summary><p>维护者可以单独发布安装包或源码。下载区会分别查找包含对应附件的版本。也可打开 <a href="https://github.com/@REPO@/releases">发行历史</a>，在 Assets 中查找以 <code>-install-amd64.iso</code> 结尾的文件。</p></details>
+        <details><summary>安装界面黑屏或看不到网卡怎么办？</summary><p>黑屏时重启，尝试启动菜单中的兼容显示模式。无线设备需要内核驱动和对应固件。未识别时，先使用受支持的有线网卡与 DHCP。</p></details>
+        <details><summary>系统盘无法选择怎么办？</summary><p>安装介质、USB 和可移动设备、只读盘、容量不足、正在使用或识别为阵列及存储池成员的磁盘均不可选。关机检查接线、容量和控制器设置。</p></details>
+        <details><summary>还没有注册，页面却要求登录？</summary><p>立即隔离机器，检查是否打开了正确设备。如设备已被陌生人注册，请将其视为可能已被接管，使用可信介质重装并更换相关凭据。</p></details>
+        <details><summary>怎样先在虚拟机试装？</summary><p>仓库提供 BIOS 与 UEFI 两套 QEMU 启动方式。按<a href="https://github.com/@REPO@/blob/HEAD/docs/QEMU.md">本地测试指南</a>创建独立虚拟盘，完成安装后从虚拟盘启动。</p></details>
+      </section>
+    </div>
+  </div>
+</main>
+@FOOTER@
+</body>
+</html>

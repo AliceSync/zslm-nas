@@ -1,0 +1,212 @@
+//go:build linux && amd64
+
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"reflect"
+	"regexp"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
+	"unsafe"
+)
+
+const minDisk = 16 << 30
+
+var (
+	diskName   = regexp.MustCompile(`^(?:sd[a-z]+|vd[a-z]+|xvd[a-z]+|nvme[0-9]+n[0-9]+|mmcblk[0-9]+)$`)
+	majorMinor = regexp.MustCompile(`^[0-9]+:[0-9]+$`)
+	errChanged = errors.New("磁盘已变更或正在使用，请重新检查")
+)
+
+type block struct {
+	Name, Type, Serial, Model, WWN, Tran, FSType string
+	Size                                         uint64
+	Sector                                       int    `json:"log-sec"`
+	Number                                       string `json:"maj:min"`
+	Seq                                          uint64 `json:"disk-seq"`
+	RO, RM                                       bool
+	Mountpoints                                  []string
+	Children                                     []block
+}
+
+type disk struct {
+	block
+	Blocked string
+}
+
+func (b block) path() string { return "/dev/" + b.Name }
+
+func (b block) part(i int) string {
+	sep := ""
+	if n := b.Name[len(b.Name)-1]; n >= '0' && n <= '9' {
+		sep = "p"
+	}
+	return fmt.Sprintf("%s%s%d", b.path(), sep, i)
+}
+
+func (b block) title() string {
+	return fmt.Sprintf("%s    %.1f GiB    %s", b.path(), float64(b.Size)/(1<<30), strings.TrimSpace(b.Model))
+}
+
+func (b block) info() string {
+	id := strings.TrimSpace(b.Serial)
+	if id == "" {
+		id = b.WWN
+	}
+	if id == "" {
+		id = "无序列号"
+	}
+	return fmt.Sprintf("%s    %d 个分区    %s", id, len(b.Children), strings.ToUpper(b.Tran))
+}
+
+func (b block) occupied(source string, holders func(string) bool) bool {
+	if b.Number == source || b.RO || holders(b.Name) {
+		return true
+	}
+	for _, m := range b.Mountpoints {
+		if m != "" {
+			return true
+		}
+	}
+	for _, p := range b.Children {
+		if p.Type != "part" || p.occupied(source, holders) {
+			return true
+		}
+	}
+	return false
+}
+
+// The live system deliberately suppresses MD auto-assembly. An inactive
+// array member can therefore have no holder and still contain shared data.
+func (b block) member() bool {
+	if strings.HasSuffix(strings.ToLower(b.FSType), "_member") {
+		return true
+	}
+	for _, p := range b.Children {
+		if p.member() {
+			return true
+		}
+	}
+	return false
+}
+
+func eligibility(b block, source string, holders func(string) bool) string {
+	switch {
+	case !majorMinor.MatchString(source) || b.Number == source:
+		return "安装介质"
+	case !diskName.MatchString(b.Name) || b.Type != "disk" || b.Seq == 0 || !majorMinor.MatchString(b.Number):
+		return "无法核实设备身份"
+	case b.RO:
+		return "只读"
+	case b.RM || b.Tran == "usb":
+		return "移动设备或 USB"
+	case b.Sector != 512 && b.Sector != 4096:
+		return "不支持的扇区"
+	case b.Size < minDisk:
+		return "小于 16 GiB"
+	case b.member():
+		return "阵列或存储池成员"
+	case b.occupied(source, holders):
+		return "已挂载或正在使用"
+	}
+	return ""
+}
+
+func hasHolders(name string) bool {
+	if strings.ContainsAny(name, "/.\x00") || name == "" {
+		return true
+	}
+	entries, err := os.ReadDir("/sys/class/block/" + name + "/holders")
+	return err != nil || len(entries) > 0
+}
+
+func disks(source string) ([]disk, error) {
+	out, err := run(12*time.Second, "", "lsblk", "--json", "--bytes", "--tree", "--output",
+		"NAME,TYPE,SIZE,RO,RM,LOG-SEC,TRAN,SERIAL,MODEL,WWN,MAJ:MIN,DISK-SEQ,MOUNTPOINTS,FSTYPE")
+	if err != nil {
+		return nil, err
+	}
+	var table struct{ Blockdevices []block }
+	if err = json.Unmarshal(out, &table); err != nil {
+		return nil, errors.New("无法解析磁盘列表")
+	}
+	var list []disk
+	for _, b := range table.Blockdevices {
+		if b.Type != "disk" || strings.HasPrefix(b.Name, "ram") || strings.HasPrefix(b.Name, "zram") {
+			continue
+		}
+		list = append(list, disk{b, eligibility(b, source, hasHolders)})
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if (list[i].Blocked == "") != (list[j].Blocked == "") {
+			return list[i].Blocked == ""
+		}
+		return list[i].Name < list[j].Name
+	})
+	return list, nil
+}
+
+func verifySelection(picked disk, typed string, fresh []disk) error {
+	if picked.Blocked != "" || !diskName.MatchString(picked.Name) || typed != picked.Name {
+		return errChanged
+	}
+	for _, d := range fresh {
+		if d.Blocked == "" && reflect.DeepEqual(d.block, picked.block) {
+			return nil
+		}
+	}
+	return errChanged
+}
+
+// Linux encodes device numbers in dev_t, not as a textual partition name.
+func number(dev uint64) string {
+	return fmt.Sprintf("%d:%d", (dev>>8)&0xfff|(dev>>32)&0xfffff000, dev&255|(dev>>12)&0xffffff00)
+}
+
+func ioctl(fd uintptr, op uintptr, ptr unsafe.Pointer) error {
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, fd, op, uintptr(ptr))
+	if errno != 0 {
+		return errno
+	}
+	return nil
+}
+
+// BLKGETDISKSEQ changes when a drive is replaced, even if the new drive
+// receives the same kernel name and has no serial number.
+func (b block) check(path string, exclusive bool) error {
+	flags := os.O_RDONLY | syscall.O_CLOEXEC | syscall.O_NOFOLLOW
+	if exclusive {
+		flags |= syscall.O_EXCL
+	}
+	f, err := os.OpenFile(path, flags, 0)
+	if err != nil {
+		return errChanged
+	}
+	defer f.Close()
+	var st syscall.Stat_t
+	var seq, size uint64
+	if syscall.Fstat(int(f.Fd()), &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFBLK ||
+		ioctl(f.Fd(), 0x80081280, unsafe.Pointer(&seq)) != nil || seq == 0 || seq != b.Seq ||
+		ioctl(f.Fd(), 0x80081272, unsafe.Pointer(&size)) != nil || size == 0 {
+		return errChanged
+	}
+	if path == b.path() {
+		if number(st.Rdev) != b.Number || size != b.Size {
+			return errChanged
+		}
+	} else if path != b.part(2) && path != b.part(3) {
+		return errChanged
+	}
+	return nil
+}
+
+const layout = "label: gpt\n" +
+	"size=2MiB, type=21686148-6449-6E6F-744E-656564454649\n" +
+	"size=300MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B\n" +
+	"type=0FC63DAF-8483-4772-8E79-3D69D8477DE4\n"

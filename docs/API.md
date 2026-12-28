@@ -1,6 +1,6 @@
 # 网页接口参考
 
-本文件描述 0.2.2 自带桌面与 Go 服务之间的同源协议。它是随版本演进的内部 API。第三方文件客户端优先使用[受限 WebDAV](#webdav)。主机代理和插件使用仅限本机的 Unix 套接字，不能暴露给网页以外的调用者。
+本文件描述自带桌面与 Go 服务之间的同源协议。它是随版本演进的内部 API。第三方文件客户端优先使用[受限 WebDAV](#webdav)。主机代理和插件使用仅限本机的 Unix 套接字，不能暴露给网页以外的调用者。
 
 ## 会话约定
 
@@ -12,7 +12,7 @@
 | 方法和路径 | 输入及行为 |
 | --- | --- |
 | `GET /api/session` | 返回 `demo, setup, version, managed`，已登录时还包含 `user, role, csrf, mfa, dav, devices` |
-| `POST /api/setup` | 首次配置时提交 `user, password, token`。token 从可信本机控制台取得。专用安装还须提供不同的 `systemPassword`，可选 `publicKey`（单条 OpenSSH Ed25519 公钥）。若返回 `systemError`，网页账户已创建，请在系统设置中重试激活 |
+| `POST /api/setup` | 首次配置时提交 `user, password`，无需访问码或来源 IP 校验。首次有效提交成功后其余注册返回 409。专用安装还须提供不同的 `systemPassword`，可选 `publicKey`（单条 OpenSSH Ed25519 公钥）。若返回 `systemError`，网页账户已创建，请在系统设置中重试激活 |
 | `POST /api/login` | `user, password`。若返回 `needOTP`，下一次提交同时带 `otp`。`demo:true` 仅限本地演示 |
 | `GET /api/ping`、`POST /api/logout` | 检查会话、注销当前设备 |
 | `POST /api/account` | `action, password` 加操作字段。支持 `password`（newPassword）、`prepareMFA`、`enableMFA`（otp）、`disableMFA`（otp）、`signoutOthers`、`dav`（label, root, mode, days）、`revokeDAV`（可选 device） |

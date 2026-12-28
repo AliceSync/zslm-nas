@@ -21,7 +21,7 @@ mkdir "$kit"
 install -m644 "$temp/bin/$deb" "$kit/"
 install -m755 "$temp/bin/install.sh" "$temp/bin/make-image.sh" "$temp/bin/preflight.sh" "$kit/"
 install -m644 LICENSE packaging/GO-LICENSE "$kit/"
-for doc in README.md SECURITY.md CONTRIBUTING.md docs/*.md docs/images/*.png \
+for doc in README.md SECURITY.md CONTRIBUTING.md website/README.md docs/*.md docs/images/*.png \
            packaging/GO-LICENSE scripts/install.sh scripts/make-image.sh scripts/preflight.sh; do
     install -Dm644 "$doc" "$kit/help/$doc"
 done
@@ -45,7 +45,7 @@ sudo ./install.sh --dedicated ./$deb $digest
 sudo ./make-image.sh ./$deb $digest ./go-nas.img
 
 只选择一种方式。镜像用作独立系统盘。写到实体设备前确认目标与备份。
-首次启动请在本机屏幕上核对 HTTPS 证书指纹，使用一次性码在浏览器初始化。
+首次启动请核对本机屏幕上的 HTTPS 证书指纹，在可信网络中用浏览器创建管理员。最先完成注册的人将取得管理权。
 没有默认登录口令。勿将管理端口暴露在公网。
 TEXT
     find . -type f ! -name SHA256SUMS -print0 >"$temp/inputs"

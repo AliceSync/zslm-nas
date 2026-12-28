@@ -1,0 +1,437 @@
+// Real first registration, RAID 1 or nested libvirt only in a fresh, private QEMU child.
+// Usage and space requirements in tools/README.md. No remote target option.
+import assert from 'node:assert/strict'
+import {execFileSync, spawn} from 'node:child_process'
+import {createHash, randomBytes} from 'node:crypto'
+import {once} from 'node:events'
+import {chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
+  readFileSync, rmSync, statfsSync, unlinkSync, writeFileSync} from 'node:fs'
+import {createServer} from 'node:net'
+import {dirname, resolve} from 'node:path'
+import {setTimeout as wait} from 'node:timers/promises'
+import {connect} from 'node:tls'
+import {fileURLToPath} from 'node:url'
+
+const [mode, source, digest, target, isoDigest] = process.argv.slice(2)
+const withVM = mode === '--vm'
+assert(process.platform === 'linux' && process.getuid() !== 0, 'run as an ordinary Linux user')
+assert(((process.argv.length === 6 && mode === '--raid1') ||
+  (process.argv.length === 7 && withVM && /^[a-f0-9]{64}$/.test(isoDigest))) &&
+  source.endsWith('.img.xz') && /^[a-f0-9]{64}$/.test(digest),
+  'usage: node tools/lab/smoke-host.mjs --raid1|--vm RELEASE.img.xz SHA256 NEW_LAB [ISO_SHA256]')
+assert(lstatSync(source).isFile(), 'expected a regular compressed image')
+const root = fileURLToPath(new URL('../../', import.meta.url))
+const version = execFileSync(root+'scripts/version.sh', {encoding:'utf8'}).trim()
+const binary = process.env.BROWSER_BINARY || '/usr/bin/chromium'
+const driver = Number(process.env.DRIVER_PORT || 9515)
+assert(Number.isInteger(driver) && driver >= 1024 && driver < 65536)
+const host = '127.0.0.1'
+const lab = resolve(target)
+assert(!lab.includes(',') && !/^\/(dev|proc|sys)(\/|$)/.test(lab))
+process.umask(0o077)
+mkdirSync(lab, {mode:0o700})
+const work = mkdtempSync(lab+'/run-')
+const vm = work+'/vm'
+const stored = work+'/verified.img.xz'
+const image = work+'/verified.img'
+const monitor = (...args) => execFileSync('python3', ['-I', root+'tools/lab/monitor.py', vm, ...args],
+  {encoding:'utf8', timeout:30000}).trim()
+const pass = () => randomBytes(24).toString('hex')
+const web = pass(), system = pass(), sample = '晴海存储测试 '+pass()
+let identity, fsid, mdid, child, port
+
+function prepare() {
+  const fs = statfsSync(work)
+  const space = withVM ? 12 : 45
+  assert(fs.bavail * fs.bsize >= space*2**30, 'allow at least '+space+' GiB for this lab')
+  copyFileSync(source, stored, constants.COPYFILE_EXCL)
+  const actual = execFileSync('sha256sum', ['verified.img.xz'], {cwd:work,encoding:'utf8'}).split(' ')[0]
+  assert.equal(actual, digest, 'compressed image SHA-256 mismatch')
+  // Keep zero-filled space sparse. This test covers the default 16 GiB image.
+  const list = execFileSync('xz', ['--robot','--list',stored], {encoding:'utf8'})
+  const totals = list.split('\n').find(line => line.startsWith('totals\t'))
+  assert.equal(Number(totals?.split('\t')[4]), 16*2**30, 'expected the 16 GiB release disk')
+  execFileSync('bash', ['-euo','pipefail','-c',
+    'xz -dc verified.img.xz | cp --sparse=always /dev/stdin verified.img'], {cwd:work})
+  unlinkSync(stored)
+  assert.equal(lstatSync(image).size, 16*2**30)
+}
+
+function blank() {
+  assert.equal(readFileSync(vm+'/storage','utf8'), withVM?'nvme 0\n':'nvme 2\n')
+  if (withVM) return
+  for (const n of [1,2]) {
+    const st = lstatSync(vm+'/data'+n+'.img')
+    assert(st.isFile() && st.size === 20*2**30 && st.nlink === 1 && st.blocks === 0,
+      'expected two empty private virtual disks')
+  }
+}
+
+async function certificate() {
+  // Trust on first boot of the checksum-verified local image. The browser
+  // allows only its SPKI exception. Pin the same certificate on both boots.
+  const socket = connect({host,port,rejectUnauthorized:false,minVersion:'TLSv1.2'})
+  try {
+    await once(socket, 'secureConnect', {signal:AbortSignal.timeout(5000)})
+    const cert = socket.getPeerX509Certificate()
+    assert(cert.checkIP(host))
+    return {fp:cert.fingerprint256, spki:createHash('sha256')
+      .update(cert.publicKey.export({type:'spki',format:'der'})).digest('base64')}
+  } finally {
+    socket.destroy()
+  }
+}
+
+async function webdriver(path, data, method=data === undefined?'GET':'POST') {
+  const res = await fetch('http://'+host+':'+driver+path, {method,redirect:'error',
+    body:JSON.stringify(data),headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(60000)})
+  const {value} = await res.json()
+  if (!res.ok) throw Error('WebDriver at '+path+' failed: '+(value?.error || res.statusText))
+  return value
+}
+
+async function browser(verify) {
+  const args = ['--headless=new','--no-first-run','--no-default-browser-check','--lang=zh-CN',
+    '--disable-background-networking','--disable-component-update','--disable-sync','--disable-default-apps',
+    '--disable-breakpad','--disable-client-side-phishing-detection','--no-proxy-server','--disable-extensions',
+    '--disable-dev-shm-usage','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+    '--ignore-certificate-errors-spki-list='+identity.spki]
+  const {sessionId} = await webdriver('/session',{capabilities:{alwaysMatch:{
+    browserName:'chrome','goog:chromeOptions':{binary,args}}}})
+  const send = (path,...rest) => webdriver('/session/'+sessionId+'/'+path,...rest)
+  const js = (script,...args) => send('execute/sync',{script,args})
+  const shot = async name => writeFileSync(lab+'/'+name+'.png',Buffer.from(await send('screenshot'),'base64'),{flag:'wx'})
+  try {
+    await send('goog/cdp/execute',{cmd:'Emulation.setDeviceMetricsOverride',
+      params:{width:1440,height:900,deviceScaleFactor:1,mobile:false}})
+    const url = 'https://'+host+':'+port
+    await send('url',{url})
+    assert.equal(await js('return location.origin'),url)
+    await verify({js,shot,send})
+  } finally {
+    await webdriver('/session/'+sessionId,undefined,'DELETE').catch(() => console.warn('Check ChromeDriver cleanup'))
+  }
+}
+
+function makeTestCD() {
+  // Only GRUB and its disk marker are copied from the verified release.
+  // No guest OS, network, installation hooks or disk-writing commands.
+  const iso = resolve(dirname(source),'go-nas-'+version+'-install-amd64.iso')
+  assert(lstatSync(iso).isFile())
+  copyFileSync(iso,work+'/install.iso',constants.COPYFILE_EXCL)
+  assert.equal(execFileSync('sha256sum',['install.iso'],{cwd:work,encoding:'utf8'}).split(' ')[0],
+    isoDigest,'installer ISO SHA-256 mismatch')
+  const run = args => execFileSync('xorriso',args,{cwd:work,stdio:['ignore','ignore','pipe']})
+  const grub = 'boot/grub/i386-pc'
+  mkdirSync(work+'/cd/boot/grub',{recursive:true})
+  run(['-osirrox','on','-indev','install.iso','-extract','/.disk','cd/.disk',
+    '-extract','/'+grub,'cd/'+grub])
+  for (const folder of ['.disk',grub]) chmodSync(work+'/cd/'+folder,0o700)
+  unlinkSync(work+'/install.iso')
+  writeFileSync(work+'/cd/boot/grub/grub.cfg',[
+    'set default=0', 'set timeout=-1', 'set menu_color_normal=white/black',
+    'set menu_color_highlight=white/blue',
+    "menuentry 'Go NAS lab - isolated guest online - Enter to power off' {",
+    '  halt','}',''].join('\n'))
+  run(['-as','mkisofs','-R','-V','GONAS_LAB','-b',grub+'/eltorito.img','-no-emul-boot',
+    '-boot-load-size','4','-boot-info-table','--grub2-boot-info','-o','lab.iso','cd'])
+  const cd = readFileSync(work+'/lab.iso')
+  assert(cd.length<12*2**20 && cd.toString('ascii',32769,32774)==='CD001')
+  console.log('OK temporary boot CD made from the verified ISO')
+  return cd
+}
+
+async function webSSH({js,click,until,shot,show,session}) {
+  assert.equal(session.ssh,'gna-labowner')
+  await click('#dock [data-do=launch]')
+  await click('#popup [data-act=terminal]')
+  await click('.app-terminal [data-act=connect]')
+  await show('dialog[open] [name=password]')
+  await js(`const f=document.querySelector('dialog[open] form')
+    if(f.elements.name.value!==arguments[0]||!f.elements.name.readOnly)throw Error('wrong SSH account')
+    f.elements.password.value=arguments[1];f.requestSubmit()`,session.ssh,web)
+  await show('.app-terminal .term-input')
+  const line = text => js(`const e=document.querySelector('.app-terminal .term-input')
+    e.value=arguments[0]
+    e.dispatchEvent(new Event('input'))
+    e.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',cancelable:true}))`,text)
+  const output = 'document.querySelector(".app-terminal .terminal").textContent'
+  await until('return /password:/i.test('+output+')',40)
+  await line(system)
+  await until('return /gna-labowner@[^ ]+.*\\$/.test('+output+')',40)
+  await line("printf 'USER=%s UID=%s\\n' \"$(id -un)\" \"$(id -u)\"")
+  await until('return /USER=gna-labowner UID=[1-9][0-9]{3,}/.test('+output+')',30)
+  assert(!(await js('return '+output+'.includes(arguments[0])',system)), 'unexpected password echo')
+  await shot('web-ssh')
+  await line('exit')
+  await until('return document.querySelector(".app-terminal .term-input").disabled',30)
+  console.log('OK Web SSH logged in as the administrator’s non-root system account')
+}
+
+async function nestedVM({js,send,shot,click,show,until,session}) {
+  await webSSH({js,click,until,shot,show,session})
+  const cd = makeTestCD()
+  const sha = createHash('sha256').update(cd).digest('hex')
+  const code = await js(`return fetch('/api/files?path=%2Flocal%2Flab.iso',{
+      method:'PUT',headers:{'X-Go-NAS':'1','X-CSRF-Token':arguments[1],'Content-Type':'application/octet-stream'},
+      body:Uint8Array.from(atob(arguments[0]),x=>x.charCodeAt(0))
+    }).then(r=>r.status)`,cd.toString('base64'),session.csrf)
+  assert([200,201,204].includes(code),'CD upload failed')
+  const inventory = () => js('return fetch("/api/host?op=vms").then(r=>r.json())')
+  const empty = await inventory()
+  assert(empty.features.libvirt && !empty.vms?.length)
+  await click('#dock [data-do=launch]')
+  await click('#popup [data-act=vm]')
+  await click('.app-vm [data-act=new]')
+  await show('dialog[open] [name=sha256]')
+  const fill = async fields => js(`const f=document.querySelector("dialog[open] form")
+    for(const [k,v] of Object.entries(arguments[0]))f.elements[k].value=v
+    if(!f.checkValidity())throw Error("invalid lab form")
+    f.requestSubmit()`,{...fields,password:web})
+  const completed = async () => {
+    await until('return !document.querySelector("dialog[open] [name=password]") || !!document.querySelector("dialog[open] .form-error")?.innerText',180)
+    const error = await js('return document.querySelector("dialog[open] .form-error")?.innerText')
+    if (error) throw Error(error)
+  }
+  await fill({name:'labguest',path:'/local/lab.iso',sha256:sha,cpus:1,memory:512,disk:4,net:'none'})
+  await completed()
+  await show('.app-vm [data-act=console]')
+  const running = (await inventory()).vms
+  assert.equal(running.length,1)
+  const guest = running[0]
+  assert(guest.name==='labguest' && !guest.network && guest.state==='running' && guest.iso &&
+    guest.sha256===sha && guest.uuid && guest.disk===4 && guest.memory===512 && guest.cpus===1)
+  console.log('OK real libvirt guest started, isolated network, verified CD and 4 GiB VirtIO disk')
+  await shot('vm-running')
+  // This path runs only in the new, private, checksum-verified QEMU child.
+  const power = () => js(`return fetch('/api/power',{method:'POST',
+    headers:{'Content-Type':'application/json','X-Go-NAS':'1','X-CSRF-Token':arguments[1]},
+    body:JSON.stringify({action:'poweroff',confirm:'POWEROFF',password:arguments[0]})
+    }).then(async r=>[r.status,await r.json()])`,web,session.csrf)
+  assert.deepEqual(await certificate(),identity)
+  assert.equal(monitor('status'),'running')
+  const [status,result] = await power()
+  assert(status===400 && result.error?.includes('关闭所有运行中或暂停的虚拟机'),'expected host power guard')
+  console.log('OK NAS shutdown rejected while the guest was running')
+  await click('.app-vm [data-act=console]')
+  await show('dialog[open] [name=password]')
+  await fill({})
+  await completed()
+  await show('.vnc-view canvas')
+  try {
+    await until(`const c=document.querySelector(".vnc-view canvas")
+      if(!c || c.width<600 || c.height<350)return false
+      const p=c.getContext("2d").getImageData(0,0,c.width,c.height).data
+      let blue=0,white=0
+      for(let i=0;i<p.length;i+=16){
+        if(p[i+2]>100&&p[i]<65&&p[i+1]<65)blue++
+        if(p[i]>160&&p[i+1]>160&&p[i+2]>160)white++
+      }
+      return blue>700 && white>200`,180)
+  } catch (error) {
+    await shot('vm-troubleshooting')
+    throw error
+  }
+  await wait(900)
+  await shot('vm-console')
+  console.log('OK GRUB menu visible through the Web VNC console')
+  await js('document.querySelector(".vnc-view canvas").focus()')
+  await send('actions',{actions:[{type:'key',id:'kb',actions:[
+    {type:'keyDown',value:'\uE007'},{type:'keyUp',value:'\uE007'}]}]})
+  for (let i=0;i<50;i++) {
+    await wait(1600)
+    const [current]=(await inventory()).vms
+    assert.equal(current.uuid,guest.uuid)
+    if (current.state==='shut off') {
+      console.log('OK console Enter reached GRUB, nested guest powered off')
+      const [status,reply] = await power()
+      assert(status===200 && reply.ok, 'NAS poweroff failed after guest shutdown')
+      console.log('OK NAS shutdown accepted after the guest stopped')
+      return
+    }
+  }
+  throw Error('GRUB power off timed out')
+}
+
+async function verify(reboot) {
+  await browser(async ({send,js,shot}) => {
+    const until = async (script, seconds=90) => {
+      const end = Date.now()+seconds*1000
+      while (Date.now()<end) {
+        assert.equal(child.exitCode,null)
+        if (await js(script)) return
+        await wait(400)
+      }
+      throw Error('Timed out waiting for an element in the guest')
+    }
+    const show = sel => until('return !!document.querySelector('+JSON.stringify(sel)+')')
+    const click = async sel => {
+      await show(sel)
+      await js('document.querySelector(arguments[0]).click()',sel)
+    }
+    const state = () => js('return fetch("/api/session").then(r=>r.json())')
+    const inventory = () => js('return fetch("/api/host?op=inventory").then(r=>r.json())')
+    await show('#login .welcome')
+    const init = await state()
+    assert(init.managed && !init.demo && init.setup === !reboot && init.version === version)
+    if (!reboot) {
+      await show('#login .enroll')
+      await shot('setup')
+    }
+    await js(`const f=document.querySelector("#login .welcome")
+      f.elements.user.value="labowner"
+      f.elements.password.value=arguments[0]
+      if(arguments[2]){
+        if(f.elements.token)throw Error("unexpected setup code")
+        f.elements.repeat.value=arguments[0]
+        f.elements.systemPassword.value=f.elements.repeatSystem.value=arguments[1]
+      }
+      f.requestSubmit()`,web,system,!reboot)
+    await until('return document.querySelector("#login")?.hidden')
+    if (!reboot) {
+      await send('refresh',{})
+      await show('.app-dashboard')
+    }
+    const session = await state()
+    assert.equal(session.role,'admin')
+    assert.equal(session.setup,false)
+    if (withVM) return nestedVM({js,send,shot,click,show,until,session})
+    await click('#dock [data-do=launch]')
+    await click('#popup [data-act=storage]')
+    await show('.app-storage [data-act=create]')
+    if (!reboot) {
+      const disks = (await inventory()).disks
+      const data = disks.filter(d=>!d.blocked).sort((a,b)=>a.serial.localeCompare(b.serial))
+      assert.deepEqual(data.map(d=>d.serial),['GONAS-DATA-1','GONAS-DATA-2'])
+      assert(data.every(d=>d.size===20*2**30 && d.sequence && /^vd[ab]$/.test(d.name)))
+      assert(disks.some(d=>d.serial==='GONAS-QEMU-01' && d.blocked && d.mounts.includes('/')))
+      console.log('OK browser enrollment, refresh, protected system and two new QEMU disks')
+      await shot('inventory')
+      await click('.app-storage [data-act=create]')
+      await show('dialog[open] [name=level]')
+      await js('document.querySelector("dialog[open] [name=name]").value="testmd"')
+      for (const disk of data) await click('dialog[open] input[value="'+disk.name+'"]')
+      await click('dialog[open] button[type=submit]')
+      await show('dialog[open] [name=confirm]')
+      const phrase = await js('return document.querySelector("dialog[open] .mono").innerText')
+      assert.match(phrase,/^ERASE testmd [0-9A-F]{6}$/)
+      const txt = await js('return document.querySelector("dialog[open]").innerText')
+      assert(txt.includes('GONAS-DATA-1') && txt.includes('GONAS-DATA-2') &&
+        !txt.includes('GONAS-QEMU') && txt.includes('RAID 1'))
+      assert.deepEqual(await certificate(),identity)
+      assert.equal(monitor('status'),'running')
+      blank()
+      await js(`const f=document.querySelector("dialog[open] form")
+        f.elements.confirm.value=arguments[0]
+        f.elements.password.value=arguments[1]
+        f.elements.accept.checked=true
+        f.requestSubmit()`,phrase,web)
+      await until('return !!document.querySelector(".app-storage [data-pool=testmd]")',240)
+      console.log('OK RAID 1 created through the guest UI, waiting for synchronization')
+    }
+    let r, lastState
+    const end = Date.now()+1800_000
+    for (;;) {
+      r = await inventory()
+      const ar = r.arrays?.[0]
+      const stage = ar?.sync || 'starting'
+      if (stage !== lastState) console.log('RAID synchronization:',stage)
+      lastState = stage
+      if (ar && ar.degraded===0 && ar.sync==='idle' && r.volumes?.[0]?.mounted) break
+      assert(Date.now()<end,'RAID synchronization or mount timed out')
+      await wait(4000)
+    }
+    assert.equal(r.arrays.length,1)
+    assert.equal(r.volumes.length,1)
+    const a = r.arrays[0], vol = r.volumes[0]
+    assert(vol.name==='testmd' && vol.fsid && vol.uuid && vol.uuid===a.uuid)
+    assert(r.members.testmd.length===2 && r.members.testmd.every(d=>d.state==='matched'))
+    if (!reboot) {
+      fsid=vol.fsid
+      mdid=vol.uuid
+    }
+    assert(vol.fsid===fsid && vol.uuid===mdid)
+    console.log('OK same array and filesystem, both members matched')
+    const path = '/testmd/qemu-check.txt'
+    if (!reboot) {
+      const code = await js(`return fetch('/api/files?path='+encodeURIComponent(arguments[0]),{
+        method:'PUT',headers:{'X-Go-NAS':'1','X-CSRF-Token':arguments[1],
+        'Content-Type':'application/octet-stream'},body:arguments[2]}).then(r=>r.status)`,path,session.csrf,sample)
+      assert([200,201,204].includes(code))
+    }
+    const content = await js(`return fetch('/api/content?path='+encodeURIComponent(arguments[0]))
+      .then(r=>r.ok?r.text():null)`,path)
+    assert(content===sample,'file readback mismatch')
+    console.log('OK stored bytes match')
+    await click('.app-storage [data-pool=testmd] summary')
+    await wait(600)
+    await shot(reboot?'after-reboot':'ready')
+    console.log(reboot?'OK original administrator, MD and ext4 identities, members, mount and file after reboot':
+      'OK RAID healthy, two matched members and file readback')
+  })
+}
+
+async function boot(reboot) {
+  const listener = createServer()
+  listener.listen(0,host)
+  await once(listener,'listening')
+  port = listener.address().port
+  await new Promise(resolve => listener.close(resolve))
+  const env = {...process.env,GONAS_VM_PORT:String(port),GONAS_VM_DISPLAY:'none',
+    GONAS_VM_BUS:'nvme',GONAS_VM_DATA:withVM?'0':'2',GONAS_VM_FIRMWARE:'uefi',GONAS_VM_SSH:''}
+  child = spawn(root+'scripts/qemu.sh',reboot?['boot',vm]:['raw',vm,image],
+    {env,stdio:['ignore','ignore','inherit']})
+  const exited = once(child,'exit')
+  const deadline = Date.now()+360000
+  let cert
+  while (Date.now()<deadline) {
+    assert.equal(process.exitCode || 0,0,'interrupted')
+    assert(child.exitCode===null && child.signalCode===null,'QEMU exited before HTTPS')
+    await wait(2500)
+    if (!existsSync(vm+'/qmp.sock')) continue
+    try { cert = await certificate() } catch { continue }
+    break
+  }
+  assert(cert,'guest HTTPS start timed out')
+  assert.equal(monitor('status'),'running')
+  if (reboot) {
+    assert.deepEqual(cert,identity,'TLS identity changed')
+  } else {
+    identity = cert
+    blank()
+    unlinkSync(image)
+  }
+  assert.equal(process.exitCode || 0,0,'interrupted')
+  await verify(reboot)
+  if (!withVM) monitor('powerdown')
+  const timeout = setTimeout(()=>child.kill('SIGKILL'),120000)
+  try {
+    const [code] = await exited
+    assert.equal(code,0,'QEMU did not stop cleanly')
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
+const alive = () => child && child.exitCode===null && child.signalCode===null
+for (const sig of ['SIGINT','SIGTERM']) {
+  process.once(sig,()=>{
+    if (alive()) child.kill('SIGTERM')
+    process.exitCode=1
+  })
+}
+try {
+  assert.equal((await webdriver('/status')).ready,true,'start a dedicated local ChromeDriver')
+  prepare()
+  assert.equal(process.exitCode || 0,0,'interrupted')
+  await boot(false)
+  assert.equal(process.exitCode || 0,0,'interrupted')
+  if (!withVM) await boot(true)
+} finally {
+  if (alive()) {
+    child.kill('SIGTERM')
+    const timeout = setTimeout(()=>child.kill('SIGKILL'),10000)
+    try { await once(child,'exit') } finally { clearTimeout(timeout) }
+  }
+  rmSync(work,{recursive:true,force:true})
+}

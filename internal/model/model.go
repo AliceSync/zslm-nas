@@ -105,6 +105,9 @@ func Open(file string) (*Store, error) {
 	return s, nil
 }
 
+// ErrClaimed is returned to a later setup submission, including a stale process.
+var ErrClaimed = errors.New("设备已有管理员，请刷新页面后登录")
+
 var errState = errors.New("账户策略文件缺失或状态异常，请停止服务并从可信备份恢复")
 
 // Initialization must not silently reopen after a policy is lost. The marker
@@ -124,7 +127,11 @@ func (s *Store) enrolled() (bool, error) {
 	return true, nil
 }
 func (s *Store) markEnrolled() error {
-	return secure.Replace(s.file+".initialized", []byte("initialized\n"))
+	err := secure.CreateOnce(s.file+".initialized", []byte("initialized\n"))
+	if errors.Is(err, os.ErrExist) {
+		return ErrClaimed
+	}
+	return err
 }
 
 func (s *Store) Snapshot() *State { return s.state.Load() }

@@ -73,7 +73,7 @@ func generate(cert, key string) error {
 		return e
 	}
 	for _, addr := range addrs {
-		if ip, _, err := net.ParseCIDR(addr.String()); err == nil && (ip.IsPrivate() || ip.IsLoopback()) {
+		if ip, _, err := net.ParseCIDR(addr.String()); err == nil && (ip.IsGlobalUnicast() || ip.IsLoopback() || ip.IsLinkLocalUnicast()) {
 			tpl.IPAddresses = append(tpl.IPAddresses, ip)
 		}
 	}

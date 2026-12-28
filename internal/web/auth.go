@@ -5,7 +5,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"slices"
 	"sync"
 	"time"
@@ -204,18 +203,23 @@ type credential struct {
 	User           string `json:"user"`
 	Password       string `json:"password"`
 	OTP            string `json:"otp"`
-	Token          string `json:"token"`
-	Demo           bool   `json:"demo"`
+
+	Demo bool `json:"demo"`
 }
 
 func (s *Server) setup(in credential) error {
-	if s.demo || !model.Name(in.User) || in.User == "root" || len(s.store.Snapshot().Users) > 0 {
+	// Serialize the first write, including password hashing. Only a complete,
+	// valid submission can win. Viewing the form never reserves a device.
+	s.setupMu.Lock()
+	defer s.setupMu.Unlock()
+	if s.demo {
 		return os.ErrPermission
 	}
-	file := filepath.Join(s.dir, "bootstrap.key")
-	code, e := secure.SetupCode(s.dir, os.Geteuid())
-	if e != nil || !secure.Same(code, in.Token) {
-		return errAuth
+	if len(s.store.Snapshot().Users) > 0 {
+		return model.ErrClaimed
+	}
+	if !model.Name(in.User) || in.User == "root" {
+		return errors.New("请使用有效的管理员名称，root 为保留名称")
 	}
 	if s.managed {
 		if secure.Same(in.Password, in.SystemPassword) {
@@ -229,17 +233,13 @@ func (s *Server) setup(in credential) error {
 	if e != nil {
 		return e
 	}
-	e = s.store.Update(func(d *model.State) error {
+	return s.store.Update(func(d *model.State) error {
 		if len(d.Users) > 0 {
-			return os.ErrPermission
+			return model.ErrClaimed
 		}
 		d.Users[in.User] = model.Account{Password: pw, Role: "admin", Revision: 1}
 		return nil
 	})
-	if e == nil {
-		os.Remove(file)
-	}
-	return e
 }
 
 func (s *Server) verifyOTP(name, code string, revision uint64) error {
@@ -268,7 +268,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, e
 	}
 	key := "login:" + ip(r)
-	if !s.auth.allow(key, 12) {
+	if r.URL.Path != "/api/setup" && !s.auth.allow(key, 12) {
 		return nil, errSlow
 	}
 	if s.demo && in.Demo {
@@ -288,7 +288,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) (any, error) {
 		}
 	}
 	u, found := s.store.Snapshot().Users[in.User]
-	if !(s.demo && in.Demo) {
+	// Successful setup has just derived and stored this credential. Running
+	// a second password check could strand its owner before system account
+	// activation if concurrent logins have filled all password workers.
+	if r.URL.Path != "/api/setup" && !(s.demo && in.Demo) {
 		h := u.Password
 		if !found {
 			h = s.auth.dummy

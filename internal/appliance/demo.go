@@ -3,6 +3,8 @@ package appliance
 import (
 	"errors"
 	"time"
+
+	"github.com/AliceSync/go-nas/internal/version"
 )
 
 type Demo struct {
@@ -19,7 +21,7 @@ func (d *Demo) Do(req Request) (Status, error) {
 	}
 	switch req.Action {
 	case "packages":
-		return Status{Managed: true, Inventory: &Inventory{Kernel: "6.12 · 演示", Baseline: true, Items: []InstalledPackage{{"go-nas", "0.2.2", "0.2.2"}, {"linux-image-amd64", "6.12.122-1", "6.12.117-1"}, {"smartmontools", "7.4", ""}}}}, nil
+		return Status{Managed: true, Inventory: &Inventory{Kernel: "6.12 · 演示", Baseline: true, Items: []InstalledPackage{{"go-nas", version.Number, version.Number}, {"linux-image-amd64", "6.12.122-1", "6.12.117-1"}, {"smartmontools", "7.4", ""}}}}, nil
 	case "settings":
 		next, e := req.Settings.Normalized()
 		if e != nil {

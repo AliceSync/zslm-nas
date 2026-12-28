@@ -1,12 +1,23 @@
 # Go NAS · 晴海
 
-在 Debian 13 amd64 上运行的中文 NAS 桌面。用浏览器创建第一位管理员，管理存储、账户、文件共享、应用和虚拟机。界面支持多窗口、拖动、缩放、最小化和窄屏操作。服务、前端和应用 SDK 都随源码提供，无需 npm、CDN 或额外的 Go 模块。
+基于 Debian 13 amd64 的开源 NAS 系统。用浏览器管理磁盘、共享目录、用户、应用和虚拟机。Go 服务和应用 SDK 只依赖标准库，桌面资源随程序分发。
 
-[安装系统](docs/INSTALL.md) · [用户手册](docs/USER-GUIDE.md) · [开发应用](docs/APPLICATIONS.md) · [验证记录](docs/VALIDATION.md) · [项目主页](https://github.com/AliceSync/go-nas)
+[下载安装](https://github.com/AliceSync/go-nas/releases) · [安装指南](docs/INSTALL.md) · [用户手册](docs/USER-GUIDE.md) · [本地构建](docs/BUILD.md) · [QEMU 测试](docs/QEMU.md) · [手动发行](docs/RELEASE.md)
 
 ![晴海桌面与程序坞](docs/images/desktop.png)
 
-**0.2.2 用于评审和试部署。** 先在可清空的隔离设备上试用，确认有可恢复的独立备份。虚拟机验证不能覆盖实体硬盘控制器、不同主板固件和断电持久性。项目尚未经过独立安全审计。
+## 选择安装方式
+
+| 已有环境 | 选择的发行附件 | 操作 |
+| --- | --- | --- |
+| 准备一台新 NAS | `*-install-amd64.iso` | 写入 U 盘，从 BIOS 或 UEFI 启动图形安装器，配置网络并选择系统盘 |
+| 全新、专用的 Debian 13 | `*-install-amd64.tar.gz` | 解压、校验，在本机控制台执行 `START.txt` 中的安装命令 |
+| 直接部署整盘 | `*-disk-amd64.img.xz` | 仅限熟悉整盘写入的用户，跳过安装向导，首启使用有线 DHCP |
+| 开发或 fork | `*-source.tar.gz` 或 Git 工作树 | 源码内包含制镜、测试、发行和官网构建工具 |
+
+**安装前备份并断开数据盘。** 图形安装会清空所选系统盘。专用安装接管 APT、系统维护和 SSH。首次开机核对屏幕上的 HTTPS 地址与证书指纹，立即在可信网络创建管理员。第一个成功提交的人取得管理权，无访问码或来源 IP 限制。管理员可以通过个人系统账户使用 sudo，禁止远程 root 登录。
+
+当前版本适合隔离试部署。真机兼容性、断电恢复和安全边界需自行验收，详见[验证范围](docs/VALIDATION.md)和[安全策略](SECURITY.md)。
 
 ## 只想先看看桌面
 
@@ -19,18 +30,6 @@ go build -mod=readonly -trimpath -buildvcs=false -o go-nas ./cmd/go-nas
 ```
 
 打开 [本机演示](http://127.0.0.1:9080/)，选择「进入本机演示」。演示直接授予本机管理员权限，只适合单人测试机。文件、账户、授权和内置应用使用临时数据。磁盘、系统维护、系统服务、终端和虚拟机是模拟环境。下载只使用本机样本。不要转发端口或输入真实密钥。按 Ctrl+C 正常退出会清理数据。
-
-## 给用户安装
-
-在可信工作站执行 `./scripts/release.sh dist`，把生成的安装压缩包交给用户，通过独立渠道发布核验过的 SHA-256。解压后先阅读 `START.txt`。详见[安装与恢复步骤](docs/INSTALL.md)。
-
-| 方式 | 使用场景 | 管理范围 |
-| --- | --- | --- |
-| `make-image.sh` | 在隔离的 Debian 构建机生成全新系统盘镜像 | 同时安装操作系统和 Go NAS，首次开机生成本机凭据 |
-| `install.sh --dedicated` | 在全新 Debian 13 的本机控制台安装 | 接管 APT、系统维护、代理、SSH 登录策略和管理员账户 |
-| 单独安装 `.deb` | 由运维人员管理操作系统 | 保留网页存储、文件、应用、服务和虚拟机功能。不开启系统接管和 Web SSH |
-
-专用系统开机后，本机屏幕显示 HTTPS 地址、证书指纹和一次性初始化码。核对指纹后在浏览器完成初始化。没有默认管理员和出厂密码。主机代理以 root 运行，网页服务使用低权限的 `go-nas` 账户。每位管理员可以激活自己的 Linux 账户，使用本机 Web SSH 或普通 SSH。允许使用个人系统密码执行 `sudo su`。禁止 root 远程登录。成员、观察员没有系统登录权限。
 
 ## 网页功能
 
@@ -48,20 +47,20 @@ go build -mod=readonly -trimpath -buildvcs=false -o go-nas ./cmd/go-nas
 | 系统服务 | 查看白名单中的服务、日志、开机状态，按策略启停 | 仅支持明确列出的操作 |
 | 虚拟机 | 校验 ISO，创建 QEMU 或 KVM 来宾，图形控制台、键鼠、光驱和电源操作 | x86-64、Q35、VirtIO、BIOS，默认不接入网络 |
 
-![应用商店](docs/images/store.png)
+## 项目目录
 
-## 构建、测试与维护
+| 目录 | 内容 |
+| --- | --- |
+| `cmd/` | 主服务、应用开发工具、图形安装器 |
+| `internal/` | 主机代理、网页桌面、存储、身份、共享、应用隔离和系统维护 |
+| `gnapp/`、`examples/` | 应用 SDK 和可运行示例 |
+| `installer/`、`packaging/` | ISO 引导、字体构建、Debian 维护脚本和 systemd 单元 |
+| `scripts/` | 测试、编译、打包、制镜、QEMU 启动和静态站构建入口 |
+| `tools/`、`tests/` | 受信软件源、隔离构建机、虚拟机检查、浏览器与发行测试 |
+| `website/` | 官网和安装指南源码，下载由 GitHub Releases 承担 |
+| `.github/workflows/` | 仅手动运行的发行工作流 |
+| `docs/` | 操作和开发文档，见[文档索引](docs/README.md) |
 
-```sh
-./scripts/check.sh
-./scripts/build.sh dist
-(cd dist && sha256sum -c SHA256SUMS)
-```
-
-测试会在本机临时目录使用回环端口、Unix 套接字和伪终端。可选 `RACE=1` 与 `DESKTOP=1` 的要求见[贡献指南](CONTRIBUTING.md)。
-
-- [系统维护、代理和 SSH](docs/SYSTEM.md) · [应用包及服务 SDK](docs/APPLICATIONS.md)
-- [架构和权限模型](docs/ARCHITECTURE.md) · [网页接口](docs/API.md)
-- [安全策略](SECURITY.md) · [备份与恢复](docs/RECOVERY.md) · [项目许可](LICENSE)
+[参与开发](CONTRIBUTING.md) · [开发应用](docs/APPLICATIONS.md) · [架构](docs/ARCHITECTURE.md) · [备份与恢复](docs/RECOVERY.md) · [部署官网](website/README.md)
 
 项目代码采用 MIT 许可。Go 工具链与标准库的许可见 [GO-LICENSE](packaging/GO-LICENSE)。Debian、内核、固件和应用包各自适用其发行许可。公开分发完整系统镜像前请单独核对二进制再分发和对应源码的提供义务。

@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Consume a disposable qemu.sh VM. The random admin credentials are discarded."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import ssl
+import subprocess
+import tempfile
+import threading
+
+
+def require(value, reason):
+    if not value:
+        raise SystemExit(reason)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("vm", type=Path)
+    parser.add_argument("fingerprint", help="SHA-256 observed on the virtual console")
+    parser.add_argument("--port", default=19443, type=int)
+    parser.add_argument("--ssh-port", type=int, help="also check SSH, sudo and root login policy")
+    parser.add_argument("--consume-vm", action="store_true", required=True,
+                        help="register and discard test credentials in this disposable VM")
+    args = parser.parse_args()
+    require(1024 <= args.port <= 65535 and (args.ssh_port is None or
+            1024 <= args.ssh_port <= 65535 and args.ssh_port != args.port), "invalid local port")
+    st = args.vm.stat()
+    require(os.getuid() != 0 and st.st_uid == os.getuid() and not st.st_mode & 0o077 and
+            (args.vm / "qmp.sock").is_socket() and (args.vm / "disk.img").is_file(),
+            "use a running disposable VM, never a production host")
+    pin = args.fingerprint.replace(":", "").lower()
+    require(re.fullmatch(r"[0-9a-f]{64}", pin), "invalid TLS fingerprint")
+    endpoint = "127.0.0.1"
+    origin = f"https://{endpoint}:{args.port}"
+
+    def request(path, payload=None, cookie=None):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        # The self-signed leaf is pinned before any request body is sent.
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+        conn = http.client.HTTPSConnection(endpoint, args.port, context=context, timeout=150)
+        try:
+            conn.connect()
+            require(hashlib.sha256(conn.sock.getpeercert(True)).hexdigest() == pin, "TLS pin mismatch")
+            body = json.dumps(payload).encode() if payload is not None else None
+            headers = {"Content-Type": "application/json", "Origin": origin, "X-Go-NAS": "1"}
+            if cookie:
+                headers["Cookie"] = cookie
+            conn.request("POST" if body else "GET", "/api/" + path, body, headers)
+            resp = conn.getresponse()
+            return resp.status, resp.getheader("Set-Cookie", "").split(";")[0], json.loads(resp.read())
+        finally:
+            conn.close()
+
+    status, _, state = request("session")
+    require(status == 200 and state["setup"] and state["managed"] and not state["demo"],
+            "expected an unclaimed, managed test VM")
+    with tempfile.TemporaryDirectory() as tmp:
+        key = Path(tmp) / "lab"
+        pub = ""
+        if args.ssh_port:
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True)
+            pub = key.with_suffix(".pub").read_text().strip()
+        barrier = threading.Barrier(4)
+
+        def register(i):
+            account = dict(user=f"lab{i}", password=secrets.token_urlsafe(24),
+                           systemPassword=secrets.token_urlsafe(24), publicKey=pub)
+            barrier.wait(timeout=10)
+            return account, request("setup", account)
+
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            results = list(workers.map(register, range(4)))
+        codes = sorted(result[0] for _, result in results)
+        require(codes == [200, 409, 409, 409], f"unexpected setup responses: {codes}")
+        require(all((code == 200) == bool(cookie) for _, (code, cookie, _) in results), "wrong session count")
+        user, (_, _, session) = next(item for item in results if item[1][0] == 200)
+        require(session.get("role") == "admin" and not session.get("systemError"),
+                "web account or system activation failed")
+        require(request("session")[2]["setup"] is False, "setup remained open")
+        require(request("setup", user)[0] == 409, "duplicate registration")
+        code, cookie, _ = request("login", {"user": user["user"], "password": user["password"]})
+        require(code == 200 and cookie.startswith("__Host-gonas="), "login failed")
+        print(f"Go NAS {state['version']}: one admin, three conflicts, replay rejected, login OK")
+        code, _, inventory = request("host?op=inventory", cookie=cookie)
+        disks = {d["serial"]: d for d in inventory.get("disks", [])}
+        system_disk = disks.get("GONAS-QEMU-01", {})
+        require(code == 200 and system_disk.get("blocked") and "/" in system_disk.get("mounts", []),
+                "missing or unprotected virtual system disk")
+        count = int((args.vm / "storage").read_text().split()[1])
+        require(0 <= count <= 4, "unexpected storage metadata")
+        for number in range(1, count+1):
+            disk = disks.get(f"GONAS-DATA-{number}", {})
+            require(disk.get("size") == 20*2**30 and not disk.get("blocked") and disk.get("sequence"),
+                    "expected a blank, identifiable virtual data disk")
+        print("System disk protected, blank QEMU data disks:", count)
+        if args.ssh_port:
+            # Match the guest's public SSH key to the identity observed over
+            # the pinned TLS session before sending a password to sudo.
+            code, _, system = request("system", cookie=cookie)
+            pin_ssh = system.get("hostFingerprint", "")
+            require(code == 200 and pin_ssh.startswith("SHA256:"), "missing SSH host fingerprint")
+            known = Path(tmp) / "known_hosts"
+            record = subprocess.check_output(["ssh-keyscan", "-T", "20", "-t", "ed25519",
+                                              "-p", str(args.ssh_port), endpoint], text=True,
+                                             stderr=subprocess.DEVNULL, timeout=30)
+            # Some OpenSSH versions print a server banner comment to stdout.
+            keys = [line for line in record.splitlines() if line and not line.startswith("#")]
+            expected = f"[{endpoint}]:{args.ssh_port} ssh-ed25519 "
+            require(len(keys) == 1 and re.fullmatch(re.escape(expected) + r"[a-zA-Z0-9+/]+=*", keys[0]),
+                    "invalid SSH host key")
+            known.write_text(keys[0] + "\n")
+            info = subprocess.check_output(["ssh-keygen", "-l", "-E", "sha256", "-f", known], text=True)
+            require(info.split()[1] == pin_ssh, "SSH host key mismatch")
+            # All commands are read-only. Never attempt a root login.
+            cmds = ("set -eu; test $(id -u) != 0; "
+                    "sudo -Sk -p '' /bin/sh -ec 'test $(id -u) = 0; /usr/sbin/sshd -T' "
+                    "| grep -x 'permitrootlogin no'; "
+                    "systemctl is-active go-nas go-nas-agent; uname -r; "
+                    "findmnt -n -o FSTYPE,SIZE /; "
+                    "grep -E '^(DHCP|Address|Gateway|DNS|MACAddress)=' /etc/systemd/network/20-go-nas.network")
+            subprocess.run(["ssh", "-F", "/dev/null", "-i", key, "-o", "IdentitiesOnly=yes",
+                            "-o", "BatchMode=yes", "-o", "ConnectTimeout=20",
+                            "-o", "StrictHostKeyChecking=yes", "-o", "HostKeyAlgorithms=ssh-ed25519",
+                            "-o", "GlobalKnownHostsFile=/dev/null", "-o", "IdentityAgent=none",
+                            "-o", f"UserKnownHostsFile={tmp}/known_hosts", "-p", str(args.ssh_port),
+                            f"gna-{user['user']}@{endpoint}", cmds],
+                           input=user["systemPassword"]+"\n", text=True, check=True, timeout=120)
+            print("SSH as non-root administrator, sudo, root policy and services OK")
+
+
+if __name__ == "__main__":
+    main()

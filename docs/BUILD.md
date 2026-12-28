@@ -1,0 +1,114 @@
+# 本地构建
+
+命令从源码根目录执行。目标为 Linux amd64。使用普通用户、可信工作树和空的输出路径。版本由 `internal/version/version.go` 提供，`./scripts/version.sh` 读取并验证它。
+
+## 构建机
+
+推荐 Debian 13。用发行版签名软件源安装宿主工具。准备与 `go.mod` 一致的 Go 工具链，核对 [Go 官方 SHA-256](https://go.dev/dl/)。当前 Linux amd64 使用 Go 1.27.5，官方归档的固定摘要见 源码中的 `tools/ci/go.sh`。不需要 npm、Docker 或第三方 Go 模块。
+
+```sh
+sudo apt-get update
+sudo apt-get install --no-install-recommends git coreutils findutils tar gzip xz-utils \
+  dpkg-dev ca-certificates curl gpgv debootstrap debian-archive-keyring wget \
+  python3 python3-pil fonts-noto-cjk cpio kmod e2fsprogs \
+  qemu-system-x86 qemu-system-common seabios
+go version
+./scripts/version.sh
+```
+
+只编译程序和 Debian 包时使用 Go、dpkg、GNU 基础工具即可。生成源码包不需要 Go。制镜默认启动一台 5 GiB、2 核的临时 QEMU 虚拟机，建议宿主具备 8 GiB 以上可用内存、15 GiB 以上空闲空间和支持稀疏文件的本地文件系统。可读写 `/dev/kvm` 时使用 KVM，否则使用 TCG。
+
+## 常用命令
+
+```sh
+./scripts/check.sh
+./scripts/build.sh dist/bin
+(cd dist/bin && sha256sum -c SHA256SUMS)
+./dist/bin/go-nas demo
+```
+
+在单人测试机打开 [127.0.0.1:9080](http://127.0.0.1:9080/)。按 Ctrl+C 退出。演示中的主机操作使用模拟数据。并发和桌面回归测试见[贡献指南](../CONTRIBUTING.md)。
+
+以下命令各自独立。每次选择新目录，成品附带 `SHA256SUMS`。
+
+```sh
+./scripts/dist.sh installer dist/installer
+./scripts/dist.sh full dist/full
+./scripts/dist.sh source dist/source
+./scripts/build-site.sh dist/website AliceSync/go-nas
+```
+
+| 入口 | 产物 |
+| --- | --- |
+| `build.sh` | `go-nas`、`gnapp`、Debian 包、安装与检查脚本 |
+| `dist.sh installer` | 面向 Debian 13 的离线安装包，含程序、安装脚本、说明和许可证。安装时可能从 Debian 补齐依赖 |
+| `dist.sh full` | 安装包、可启动的图形 ISO 和压缩整盘镜像 |
+| `dist.sh source` | 不含 Git 元数据、构建缓存、测试盘或密钥的项目源码，含工作流和全部构建脚本 |
+| `build-site.sh` | [可直接部署的静态网页](../website/README.md)，不含镜像 |
+
+## 制镜流程
+
+1. `release.sh` 生成安装包，`prepare-images.sh` 校验并取出同一份 Debian 包。`build-installer.sh` 生成 Go 图形安装器和本地 Noto 字形，复制许可说明。
+2. `tools/debian-mirror.py` 校验 Debian 13、更新与安全仓库的 InRelease 签名、发行版、日期、有效期、索引摘要和每个软件包的长度及 SHA-256。只在临时目录解析依赖。使用正式的 Debian 归档密钥环，禁止禁用签名或有效期检查。
+3. `qemu-builder.sh` 用已验证的软件包生成临时内核和内存文件系统。虚拟机没有网卡，仅挂载两份只读输入与一份临时虚拟盘。内核、引导程序、固件及系统包均取自 Debian。没有对宿主机执行分区或挂载操作。
+4. `build-images.sh` 在来宾内调用 `make-image.sh`。脚本在私有挂载空间中创建文件、生成 GPT、执行 debootstrap、应用安全更新、安装 Go NAS、清理机器标识与主机密钥并检查文件系统。
+5. `make-iso.sh` 只读打开新的整盘文件，检查版本、内核和未初始化状态，将系统压成 SquashFS，加入图形安装器、内核及校验值。GRUB 生成兼容 BIOS 和 UEFI 的混合 ISO。引导时先校验系统内容。
+6. 关机后宿主用只读 `debugfs` 导出文件，重新比对来宾摘要，`pack-images.sh` 压缩整盘文件。运行 [QEMU 安装验证](QEMU.md) 后再[发行](RELEASE.md)。
+
+不要将自己的已安装系统或已经开机的成品盘当制镜模板。不要在多个环境中复用主机证书、SSH 密钥或机器标识。
+
+### 缓存与离线重建
+
+在联网的可信工作站用普通账户建立私有目录。缓存与密钥环的绝对路径只用英文字母、数字、下划线、点、连字符和斜杠。此处要求本地已安装 `debootstrap`，不接受未签名镜像。分发缓存前先核对源与密钥环。
+
+```sh
+cache="$HOME/go-nas-archive"
+mkdir -m700 "$cache"
+python3 -I tools/debian-mirror.py "$cache" --builder
+python3 -I tools/debian-mirror.py "$cache" --builder --verify-only
+GONAS_DEBIAN_MIRROR="file://$cache" ./scripts/dist.sh full dist/offline
+```
+
+`--plan` 只刷新和验证索引并估算依赖。`--use-indexes` 使用现有有效索引并补齐缺失包。`--verify-only` 禁止网络。离线构建仍检查索引有效期，过期时先联网刷新。更换密钥环可指定 `--keyring`，制镜对应 `GONAS_DEBIAN_KEYRING`。缓存不保存项目密钥。
+
+| 环境变量 | 含义 |
+| --- | --- |
+| `GONAS_IMAGE_GIB` | 整盘容量，完整发行默认 16，支持 16 至 1024 GiB。ISO 安装到目标机时另按磁盘容量建分区 |
+| `GONAS_FIRMWARE` | 默认 `common`，包括 `firmware-iwlwifi`、`firmware-realtek`、`firmware-atheros`、`firmware-brcm80211`、`firmware-mediatek`。`none` 跳过这五个附加包，缓存时可用 `--no-firmware` |
+| `GONAS_VM_TCG=1` | 强制软件模拟 |
+| `TMPDIR` | 制镜临时盘目录。选用支持大文件、稀疏文件和执行权限的本地路径 |
+
+### 分步制镜
+
+可将普通用户编译和镜像构建分到两台机器。验证输入的出处和清单，将整个输入目录传给构建机。所有脚本都从同一份源码执行。
+
+```sh
+./scripts/release.sh dist/kit
+./scripts/prepare-images.sh dist/kit dist/input
+./scripts/qemu-builder.sh dist/input dist/images
+./scripts/pack-images.sh dist/images dist/kit
+```
+
+分步方式保留 `system.img` 和 `install.iso`。`release.sh` 单独生成的 `.sha256` 只覆盖安装压缩包。正式发行使用 `dist.sh full`，统一生成校验清单。
+
+### 专用 Debian 构建机
+
+仅在可销毁、没有用户数据的 Debian 13 虚拟机上使用原生 root 模式。它会分配 loop 设备、挂载文件系统并在 chroot 内运行软件包维护脚本。先安装额外工具。
+
+```sh
+sudo apt-get install --no-install-recommends gdisk grub-pc-bin grub-efi-amd64-bin \
+  grub2-common squashfs-tools mtools xorriso zstd util-linux fdisk dosfstools \
+  mount initramfs-tools-core procps
+GONAS_BUILDER=debian ./scripts/dist.sh full dist/native
+```
+
+原生方式可指定同一份只读签名缓存。直接调用 `make-image.sh` 时必须传入可信 `.deb`、已核实的 64 位十六进制 SHA-256 和不存在的 `.img` 文件名。直接调用默认 48 GiB，`--serial` 额外启用串口控制台。
+
+## 只调试图形安装器
+
+```sh
+./scripts/build-installer.sh dist/ui
+dist/ui/installer --preview dist/screens
+```
+
+预览使用内置测试设备，在新目录导出各阶段 PNG。实际安装仅在从安装介质启动的只读系统内运行，不能从宿主命令行传入目标磁盘。

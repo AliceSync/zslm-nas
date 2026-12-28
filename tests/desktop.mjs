@@ -1,5 +1,6 @@
 // Offline acceptance check. Only the demo child launched here can be tested.
 // Requires a trusted, matching local Chromium + ChromeDriver. No npm packages.
+import {checkWebsite} from './website.mjs'
 import {strict as assert} from 'node:assert'
 import {spawn} from 'node:child_process'
 import {once} from 'node:events'
@@ -621,6 +622,7 @@ try{
   console.log('Chromium',result.capabilities.browserVersion)
   await send('url',{url:page})
   await test()
+  if(process.argv[3])await checkWebsite(process.argv[3],{send,js,click,until,resize,has})
 }finally{
   if(session)await request('/session/'+session,undefined,'DELETE').catch(()=>{})
   child.kill('SIGTERM')
