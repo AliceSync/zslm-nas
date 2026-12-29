@@ -1,14 +1,14 @@
 # GitHub 手动发行
 
-工作流位于 源码的 `.github/workflows/release.yml`，只响应 `workflow_dispatch`。提交代码、合并 PR、创建标签均不会自动发布。构建入口与本地相同，见[构建指南](BUILD.md)。
+系统工作流为 `.github/workflows/release.yml`，中继使用 `.github/workflows/cloud-release.yml`。两者只响应 `workflow_dispatch`。提交代码、合并 PR、创建标签均不会自动发布。构建入口与本地相同，见[构建指南](BUILD.md)。
 
 ## 首次配置
 
 1. 将完整源码推送到 GitHub 默认分支，保留 `.github/workflows`、脚本的可执行位和所有静态资源。fork 需要在自己的仓库启用 Actions。
 2. 在 **Settings → Actions → General** 核对组织策略，允许仓库内的工作流运行所列 GitHub 官方 Action，允许发行任务获得 `contents: write`。使用 GitHub 托管的 Ubuntu 24.04 runner。无需保存 PAT、SSH 私钥或服务器凭据。
-3. 在 `internal/version/version.go` 设置三段数字版本，提交并合并到默认分支。例如 `0.3.0` 对应 `v0.3.0`。不要预建同名标签。
+3. 在 `internal/version/version.go` 设置三段数字版本，提交并合并到默认分支。例如 `0.4.0` 对应 `v0.4.0`。不要预建同名标签。
 
-## 发行一次
+## 发行 NAS 系统
 
 进入 **Actions → Go NAS 手动发行 → Run workflow**，选择默认分支，在 `package` 中选择一种模式。
 
@@ -21,6 +21,15 @@
 默认不勾选 `publish`，成功后到 **Releases** 检查草稿和附件，用 [QEMU](QEMU.md) 试装，再点击 **Publish release**。明确勾选才会在工作流中直接公开。官网只读取公开正式版本。GitHub 自动提供的 Source code ZIP 和 tar.gz 链接独立于以上附件。
 
 同一标签只发一种组合。工作流拒绝覆盖已有标签和草稿。要为同一版本同时提供安装包和镜像，第一次就选 `full`。如已公开发布，准备新的补丁版本。失败时先查看日志与已有草稿，不要强制改写已发布标签。
+
+## 独立发行 Go NAS Server
+
+1. 修改 `cloud/protocol/protocol.go` 中的 `Version`，运行 `./cloud/scripts/version.sh` 和 `./cloud/scripts/build.sh dist/server`。检查两个架构和校验清单。与 NAS 的版本号独立。
+2. 提交到默认分支后，在 **Actions → Go NAS Server 自建中继手动发行 → Run workflow** 选择默认分支。默认创建草稿，勾选 `publish` 才直接公开。
+3. 检查 `server-v1.0.0` 下的 `go-nas-server-1.0.0-linux-amd64.tar.gz`、`go-nas-server-1.0.0-linux-arm64.tar.gz`、`SHA256SUMS`。实际文件名随中继版本变化。公网服务器只装所需架构。标签和已有草稿均不可覆盖。
+4. 以 `--latest=false` 创建中继版本。在 GitHub 网页手工公开草稿时，保持 **Set as the latest release** 关闭。官网依据标签前缀分别选择中继和 NAS，且要求两个中继包属于同一完整版本。
+
+该工作流运行离线测试和中继构建，不制镜、不安装 NAS、不需要服务器密钥。系统的 `source` 包保留中继源码、独立工作流和工具脚本。fork 后仅需在自身仓库运行。不从中继包读取或执行任何发布脚本。
 
 ## 构建和校验
 

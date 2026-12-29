@@ -9,19 +9,29 @@ const packages = {
   raw: ['disk-amd64.img.xz', '下载整盘镜像']
 }
 
-function releaseFiles(repo, releases) {
+const serverPackages = {
+  amd64:['linux-amd64.tar.gz','下载 amd64'],
+  arm64:['linux-arm64.tar.gz','下载 arm64']
+}
+
+function releaseFiles(repo, releases, server = false) {
+  const prefix = server ? 'go-nas-server-' : 'go-nas-'
+  const kindSet = server ? serverPackages : packages
+  const tag = server ? /^server-v(\d{1,9}\.\d{1,9}\.\d{1,9})$/ : /^v(\d{1,9}\.\d{1,9}\.\d{1,9})$/
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || repo.split('/').some(n => /^\.+$/.test(n))) return {}
   const result = {}
   for (const r of releases) {
     if (!r || r.draft !== false || r.prerelease !== false || !Array.isArray(r.assets)) continue
-    if (typeof r.tag_name !== 'string' || !/^v\d{1,9}\.\d{1,9}\.\d{1,9}$/.test(r.tag_name)) continue
-    const version = r.tag_name.slice(1)
+    const match = typeof r.tag_name === 'string' && tag.exec(r.tag_name)
+    if (!match) continue
+    const version = match[1]
     const base = 'https://github.com/' + repo + '/releases/download/' + r.tag_name + '/'
     const asset = name => r.assets.find(a => a && a.state === 'uploaded' && a.name === name &&
       a.size > 0 && Number.isSafeInteger(a.size) && a.browser_download_url === base + name)
     if (!asset('SHA256SUMS')) continue
-    for (const [kind, [suffix]] of Object.entries(packages)) {
-      const name = 'go-nas-' + version + '-' + suffix
+    if (server && !Object.values(kindSet).every(([suffix]) => asset(prefix + version + '-' + suffix))) continue
+    for (const [kind, [suffix]] of Object.entries(kindSet)) {
+      const name = prefix + version + '-' + suffix
       const file = asset(name)
       if (!file) continue
       const order = version.split('.').map(n => n.padStart(9, '0')).join('')
@@ -45,21 +55,22 @@ async function downloads() {
     if (!response.ok) throw new Error('GitHub Releases')
     const releases = await response.json()
     if (!Array.isArray(releases)) throw new Error('release format')
-    const files = releaseFiles(repo, releases)
+    const server = document.documentElement.dataset.download === 'server'
+    const files = releaseFiles(repo, releases, server)
     for (const card of document.querySelectorAll('[data-kind]')) {
       const kind = card.dataset.kind
       const item = files[kind]
       if (!item) continue
       const link = card.querySelector('.download-link')
       link.href = item.url
-      link.textContent = packages[kind][1] + ' ↓'
+      link.textContent = (server ? serverPackages : packages)[kind][1] + ' ↓'
       const mb = item.size / 1048576
       card.querySelector('.release-info').textContent = 'v' + item.version + ' · ' + mb.toFixed(mb >= 100 ? 0 : 1) + ' MiB · GitHub'
       const sha = document.createElement('a')
       sha.href = item.checksums
       sha.textContent = 'SHA256SUMS ↗'
       card.querySelector('.related').append(sha)
-      if (kind === 'installer') document.querySelector('[data-version]').textContent = item.version
+      if (kind === 'installer' || kind === 'amd64') document.querySelector('[data-version]').textContent = item.version
     }
     status.textContent = Object.keys(files).length ?
       '各类型分别显示最近 100 条发行记录中可用的最高正式版本。文件从 GitHub 直接下载。' :

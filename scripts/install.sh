@@ -206,7 +206,7 @@ install -d -m 0755 /etc/systemd/system-generators
 ln -s /dev/null /etc/systemd/system-generators/systemd-ssh-generator
 printf 'debian-13-v1\n' >/etc/go-nas/appliance
 dpkg -i ./go-nas.deb
-units='go-nas-hostkeys.service ssh.service go-nas-agent.service go-nas.service go-nas-maintain.timer go-nas-welcome@tty1.service'
+units='go-nas-hostkeys.service ssh.service go-nas-agent.service go-nas.service go-nas-link.service go-nas-maintain.timer go-nas-welcome@tty1.service'
 if [ "$mode" = --dedicated ]; then
     # Baseline only. This list is never used as input to apt-get.
     dpkg-query -W -f='${binary:Package}\t${db:Status-Status}\t${Version}\n' > package-list

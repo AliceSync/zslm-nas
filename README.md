@@ -2,7 +2,7 @@
 
 基于 Debian 13 amd64 的开源 NAS 系统。用浏览器管理磁盘、共享目录、用户、应用和虚拟机。Go 服务和应用 SDK 只依赖标准库，桌面资源随程序分发。
 
-[下载安装](https://github.com/AliceSync/go-nas/releases) · [安装指南](docs/INSTALL.md) · [用户手册](docs/USER-GUIDE.md) · [本地构建](docs/BUILD.md) · [QEMU 测试](docs/QEMU.md) · [手动发行](docs/RELEASE.md)
+[下载安装](https://github.com/AliceSync/go-nas/releases) · [安装指南](docs/INSTALL.md) · [用户手册](docs/USER-GUIDE.md) · [自建中继](cloud/README.md) · [代理与 DNS](docs/NETWORK.md) · [本地构建](docs/BUILD.md) · [QEMU 测试](docs/QEMU.md) · [手动发行](docs/RELEASE.md)
 
 ![晴海桌面与程序坞](docs/images/desktop.png)
 
@@ -13,6 +13,7 @@
 | 准备一台新 NAS | `*-install-amd64.iso` | 写入 U 盘，从 BIOS 或 UEFI 启动图形安装器，配置网络并选择系统盘 |
 | 全新、专用的 Debian 13 | `*-install-amd64.tar.gz` | 解压、校验，在本机控制台执行 `START.txt` 中的安装命令 |
 | 直接部署整盘 | `*-disk-amd64.img.xz` | 仅限熟悉整盘写入的用户，跳过安装向导，首启使用有线 DHCP |
+| 独立公网服务器 | `server-v*` 下的 `go-nas-server-*-linux-{amd64,arm64}.tar.gz` | 安装[自建中继](cloud/README.md)，使用 NAS 内置的远程访问客户端 |
 | 开发或 fork | `*-source.tar.gz` 或 Git 工作树 | 源码内包含制镜、测试、发行和官网构建工具 |
 
 **安装前备份并断开数据盘。** 图形安装会清空所选系统盘。专用安装接管 APT、系统维护和 SSH。首次开机核对屏幕上的 HTTPS 地址与证书指纹，立即在可信网络创建管理员。第一个成功提交的人取得管理权，无访问码或来源 IP 限制。管理员可以通过个人系统账户使用 sudo，禁止远程 root 登录。
@@ -30,6 +31,31 @@ go build -mod=readonly -trimpath -buildvcs=false -o go-nas ./cmd/go-nas
 ```
 
 打开 [本机演示](http://127.0.0.1:9080/)，选择「进入本机演示」。演示直接授予本机管理员权限，只适合单人测试机。文件、账户、授权和内置应用使用临时数据。磁盘、系统维护、系统服务、终端和虚拟机是模拟环境。下载只使用本机样本。不要转发端口或输入真实密钥。按 Ctrl+C 正常退出会清理数据。
+
+## 远程访问
+
+在自己的 Linux 服务器安装 [Go NAS Server](cloud/README.md)，可同时接入多台 NAS。公开页只接收访问 ID。设备登录、成员权限和文件访问由各自的 NAS 处理。路由器无需向公网映射 NAS 端口。
+
+![中继管理页的两台设备与独立授权](docs/images/cloud-server.png)
+
+1. 在服务端管理页创建管理员并启用动态口令，添加设备，保存客户端 ID 和 Token。
+2. 在 NAS 本地桌面选择「应用 → 远程访问」，填写中继域名或 IP、客户端 ID 和 Token。使用自签名证书时核对公开页指纹。
+3. 在服务端核对设备公钥并批准，回到 NAS 确认访问地址和浏览器证书。使用访问 ID 或书签打开设备，登录 NAS。
+
+每台设备最多四枚 Token，同时只接受一枚和一条隧道。HTTP/2 在同一隧道上承载多路访问。NAS 与中继之间强制 TLS 1.3 混合密钥交换。Web SSH、虚拟机控制台和 WebDAV 的远程入口默认关闭。
+
+| NAS 远程访问 | 访客公开页 |
+| --- | --- |
+| ![NAS 绑定、地址与证书](docs/images/cloud-remote.png) | ![公开入口仅需访问 ID](docs/images/cloud-portal.png) |
+
+「系统管理 → 代理与 DNS」支持 HTTP、HTTPS、SOCKS5、手动 DNS、DoH 和域名映射。网络变更须在 120 秒内确认。详见[联网与恢复](docs/NETWORK.md)和[设备接入与换证](docs/CLOUD.md)。
+
+<details>
+<summary>查看系统网络设置</summary>
+
+![代理、DoH 与引导 IP 设置](docs/images/cloud-network.png)
+
+</details>
 
 ## 网页功能
 
@@ -51,13 +77,14 @@ go build -mod=readonly -trimpath -buildvcs=false -o go-nas ./cmd/go-nas
 
 | 目录 | 内容 |
 | --- | --- |
+| `cloud/` | 独立中继服务端、管理与公开页面、隧道协议、NAS 连接客户端、安装和发行脚本 |
 | `cmd/` | 主服务、应用开发工具、图形安装器 |
 | `internal/` | 主机代理、网页桌面、存储、身份、共享、应用隔离和系统维护 |
 | `gnapp/`、`examples/` | 应用 SDK 和可运行示例 |
 | `installer/`、`packaging/` | ISO 引导、字体构建、Debian 维护脚本和 systemd 单元 |
 | `scripts/` | 测试、编译、打包、制镜、QEMU 启动和静态站构建入口 |
 | `tools/`、`tests/` | 受信软件源、隔离构建机、虚拟机检查、浏览器与发行测试 |
-| `website/` | 官网和安装指南源码，下载由 GitHub Releases 承担 |
+| `website/` | 官网、安装和中继指南源码，下载由 GitHub Releases 承担 |
 | `.github/workflows/` | 仅手动运行的发行工作流 |
 | `docs/` | 操作和开发文档，见[文档索引](docs/README.md) |
 

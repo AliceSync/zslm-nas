@@ -3,10 +3,14 @@ package appliance
 import (
 	"context"
 	"errors"
+	"log"
 	"os"
+	"reflect"
 	"strings"
 	"syscall"
+	"time"
 
+	"github.com/AliceSync/go-nas/internal/netcfg"
 	"github.com/AliceSync/go-nas/internal/secure"
 )
 
@@ -49,20 +53,26 @@ func (m *Engine) exclusive() (*os.File, error) {
 
 const noProxy = "127.0.0.1,localhost,::1,.local"
 
-func proxies(p string) []string {
+func proxies(p string, exceptions []string) []string {
 	if p == "" {
 		return nil
 	}
-	return []string{"http_proxy=" + p, "https_proxy=" + p, "HTTP_PROXY=" + p, "HTTPS_PROXY=" + p, "NO_PROXY=" + noProxy, "no_proxy=" + noProxy}
+	exclude := strings.Join(append([]string{noProxy}, exceptions...), ",")
+	return []string{"http_proxy=" + p, "https_proxy=" + p, "HTTP_PROXY=" + p, "HTTPS_PROXY=" + p, "NO_PROXY=" + exclude, "no_proxy=" + exclude}
 }
 
-func (m *Engine) applyProxy(p string) error {
+func (m *Engine) applyProxy(profile netcfg.Profile) error {
 	var apt, env, shell string
+	p := profile.EnvironmentProxy()
 	if p != "" {
 		for _, proto := range []string{"http", "https"} {
-			apt += "Acquire::" + proto + "::Proxy \"" + p + "/\";\n"
+			addr := p + "/"
+			if profile.APTDirect {
+				addr = "DIRECT"
+			}
+			apt += "Acquire::" + proto + "::Proxy \"" + addr + "\";\n"
 		}
-		for _, x := range proxies(p) {
+		for _, x := range proxies(p, profile.Bypass) {
 			env += x + "\n"
 			a, b, _ := strings.Cut(x, "=")
 			shell += "export " + a + "='" + b + "'\n"
@@ -75,49 +85,227 @@ func (m *Engine) applyProxy(p string) error {
 		{"/etc/systemd/system.conf.d/90-go-nas-proxy.conf", "[Manager]\n"},
 	}
 	if p != "" {
-		settings[3].value += "DefaultEnvironment=" + strings.Join(proxies(p), " ") + "\n"
+		settings[3].value += "DefaultEnvironment=" + strings.Join(proxies(p, profile.Bypass), " ") + "\n"
 	}
-	for _, s := range settings {
-		if e := publicFile(m.path(s.name), []byte(s.value)); e != nil {
-			return e
+	for _, v := range settings {
+		if err := publicFile(m.path(v.name), []byte(v.value)); err != nil {
+			return err
 		}
 	}
-	// Also update the running system manager for services launched after the
-	// change. Existing applications retain their process environment.
 	args := []string{"unset-environment", "http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "no_proxy"}
 	if p != "" {
-		args = append([]string{"set-environment"}, proxies(p)...)
+		args = append([]string{"set-environment"}, proxies(p, profile.Bypass)...)
 	}
-	_, err := m.quick(context.Background(), systemctl, args...)
-	return err
+	_, e := m.quick(context.Background(), systemctl, args...)
+	return e
 }
-func (m *Engine) changeSettings(next Settings) error {
-	cfg, e := next.Normalized()
-	if e != nil {
-		return e
+func (m *Engine) changeSettings(v Settings) error { return m.configure(v, false) }
+
+type networkTrial struct {
+	ID    string
+	Until int64
+	Old   Settings
+}
+
+const trialFile = "network-trial.json"
+
+func (m *Engine) pending() (*networkTrial, error) {
+	var n networkTrial
+	if e := secure.Load(m.file(trialFile), &n); os.IsNotExist(e) {
+		return nil, nil
+	} else if e != nil {
+		return nil, e
 	}
+	if !secure.Hex(n.ID, 16) {
+		return nil, os.ErrInvalid
+	}
+	return &n, nil
+}
+func (m *Engine) noTrial() error {
+	if t, e := m.pending(); e != nil || t != nil {
+		return errors.New("请先确认或还原本次网络设置")
+	}
+	return nil
+}
+func (m *Engine) configure(next Settings, trial bool) error {
 	lock, e := m.exclusive()
 	if e != nil {
 		return e
 	}
 	defer lock.Close()
+	if e = m.noTrial(); e != nil {
+		return e
+	}
 	old, e := m.settings()
 	if e != nil {
 		return e
 	}
-	if old.Proxy != cfg.Proxy {
-		if e = m.applyProxy(cfg.Proxy); e != nil {
-			if back := m.applyProxy(old.Proxy); back != nil {
-				return errors.New("代理修改和回滚均失败，请在本机核对 APT 与 systemd 设置")
-			}
-			return e
+	keepSecret := false
+	if trial {
+		next.Mode = old.Mode
+		next.Drivers = old.Drivers
+		// Never carry a saved password across a change in proxy authority or account.
+		if old.Network.User != "" && next.Network.User == old.Network.User && next.Proxy == old.Proxy && next.Network.Password == "" {
+			keepSecret = true
+			next.Network.Password = old.Network.Password
 		}
 	}
-	if e = secure.Save(m.file("system.json"), cfg); e != nil {
-		if old.Proxy != cfg.Proxy {
-			_ = m.applyProxy(old.Proxy)
+	cfg, e := next.Normalized()
+	if e != nil {
+		return e
+	}
+	if keepSecret && !strings.HasPrefix(cfg.Proxy, "https://") {
+		// HTTP CONNECT and SOCKS5 cannot authenticate the proxy hostname.
+		// A changed DNS provider or bootstrap mapping can change the recipient.
+		a, b := old.Network, cfg.Network
+		if a.DNS != b.DNS || a.DoHProxy != b.DoHProxy || !reflect.DeepEqual(a.Resolvers, b.Resolvers) || !reflect.DeepEqual(a.Hosts, b.Hosts) {
+			return errors.New("解析路径已变更，请核对代理并重新输入代理密码")
+		}
+	}
+	change := !reflect.DeepEqual(old.NetworkProfile(), cfg.NetworkProfile()) || old.Download() != cfg.Download()
+	if !change {
+		return secure.Save(m.file("system.json"), cfg)
+	}
+	n := networkTrial{ID: secure.Random(16), Until: time.Now().Unix() + 120, Old: old}
+	if e = secure.Save(m.file(trialFile), n); e != nil {
+		return e
+	}
+	if e = m.installNetwork(cfg); e != nil {
+		if err := m.installNetwork(old); err != nil {
+			return errors.New("网络回滚未完成，请在本机控制台检查 go-nas-agent 和 go-nas-net")
+		}
+		if err := m.removeTrial(); err != nil {
+			return err
 		}
 		return e
 	}
+	if !trial {
+		return m.removeTrial()
+	}
 	return nil
+}
+
+func (m *Engine) removeTrial() error {
+	if err := os.Remove(m.file(trialFile)); err != nil {
+		return err
+	}
+	f, err := os.Open(m.Dir)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
+}
+func (m *Engine) finishTrial(id string, keep bool) error {
+	lock, e := m.exclusive()
+	if e != nil {
+		return e
+	}
+	defer lock.Close()
+	n, e := m.pending()
+	if e != nil {
+		return e
+	}
+	if n == nil || !secure.Same(n.ID, id) {
+		return errors.New("网络设置已处理，请刷新")
+	}
+	expired := time.Now().Unix() >= n.Until
+	if !keep || expired {
+		v, err := n.Old.Normalized()
+		if err != nil {
+			return err
+		}
+		if err = m.installNetwork(v); err != nil {
+			return err
+		}
+	}
+	if e = m.removeTrial(); e != nil {
+		return e
+	}
+	if expired && keep {
+		return errors.New("确认超时，已还原旧设置")
+	}
+	return nil
+}
+
+func (m *Engine) installNetwork(cfg Settings) error {
+	p := cfg.NetworkProfile()
+	if e := secure.Save(m.file("netprofile.json"), p); e != nil {
+		return e
+	}
+	if p.Active() {
+		if _, e := m.quick(context.Background(), systemctl, "restart", "go-nas-net.service"); e != nil {
+			return errors.New("网络服务未就绪，请检查本机 DNS 与代理端口是否被占用")
+		}
+	}
+	if e := m.writeDNS(p); e != nil {
+		return e
+	}
+	if e := m.applyProxy(p); e != nil {
+		return e
+	}
+	if !p.Active() {
+		if _, e := m.quick(context.Background(), systemctl, "stop", "go-nas-net.service"); e != nil {
+			return e
+		}
+	}
+	if e := secure.Save(m.file("system.json"), cfg); e != nil {
+		return e
+	}
+	// The connector re-reads the current profile from the authenticated socket.
+	// Do not restart it synchronously while its local API is waiting on this lock.
+	_, e := m.quick(context.Background(), systemctl, "try-restart", "--no-block", "go-nas-link.service")
+	return e
+}
+func (m *Engine) rollback(aborted bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n, err := m.pending()
+	if err != nil || n == nil {
+		return err
+	}
+	if !aborted && time.Now().Unix() < n.Until {
+		return nil
+	}
+	return m.finishTrial(n.ID, false)
+}
+func (m *Engine) WatchNetwork(ctx context.Context) {
+	if !Enabled() {
+		return
+	}
+	if err := m.rollback(true); err != nil {
+		log.Print("network recovery pending: ", err)
+	}
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := m.rollback(false); err != nil {
+				log.Print("network rollback: ", err)
+			}
+		}
+	}
+}
+
+// ResetNetwork is a local console recovery operation. It does not change
+// NAS credentials, storage policy, update mode or driver configuration.
+func (m *Engine) ResetNetwork() error {
+	if os.Geteuid() != 0 || !Enabled() {
+		return os.ErrPermission
+	}
+	if e := m.rollback(true); e != nil {
+		return e
+	}
+	current, e := m.settings()
+	if e != nil {
+		return e
+	}
+	current.Proxy = ""
+	current.DownloadProxy = ""
+	current.UseSystem = true
+	current.Network = netcfg.Profile{}
+	return m.changeSettings(current)
 }

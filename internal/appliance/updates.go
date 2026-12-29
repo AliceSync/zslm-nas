@@ -61,6 +61,9 @@ func (m *Engine) enqueue(r Request) error {
 		return e
 	}
 	defer lock.Close()
+	if e := m.noTrial(); e != nil {
+		return e
+	}
 	if m.stopping() {
 		return errors.New("系统即将停止")
 	}
@@ -234,6 +237,9 @@ func (m *Engine) maintain(ctx context.Context, kind string) error {
 		return err
 	}
 	defer lock.Close()
+	if e := m.noTrial(); e != nil {
+		return e
+	}
 	if m.stopping() {
 		return nil
 	}

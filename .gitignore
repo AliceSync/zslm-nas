@@ -1,6 +1,8 @@
 /dist/
 /bin/
 /go-nas
+/go-nas-server
+/go-nas-server-*.tar.gz
 /.cache/
 /.local/
 /demo-data/

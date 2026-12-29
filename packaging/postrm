@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 if [ "$1" = purge ] && command -v deb-systemd-helper >/dev/null 2>&1; then
-    deb-systemd-helper purge go-nas.service go-nas-agent.service
+    deb-systemd-helper purge go-nas-net.service go-nas-link.service go-nas.service go-nas-agent.service
 fi
 if [ -d /run/systemd/system ] && [ "$1" = remove ]; then
     systemctl daemon-reload

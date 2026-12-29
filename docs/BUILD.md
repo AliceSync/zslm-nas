@@ -1,22 +1,32 @@
 # 本地构建
 
-命令从源码根目录执行。目标为 Linux amd64。使用普通用户、可信工作树和空的输出路径。版本由 `internal/version/version.go` 提供，`./scripts/version.sh` 读取并验证它。
+命令从源码根目录执行。系统目标为 Linux amd64，独立中继支持 Linux amd64、arm64。使用普通用户、可信工作树和空的输出路径。系统版本取自 `internal/version/version.go`，服务端版本取自 `cloud/protocol/protocol.go`。
 
 ## 构建机
 
-推荐 Debian 13。用发行版签名软件源安装宿主工具。准备与 `go.mod` 一致的 Go 工具链，核对 [Go 官方 SHA-256](https://go.dev/dl/)。当前 Linux amd64 使用 Go 1.27.5，官方归档的固定摘要见 源码中的 `tools/ci/go.sh`。不需要 npm、Docker 或第三方 Go 模块。
+推荐 Debian 13。用发行版签名软件源安装宿主工具。准备与 `go.mod` 一致的 Go 工具链，核对 [Go 官方 SHA-256](https://go.dev/dl/)。当前 Linux amd64 使用 Go 1.27.5，官方归档的固定摘要见源码中的 `tools/ci/go.sh`。不需要 npm、Docker 或第三方 Go 模块。
 
 ```sh
 sudo apt-get update
 sudo apt-get install --no-install-recommends git coreutils findutils tar gzip xz-utils \
   dpkg-dev ca-certificates curl gpgv debootstrap debian-archive-keyring wget \
   python3 python3-pil fonts-noto-cjk cpio kmod e2fsprogs \
-  qemu-system-x86 qemu-system-common seabios
+  qemu-system-x86 qemu-system-common seabios ovmf xorriso squashfs-tools fdisk
 go version
 ./scripts/version.sh
 ```
 
 只编译程序和 Debian 包时使用 Go、dpkg、GNU 基础工具即可。生成源码包不需要 Go。制镜默认启动一台 5 GiB、2 核的临时 QEMU 虚拟机，建议宿主具备 8 GiB 以上可用内存、15 GiB 以上空闲空间和支持稀疏文件的本地文件系统。可读写 `/dev/kvm` 时使用 KVM，否则使用 TCG。
+
+## 独立构建中继
+
+```sh
+./cloud/scripts/version.sh
+./cloud/scripts/build.sh dist/server
+(cd dist/server && sha256sum --strict -c SHA256SUMS)
+```
+
+需要本地 Go、Bash、GNU tar、gzip 和 GNU 基础工具。检查依赖后分别生成 Linux amd64、arm64 静态程序，打入管理面板、公开页、许可证、安装器、服务单元和内层校验清单。无需构建 Debian 镜像。部署见[服务端手册](../cloud/README.md)。
 
 ## 常用命令
 

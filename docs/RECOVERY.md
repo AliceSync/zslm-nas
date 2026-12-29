@@ -12,10 +12,17 @@
 | 阵列和 VM 身份 | `/var/lib/go-nas-agent`，同时保存卷名、MD UUID、ext4 UUID、初始盘序列号、WWN 与机箱槽位的离线清单 |
 | 应用状态 | `/var/lib/go-nas-agent/market` 下的 `registry.json`、`initialized`、`objects` 和 `state` 要成套保留。前两项在首次变更前可以不存在。排除实例根目录 `work` 和临时的 `code-*` 副本 |
 | 专用系统 | `/etc/go-nas`、`/var/lib/go-nas-agent`、`/etc/ssh`、受管 sudo 配置、用户与组记录、管理员家目录和使用的系统软件包版本。保留 `/var/backups/go-nas-before-install`，并另备系统盘 |
+| 中继与联网 | `/var/lib/go-nas/remote.json` 含网页入口私钥，`/var/lib/go-nas-link` 含配对密钥，`/var/lib/go-nas-agent` 可能含代理密码。冷备要加密，换设备优先重新绑定，不要让两台机器使用同一身份。独立中继请用离线 `backup` 导出设备清单 |
 | 虚拟机 | 关闭客户机后备份 `/var/lib/libvirt/images/go-nas`，同时保存对应 libvirt 域 XML、网络配置和必要的受信介质校验信息。运行中的 raw 文件直接复制可能不一致 |
 | 主机配置 | Debian 软件包版本、服务账户 UID 与 GID、systemd 覆盖、额外证书、受管 SSH 主机密钥及网络配置。应用不会备份其他系统服务的配置 |
 
 所有含身份记录、TOTP 种子、SSH 主机密钥、路径或审计信息的备份都要加密保管，并独立管理解密凭据。保留原始模式和所有者。不要把备份放进同一 WebDAV 共享，也不要提交到 Git 仓库。
+
+### 中继与网络恢复
+
+如中继故障，改用 NAS 本地管理地址。怀疑凭据泄露时先暂停设备、吊销凭据并终止连接，再通过本地管理员复核和重新绑定。中继的 `restore` 只允许在同域的全新实例上执行，恢复后全部设备暂停。不要将旧 `server.json` 和 `token.mac` 直接回写覆盖较新的授权库。按[服务端手册](../cloud/README.md)重新签发。
+
+代理或 DNS 错误时等待试用回滚，必要时本机执行 `sudo go-nas network-reset`。先查[网络配置指南](NETWORK.md)，不要在试用期间编辑解析文件、恢复旧状态或打包未确认的系统设置。
 
 ### 推荐的冷备份顺序
 

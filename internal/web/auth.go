@@ -1,6 +1,7 @@
 package web
 
 import (
+	"crypto/tls"
 	"errors"
 	"net"
 	"net/http"
@@ -35,6 +36,7 @@ type session struct {
 	Revision     uint64
 	Start        time.Time
 	Touch        time.Time
+	Scope        string
 	PendingMFA   string
 	PendingUntil time.Time
 }
@@ -91,7 +93,13 @@ func (a *auth) check(h secure.Password, p string) bool {
 	}
 }
 
-func ip(r *http.Request) string { addr, _, _ := net.SplitHostPort(r.RemoteAddr); return addr }
+func ip(r *http.Request) string {
+	addr, _, _ := net.SplitHostPort(r.RemoteAddr)
+	if remoteLease(r) != nil {
+		return "relay/" + addr
+	}
+	return addr
+}
 
 func (s *Server) cookieName() string {
 	if s.demo {
@@ -99,10 +107,10 @@ func (s *Server) cookieName() string {
 	}
 	return "__Host-gonas"
 }
-func (s *Server) issue(w http.ResponseWriter, name string, u model.Account) session {
+func (s *Server) issue(w http.ResponseWriter, r *http.Request, name string, u model.Account) session {
 	now := time.Now()
 	token := secure.Random(32)
-	sess := session{ID: secure.Digest(token), User: name, Role: u.Role, Admin: u.Role == "admin", Revision: u.Revision, CSRF: secure.Random(24), Start: now, Touch: now}
+	sess := session{Scope: remoteScope(r), ID: secure.Digest(token), User: name, Role: u.Role, Admin: u.Role == "admin", Revision: u.Revision, CSRF: secure.Random(24), Start: now, Touch: now}
 	s.auth.mu.Lock()
 	for len(s.auth.active) >= 512 {
 		oldest := now.Add(time.Minute)
@@ -144,7 +152,14 @@ func (s *Server) current(r *http.Request, touch bool) (session, bool) {
 	if err != nil {
 		return session{}, false
 	}
-	return s.valid(secure.Digest(c.Value), touch)
+	a, ok := s.valid(secure.Digest(c.Value), false)
+	if !ok || a.Scope != remoteScope(r) {
+		return session{}, false
+	}
+	if touch {
+		return s.valid(a.ID, true)
+	}
+	return a, true
 }
 
 func (s *Server) sweep() {
@@ -174,11 +189,14 @@ func (s *Server) logout(w http.ResponseWriter, a session) {
 	s.sweep()
 }
 
-func (s *Server) identity(a session) map[string]any {
-	data := map[string]any{"demo": s.demo, "setup": len(s.store.Snapshot().Users) == 0, "version": Version, "managed": s.managed}
+func (s *Server) identity(r *http.Request, a session) map[string]any {
+	data := map[string]any{"demo": s.demo, "setup": len(s.store.Snapshot().Users) == 0, "version": Version, "managed": s.managed, "remote": a.Scope != ""}
 	if a.ID != "" {
 		u := s.store.Snapshot().Users[a.User]
 		data["user"] = a.User
+		if r.TLS != nil {
+			data["transport"] = tls.VersionName(r.TLS.Version) + " · " + r.TLS.CurveID.String() + " · " + r.Proto
+		}
 		if a.Admin && s.managed {
 			data["ssh"] = appliance.Login(a.User)
 		}
@@ -280,6 +298,12 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	ok := false
 	op := "登录"
+	if remoteScope(r) != "" {
+		op = "中继登录"
+		if !s.auth.allow("remote-total", 100) || !s.auth.allow("remote-user:"+secure.Digest(in.User), 24) {
+			return nil, errSlow
+		}
+	}
 	defer func() { s.audit.record(auditName, ip(r), op, "", ok) }()
 	if r.URL.Path == "/api/setup" {
 		op = "初始化"
@@ -316,10 +340,13 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) (any, error) {
 	if old, yes := s.current(r, false); yes {
 		s.logout(w, old)
 	}
-	sess := s.issue(w, in.User, u)
+	sess := s.issue(w, r, in.User, u)
 	s.auth.reset(key)
+	if remoteScope(r) != "" {
+		s.auth.reset("remote-user:" + secure.Digest(in.User))
+	}
 	ok = true
-	result := s.identity(sess)
+	result := s.identity(r, sess)
 	if s.managed && r.URL.Path == "/api/setup" {
 		_, err := s.activate(sess, in.SystemPassword, in.PublicKey)
 		s.audit.record(sess.User, ip(r), "初始化系统账户", appliance.Login(sess.User), err == nil)
@@ -499,8 +526,8 @@ func (s *Server) account(w http.ResponseWriter, r *http.Request, a session) (any
 	}
 	if rotate {
 		s.logout(w, a)
-		a = s.issue(w, a.User, updated)
+		a = s.issue(w, r, a.User, updated)
 	}
-	result["session"] = s.identity(a)
+	result["session"] = s.identity(r, a)
 	return result, nil
 }

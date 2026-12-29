@@ -31,7 +31,7 @@ install -dm755 "$docs" "$root/usr/lib/go-nas"
     cat packaging/GO-LICENSE
 } >"$docs/copyright"
 install -m755 scripts/preflight.sh "$root/usr/lib/go-nas/preflight"
-for doc in README.md LICENSE SECURITY.md CONTRIBUTING.md website/README.md packaging/GO-LICENSE scripts/install.sh scripts/make-image.sh scripts/preflight.sh docs/*.md docs/images/*.png; do
+for doc in README.md LICENSE SECURITY.md CONTRIBUTING.md website/README.md cloud/README.md packaging/GO-LICENSE scripts/install.sh scripts/make-image.sh scripts/preflight.sh docs/*.md docs/images/*.png; do
     install -Dm644 "$doc" "$docs/$doc"
 done
 for unit in packaging/*.service packaging/*.socket packaging/*.slice packaging/*.timer; do

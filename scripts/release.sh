@@ -21,7 +21,7 @@ mkdir "$kit"
 install -m644 "$temp/bin/$deb" "$kit/"
 install -m755 "$temp/bin/install.sh" "$temp/bin/make-image.sh" "$temp/bin/preflight.sh" "$kit/"
 install -m644 LICENSE packaging/GO-LICENSE "$kit/"
-for doc in README.md SECURITY.md CONTRIBUTING.md website/README.md docs/*.md docs/images/*.png \
+for doc in README.md SECURITY.md CONTRIBUTING.md website/README.md cloud/README.md docs/*.md docs/images/*.png \
            packaging/GO-LICENSE scripts/install.sh scripts/make-image.sh scripts/preflight.sh; do
     install -Dm644 "$doc" "$kit/help/$doc"
 done

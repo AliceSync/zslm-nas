@@ -36,11 +36,12 @@ func Enabled() bool {
 }
 
 type Settings struct {
-	Mode          string   `json:"mode"`
-	Proxy         string   `json:"proxy"`
-	DownloadProxy string   `json:"downloadProxy"`
-	UseSystem     bool     `json:"useSystem"`
-	Drivers       []string `json:"drivers"`
+	Network       netcfg.Profile `json:"network,omitempty"`
+	Mode          string         `json:"mode"`
+	Proxy         string         `json:"proxy"`
+	DownloadProxy string         `json:"downloadProxy"`
+	UseSystem     bool           `json:"useSystem"`
+	Drivers       []string       `json:"drivers"`
 }
 
 func Default() Settings { return Settings{Mode: "auto", UseSystem: true, Drivers: []string{}} }
@@ -52,16 +53,33 @@ func (s Settings) Normalized() (Settings, error) {
 	if s.Proxy, err = netcfg.Proxy(s.Proxy); err != nil {
 		return s, err
 	}
+	if s.Network.Proxy != "" && s.Network.Proxy != s.Proxy {
+		return s, errors.New("请只填写一处系统代理")
+	}
+	profile, err := s.NetworkProfile().Normalized()
+	if err != nil {
+		return s, err
+	}
+	profile.Proxy = ""
+	s.Network = profile
 	if s.DownloadProxy, err = netcfg.Proxy(s.DownloadProxy); err != nil {
 		return s, err
 	}
 	if s.UseSystem {
 		s.DownloadProxy = ""
 	}
+	if s.Network.Required && s.Download() == "" {
+		return s, errors.New("强制代理时下载中心不可直连")
+	}
 	if err = validDrivers(s.Drivers); err != nil {
 		return s, err
 	}
 	return s, nil
+}
+func (s Settings) NetworkProfile() netcfg.Profile {
+	p := s.Network
+	p.Proxy = s.Proxy
+	return p
 }
 func (s Settings) Download() string {
 	if s.UseSystem {
@@ -71,6 +89,7 @@ func (s Settings) Download() string {
 }
 
 type Request struct {
+	TrialID  string   `json:"trialId,omitempty"`
 	Action   string   `json:"action"`
 	User     string   `json:"user,omitempty"`
 	Secret   string   `json:"secret,omitempty"`
@@ -79,6 +98,9 @@ type Request struct {
 	Driver   string   `json:"driver,omitempty"`
 }
 type Status struct {
+	TrialID         string     `json:"trialId,omitempty"`
+	TrialUntil      int64      `json:"trialUntil,omitempty"`
+	HasPassword     bool       `json:"hasPassword,omitempty"`
 	Inventory       *Inventory `json:"inventory,omitempty"`
 	Enrolled        bool       `json:"enrolled"`
 	Managed         bool       `json:"managed"`
@@ -183,8 +205,23 @@ func (m *Engine) Do(ctx context.Context, r Request) (Status, error) {
 		return out, e
 	case "monitor":
 		return m.systemHealth(ctx, out)
+	case "network-keep", "network-restore":
+		if err := m.finishTrial(r.TrialID, r.Action == "network-keep"); err != nil {
+			return out, err
+		}
+	case "network":
+		if err := m.configure(r.Settings, true); err != nil {
+			return out, err
+		}
 	case "settings":
-		if err := m.changeSettings(r.Settings); err != nil {
+		old, e := m.settings()
+		if e != nil {
+			return out, e
+		}
+		// Update and driver controls cannot silently replace egress policy.
+		old.Mode = r.Settings.Mode
+		old.Drivers = r.Settings.Drivers
+		if err := m.changeSettings(old); err != nil {
 			return out, err
 		}
 	case "activate", "revoke":
@@ -205,6 +242,12 @@ func (m *Engine) Do(ctx context.Context, r Request) (Status, error) {
 		return out, errors.New("不支持的主机配置")
 	}
 	if r.Action == "proxy" {
+		if trial, e := m.pending(); e != nil {
+			return out, e
+		} else if trial != nil {
+			out.TrialID = trial.ID
+			out.TrialUntil = trial.Until
+		}
 		s, e := m.settings()
 		out.Settings = s
 		return out, e
@@ -218,6 +261,12 @@ func (m *Engine) Do(ctx context.Context, r Request) (Status, error) {
 	out.PublicKey = who.Key
 	if r.Action == "whoami" {
 		return out, nil
+	}
+	if trial, e := m.pending(); e != nil {
+		return out, e
+	} else if trial != nil {
+		out.TrialID = trial.ID
+		out.TrialUntil = trial.Until
 	}
 	out.HostFingerprint = m.hostFingerprint()
 	out.Drivers = m.detect(ctx)

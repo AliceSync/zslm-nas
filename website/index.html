@@ -8,7 +8,7 @@
   <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
   <link rel="stylesheet" href="site.css">
   <script defer src="site.js"></script>
-  <meta name="description" content="Go NAS 晴海是基于 Debian 13 的开源 NAS 系统。通过浏览器管理磁盘阵列、文件共享、应用和虚拟机，支持图形化安装。">
+  <meta name="description" content="Go NAS 晴海是基于 Debian 13 的开源 NAS 系统。通过浏览器管理磁盘阵列、文件共享、应用、虚拟机和自建远程访问，支持图形化安装。">
   <title>Go NAS 晴海 · 开源的家庭存储系统</title>
 </head>
 <body class="home">
@@ -56,8 +56,19 @@
         <button type="button" aria-pressed="true" data-img="desktop" data-alt="晴海桌面上的文件管理与系统概览">系统桌面</button>
         <button type="button" aria-pressed="false" data-img="store" data-alt="应用商店与安装权限">应用商店</button>
         <button type="button" aria-pressed="false" data-img="linux-guest" data-alt="已启动的 Linux 虚拟机控制台">虚拟机</button>
+        <button type="button" aria-pressed="false" data-img="cloud-remote" data-alt="NAS 设备地址、证书与远程功能设置">远程访问</button>
+        <button type="button" aria-pressed="false" data-img="cloud-network" data-alt="系统代理、DoH 与域名映射">代理与 DNS</button>
       </div>
       <figure class="product"><img src="assets/desktop.png" loading="lazy" alt="晴海桌面上的文件管理与系统概览"></figure>
+    </div>
+  </section>
+  <section class="wrap start relay-intro">
+    <a href="cloud.html" aria-label="打开自建中继指南"><img src="assets/cloud-server.png" width="1360" height="850" alt="中继管理页分别显示两台 NAS 的状态与授权" loading="lazy"></a>
+    <div>
+      <p class="section-label">Go NAS Server</p>
+      <h2>出门在外，<br>也能登录家里的 NAS。</h2>
+      <p>在自己的服务器部署中继，用一个入口连接多台 NAS。每台设备独立授权，账号和文件权限仍由它自己管理。</p>
+      <a class="button secondary" href="cloud.html">搭建远程访问 <span aria-hidden="true">→</span></a>
     </div>
   </section>
   <section class="wrap start">

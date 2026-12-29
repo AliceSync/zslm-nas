@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-CN" data-repo="@REPO@" data-download="server">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src https://api.github.com; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="site.css">
+  <script defer src="site.js"></script>
+  <script defer src="releases.js"></script>
+  <meta name="description" content="在自己的 Linux 服务器上部署 Go NAS Server。通过单条加密隧道访问多台 NAS，各设备独立授权和登录。">
+  <title>Go NAS Server · 自建中继与远程访问</title>
+</head>
+<body class="cloud">
+<a class="skip" href="#main">跳至正文</a>
+@HEADER@
+<main id="main">
+  <div class="cloud-top">
+    <div class="wrap start">
+      <div>
+        <p class="eyebrow"><span class="sun"></span> Go NAS Server</p>
+        <h1>一个入口，<br>连接自己的 NAS。</h1>
+        <p class="lead">在你的服务器部署中继。每台 NAS 主动建立一条加密隧道，家中无需开放端口。访问者仍需登录目标 NAS。</p>
+        <a class="button" href="#download">下载中继服务端 <span aria-hidden="true">↓</span></a>
+      </div>
+      <a href="assets/cloud-server.png" aria-label="查看服务端管理页原图"><img src="assets/cloud-server.png" width="1360" height="850" alt="中继后台的在线设备、流量和授权状态"></a>
+    </div>
+  </div>
+  <section class="wrap download" id="download" aria-labelledby="choose">
+    <div class="download-nav">
+      <h2 id="choose">选择服务器架构</h2>
+      <a class="arrow" href="https://github.com/@REPO@/releases">GitHub 发行记录 ↗</a>
+    </div>
+    <p class="muted" id="release-status" role="status">选择以 server-v 开头的版本，下载对应文件与 SHA256SUMS。</p>
+    <div class="downloads">
+      <article class="primary-download" data-kind="amd64">
+        <span class="filetype">LINUX / AMD64</span><h3>Intel 或 AMD</h3>
+        <p>适用于 <code>uname -m</code> 为 <code>x86_64</code> 的服务器。</p>
+        <p class="release-info">服务端和 systemd 安装脚本</p>
+        <a class="button download-link" href="https://github.com/@REPO@/releases">在 GitHub 查找 amd64 ↗</a>
+        <div class="related"><a href="#deploy">安装步骤 ↓</a></div>
+      </article>
+      <article data-kind="arm64">
+        <span class="filetype">LINUX / ARM64</span><h3>64 位 ARM</h3>
+        <p>适用于 <code>uname -m</code> 为 <code>aarch64</code> 的服务器。</p>
+        <p class="release-info">服务端和 systemd 安装脚本</p>
+        <a class="button secondary download-link" href="https://github.com/@REPO@/releases">在 GitHub 查找 arm64 ↗</a>
+        <div class="related"><a href="#deploy">安装步骤 ↓</a></div>
+      </article>
+    </div>
+    <p class="muted">只需在中继服务器安装。NAS 客户端已集成在 <a class="arrow" href="install.html">Go NAS 系统</a> 中。</p>
+  </section>
+  <div class="wrap manual">
+    <aside aria-label="中继指南目录">
+      <nav>
+        <strong>自建中继</strong>
+        <a href="#deploy">部署服务端</a>
+        <a href="#admin">初始化管理页</a>
+        <a href="#pair">绑定 NAS</a>
+        <a href="#visit">远程登录</a>
+        <a href="#network">代理与 DNS</a>
+        <a href="#maintenance">凭据与维护</a>
+      </nav>
+    </aside>
+    <div class="prose">
+      <section id="deploy">
+        <h2>部署服务端</h2>
+        <ol class="steps">
+          <li><h3>准备独立入口</h3><p>把 <code>relay.example.net</code> 与 <code>*.nas.example.net</code> 指向同一台 Linux 服务器。开放 TCP 443，保持管理端口 9444 仅本机可用。前置设备须原样传递 TLS。</p></li>
+          <li><h3>确认来源与架构</h3><p>核对 GitHub 仓库、发布记录、版本和独立可信渠道提供的 SHA-256。以下以 amd64 为例。将示例域名替换为自己的地址。</p>
+            <div class="terminal"><span>校验压缩包</span><pre><code>v=<span data-version>@SERVER_VERSION@</span>
+name=go-nas-server-$v-linux-amd64
+sha256sum "$name.tar.gz"</code></pre></div>
+          </li>
+          <li><h3>解压并安装</h3><p>在支持 systemd 的服务器上执行。脚本会创建独立服务账户，安装完成后显示两枚证书指纹。</p>
+            <div class="terminal"><span>Linux</span><pre><code>tar -xzf "$name.tar.gz"
+cd "$name"
+./install.sh --check
+sudo ./install.sh --name relay.example.net --zone nas.example.net</code></pre></div>
+          </li>
+        </ol>
+      </section>
+      <section id="admin">
+        <h2>初始化管理页</h2>
+        <p>在管理电脑建立 SSH 本地转发，再打开 <code>https://localhost:9444</code>。核对管理页指纹并配置信任，创建服务端管理员，绑定动态口令。公开入口没有管理权限。</p>
+        <div class="terminal"><span>管理电脑</span><pre><code>ssh -N -L 127.0.0.1:9444:127.0.0.1:9444 user@relay.example.net</code></pre></div>
+        <p>在「设备管理」添加一台设备。安全保存生成的客户端 ID 和 Token。Token 只显示一次，不要发给访客。</p>
+      </section>
+      <section id="pair">
+        <h2>绑定 NAS</h2>
+        <p>在 NAS 本地桌面打开「应用 → 远程访问 → 绑定设备」，填写中继域名或 IP、客户端 ID 和 Token。使用自签名证书时，核对并填写服务器控制台显示的公开页 SHA-256。</p>
+        <p>在中继管理页核对 NAS 设备公钥指纹并批准。回到 NAS，确认设备地址，为它导入独立的 HTTPS 证书和私钥，或使用本机生成的证书并在访问端配置信任。</p>
+        <figure><a href="assets/cloud-remote.png"><img src="assets/cloud-remote.png" loading="lazy" alt="NAS 远程访问窗口中的设备地址、证书和访问 ID"></a></figure>
+      </section>
+      <section id="visit">
+        <h2>远程登录</h2>
+        <p>打开你部署的公开页，输入 26 位访问 ID。核对设备地址和证书，继续到 NAS 登录页。也可以直接收藏设备地址。访问 ID 只用于选路，不能登录。</p>
+        <figure><a href="assets/cloud-portal.png"><img src="assets/cloud-portal.png" loading="lazy" alt="只接收访问 ID 的公开入口"></a></figure>
+        <p>中继透传浏览器与 NAS 之间的加密连接。远程 Web SSH、虚拟机控制台与 WebDAV 默认关闭，可由本地管理员单独启用。原生 SSH 和 SMB 端口不经此隧道。</p>
+      </section>
+      <section id="network">
+        <h2>代理与 DNS</h2>
+        <p>如本地解析异常，在「系统管理 → 代理与 DNS」先为代理与 DoH 服务配置引导 IP，再指定 DoH 通过代理连接。域名映射保留原来的证书名称检查。确认网络可用后，在 120 秒内保留设置。</p>
+        <figure><a href="assets/cloud-network.png"><img src="assets/cloud-network.png" loading="lazy" alt="HTTPS 代理、DNS over HTTPS 和域名映射示例"></a></figure>
+        <p><a href="https://github.com/@REPO@/blob/HEAD/docs/NETWORK.md">出站策略与网络恢复指南 ↗</a></p>
+      </section>
+      <section id="maintenance">
+        <h2>凭据与维护</h2>
+        <details><summary>换一枚 Token 会发生什么？</summary><p>每台设备最多保留四枚，只有一枚能连接。先在 NAS 预存备用 Token，在服务端启用它，再回 NAS 切换。旧连接和远程会话失效，本地会话保留。</p></details>
+        <details><summary>隧道如何保护传输？</summary><p>NAS 到中继使用双向 TLS 1.3，强制混合密钥交换 X25519MLKEM768，HTTP/2 在同一连接承载多路请求。浏览器到 NAS 的 TLS 独立协商。请使用可信证书和保存过的设备地址。</p></details>
+        <details><summary>如何升级和备份？</summary><p>核对新版安装包后执行 <code>sudo ./install.sh --upgrade</code>。离线备份只保留设备清单和限制，恢复后需重新签发凭据。详见<a href="https://github.com/@REPO@/blob/HEAD/cloud/README.md">服务端手册</a>。</p></details>
+      </section>
+    </div>
+  </div>
+</main>
+@FOOTER@
+</body>
+</html>

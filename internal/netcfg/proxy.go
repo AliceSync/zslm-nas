@@ -13,7 +13,7 @@ import (
 )
 
 var label = regexp.MustCompile("^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$")
-var ErrProxy = errors.New("代理地址须为 http://主机:端口 或 https://主机:端口，不能含凭据、路径或参数")
+var ErrProxy = errors.New("代理地址须为 http、https 或 socks5 的 主机:端口，不能含凭据、路径或参数")
 
 // Proxy returns a canonical URL. The empty string selects a direct connection.
 // Proxy endpoints may be private LAN addresses chosen by the administrator.
@@ -22,7 +22,7 @@ func Proxy(raw string) (string, error) {
 		return "", nil
 	}
 	u, e := url.Parse(raw)
-	if e != nil || len(raw) > 310 || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+	if e != nil || len(raw) > 310 || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5") || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
 		(u.Path != "" && u.Path != "/") || u.RawPath != "" || strings.ContainsAny(raw, "#%@\t \n\r") {
 		return "", ErrProxy
 	}

@@ -15,12 +15,15 @@ trap 'rm -rf -- "$tmp"' EXIT
 # List all allowed source locations, including dotfiles required by forks.
 {
     printf '%s\0' .gitignore go.mod README.md LICENSE CONTRIBUTING.md SECURITY.md
-    for f in .github/workflows/release.yml installer/start installer/initramfs/gonas \
+    for f in .github/workflows/{release,cloud-release}.yml installer/start installer/initramfs/gonas \
         packaging/{control,preinst,postinst,prerm,postrm,GO-LICENSE}; do
         printf '%s\0' "$f"
     done
     find cmd internal gnapp examples -type f \( -name '*.go' -o -name app.json -o -name '*.js' -o -name '*.html' \
         -o -name '*.css' -o -name '*.svg' -o -name '*.png' \) -print0
+    find cloud -type f \( -name '*.go' -o -name '*.js' -o -name '*.html' -o -name '*.css' \
+        -o -name '*.md' -o -name '*.sh' -o -name '*.service' \) -print0
+    find tools/lab -type f -name '*.go' -print0
     find docs -type f \( -name '*.md' -o -name '*.png' \) -print0
     find packaging -type f \( -name '*.service' -o -name '*.timer' -o -name '*.socket' -o -name '*.slice' \) -print0
     find scripts tests tools installer -type f \( -name '*.md' -o -name '*.sh' -o -name '*.py' -o -name '*.mjs' -o -name '*.cfg' \) -print0

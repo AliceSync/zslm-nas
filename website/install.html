@@ -68,6 +68,7 @@
         <a href="#iso">用 U 盘安装</a>
         <a href="#debian">在 Debian 上安装</a>
         <a href="#setup">创建管理员</a>
+        <a href="#network">联网与远程访问</a>
         <a href="#trouble">常见问题</a>
       </nav>
     </aside>
@@ -130,6 +131,11 @@ cat START.txt</code></pre></div>
           </li>
           <li><h3>开始使用</h3><p>在「用户与权限」添加成员。关机接回数据盘后，在存储管理中逐一核对并挂载。已有数据的磁盘不要重新创建阵列。</p></li>
         </ol>
+      </section>
+      <section id="network">
+        <h2>联网与远程访问</h2>
+        <p>需要代理或自定义 DNS 时，打开「系统管理 → 代理与 DNS」。支持 HTTP、HTTPS、SOCKS5、手动 DNS、DoH 和域名映射。应用后请在 120 秒内确认，否则自动还原。</p>
+        <p>如需外网访问，请先完成本地初始化，再按<a href="cloud.html">自建中继指南</a>绑定 NAS。勿直接将管理端口映射到公网。</p>
       </section>
       <section id="trouble">
         <h2>常见问题</h2>

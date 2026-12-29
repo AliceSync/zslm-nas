@@ -186,6 +186,7 @@ export async function settings(w,params={}){
      <div class="card settings-list">
      ${setting('key','登录密码','更新后会注销其他设备并撤销 WebDAV 令牌。',action('修改','password','','compact'))}
      ${setting('shield','动态口令',me.mfa?'已启用，登录需验证动态口令。':'支持 TOTP 身份验证器和一次性恢复码。',action(me.mfa?'停用':'启用',me.mfa?'disableMFA':'mfa','','compact'))}
+     ${me.transport?setting('network',me.remote?'远程访问 · 浏览器连接':'浏览器连接',esc(me.transport),''):''}
      ${setting('lock','其他会话','30 分钟无操作或登录满 12 小时后会话失效。',action('全部注销','signoutOthers','','compact'))}
      ${setting('logout','当前会话','退出并返回登录界面。',action('退出登录','logout','','compact red'))}
      </div>`

@@ -7,7 +7,7 @@ fail() {
     exit 1
 }
 
-for account in go-nas gn-index gn-dedup gn-verify; do
+for account in go-nas go-nas-link go-nas-net gn-index gn-dedup gn-verify; do
     if ! getent passwd "$account" >/dev/null; then
         adduser --quiet --system --group --no-create-home --home /nonexistent \
             --shell /usr/sbin/nologin "$account"
@@ -36,12 +36,13 @@ need_dir /srv/go-nas/local 755 root
 need_dir /srv/go-nas/local/data 700 go-nas
 need_dir /var/lib/go-nas 700 go-nas
 need_dir /var/lib/go-nas-agent 700 root
+need_dir /var/lib/go-nas-link 700 go-nas-link
 
 if [ -f /etc/go-nas/appliance ]; then
     install -d -m 0755 /etc/systemd/system/ssh.service.d
     printf '[Unit]\nRequires=go-nas-hostkeys.service\nAfter=go-nas-hostkeys.service\n' > /etc/systemd/system/ssh.service.d/go-nas.conf
 fi
-for unit in go-nas-agent.service go-nas.service; do
+for unit in go-nas-agent.service go-nas.service go-nas-link.service go-nas-net.service; do
     if deb-systemd-helper --quiet was-enabled "$unit"; then
         deb-systemd-helper enable "$unit" >/dev/null
     else
@@ -50,10 +51,12 @@ for unit in go-nas-agent.service go-nas.service; do
 done
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload
+    if [ -f /var/lib/go-nas-agent/netprofile.json ]; then deb-systemd-invoke restart go-nas-net.service; fi
     if [ -n "${2:-}" ] && [ ! -d /run/go-nas-package-install ]; then
         deb-systemd-invoke try-restart go-nas-agent.service go-nas.service
+        deb-systemd-invoke restart go-nas-link.service
     else
-        deb-systemd-invoke start go-nas-agent.service go-nas.service
+        deb-systemd-invoke start go-nas-agent.service go-nas.service go-nas-link.service
         if [ -f /etc/go-nas/appliance ]; then
             # A dedicated reinstall must restore OS maintenance. Ordinary
             # upgrades leave manually stopped or disabled units unchanged.

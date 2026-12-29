@@ -1,7 +1,9 @@
 import {$,$$,state,demo,api,icon,tile,esc,action,tool,badge,pill,hint,field,select,check,dialog,view,pre,date,openApp,notice,localDownload} from './core.js'
 
+import {networkPage,networkAction} from './network.js'
+
 const modes={auto:'每天检查并安装更新',notify:'每天检查，由管理员安装',off:'仅手动检查'}
-const tabs={patch:'系统更新',drivers:'驱动与固件',proxy:'网络代理',ssh:'管理员 SSH'}
+const tabs={patch:'系统更新',drivers:'驱动与固件',proxy:'代理与 DNS',ssh:'管理员 SSH'}
 const stages={queued:'等待执行',running:'正在处理',ok:'已完成',error:'未完成'}
 const isBusy=d=>['running','queued'].includes(d.report.status)
 const inputKey=value=>field('Ed25519 公钥（可选）','publicKey',value,'text','maxlength="512" placeholder="ssh-ed25519 …" autocomplete="off"')
@@ -80,23 +82,10 @@ function drivers(d){
  ${action(d.version?'更新':'安装','driver','','compact',`data-pkg="${esc(d.id)}" ${locked}`)}</div>
  </div>`).join('')}</div>`
 }
-function proxy(d){
- const cfg=d.settings
- return `<div class="card stack">
- ${title('系统代理',action('配置代理','editProxy','edit','primary'))}
- ${info('系统与 APT',cfg.proxy||'直连')}
- ${info('下载中心',cfg.useSystem?'跟随系统':cfg.downloadProxy||'直连')}
- </div>
- <div class="card stack"><h2>生效范围</h2>
- <p>APT 及之后启动、支持代理环境变量的服务与登录会话会使用系统设置。运行中的程序可能需要重启。</p>
- <p>下载任务可以使用独立代理，也可以临时选择直连。HTTPS 下载仍会验证目标域名、证书和文件摘要。</p>
- ${action('打开下载中心','downloads','download')}</div>
- ${hint('下载代理需支持向公网 IP 发起 CONNECT，NAS 本机仍需能解析目标域名。只填写 HTTP 或 HTTPS 地址和端口，不要包含账号、密码、路径或令牌。')}`
-}
 function account(d){
  return `<div class="card stack">
- <div class="line">${tile('terminal',46)}<div class="stack-info grow"><strong>${esc(d.ssh)}</strong><small>绑定网页管理员 ${esc(state.me.user)}</small></div>${d.activated?pill('已激活'):badge('待激活','warm')}</div>
- ${info('登录地址',`ssh ${d.ssh}@${location.hostname}`)}
+ ${state.me.remote?hint('当前使用中继访问。外部 SSH 请使用 NAS 本机地址，不能使用中继域名。'):''}<div class="line">${tile('terminal',46)}<div class="stack-info grow"><strong>${esc(d.ssh)}</strong><small>绑定网页管理员 ${esc(state.me.user)}</small></div>${d.activated?pill('已激活'):badge('待激活','warm')}</div>
+ ${state.me.remote?'':info('登录地址',`ssh ${d.ssh}@${location.hostname}`)}
  ${!demo()&&d.hostFingerprint?info('主机指纹 · Ed25519',d.hostFingerprint):''}
  ${info('root 远程登录',d.rootLocked?'已禁止':'未能确认禁止')}
  ${info('用户公钥',d.publicKey?'已登记 Ed25519':'未登记')}
@@ -114,7 +103,7 @@ export async function appliance(w,params={}){
  let data,tab=tabs[params.tab]?params.tab:'patch',seq=0
  function draw(){
   if(!data)return
-  const panes={patch,drivers,proxy,ssh:account}
+  const panes={patch,drivers,proxy:networkPage,ssh:account}
   w.html(`<div class="page os-pane">
    <div class="space-between wrap"><div class="tabs">${Object.entries(tabs).map(([id,v])=>`<button class="${tab===id?'active':''}" data-act="tab" data-tab="${id}">${v}</button>`).join('')}</div>${tool('refresh','重新读取','reload')}</div>
    ${demo()?hint('当前为本机演示，设置和安装均不会更改你的操作系统。'):''}
@@ -122,26 +111,18 @@ export async function appliance(w,params={}){
   </div>`)
  }
  const load=async()=>{const now=++seq,d=await api('system',undefined,{background:true});if(now===seq){data=d;draw()}}
- const apply=d=>{seq++;data=d;draw();notice('系统设置已更新')}
+ const apply=d=>{seq++;data=d;draw();notice(d.trialId?'请在 120 秒内确认网络设置':'系统设置已更新')}
  async function settings(which){
   const cfg=data.settings
   const body={
    strategy:()=>select('更新策略','mode',modes,cfg.mode)+hint('每天按系统本地时间在 03:30 至 04:15 之间执行。选用自动安装时，部分系统服务可能重启。'),
-   follow:()=>hint('仅在每天自动安装或手动安装更新时追加选中的包。取消选择不会卸载已安装的驱动。')+`<div class="os-options">${data.drivers.map(v=>check(v.title,'drivers',cfg.drivers?.includes(v.id),v.id)).join('')}</div>`,
-   editProxy:()=>field('系统代理','proxy',cfg.proxy,'url','placeholder="http://192.168.1.2:7890"')+
-    check('下载中心跟随系统','useSystem',cfg.useSystem)+field('下载专用代理','downloadProxy',cfg.downloadProxy,'url','placeholder="留空表示直连"')+hint('清空地址即可关闭相应代理。请勿填写带有身份凭据的地址。')
+   follow:()=>hint('仅在每天自动安装或手动安装更新时追加选中的包。取消选择不会卸载已安装的驱动。')+`<div class="os-options">${data.drivers.map(v=>check(v.title,'drivers',cfg.drivers?.includes(v.id),v.id)).join('')}</div>`
   }
-  const result=await dialog(({strategy:'更新策略',follow:'自动维护列表',editProxy:'配置代理'})[which],body[which](),{
-   pass:true,ok:'保存设置',ready:form=>{
-    if(which==='editProxy'){
-     const f=form.elements;f.useSystem.onchange=()=>{f.downloadProxy.disabled=f.useSystem.checked};f.useSystem.onchange()
-    }
-   },
-   submit:(x,all)=>{
+  const result=await dialog(({strategy:'更新策略',follow:'自动维护列表'})[which],body[which](),{
+   pass:true,ok:'保存设置',submit:(x,all)=>{
     const next={...cfg}
     if(which==='strategy')next.mode=x.mode
     if(which==='follow')next.drivers=all.getAll('drivers')
-    if(which==='editProxy')Object.assign(next,{proxy:x.proxy,useSystem:!!x.useSystem,downloadProxy:x.downloadProxy||''})
     return api('system',{action:'settings',password:x.password,settings:next})
    }
   })
@@ -151,7 +132,8 @@ export async function appliance(w,params={}){
  w.navigate=p=>{if(tabs[p.tab])tab=p.tab;return load()}
  w.act=async(act,b)=>{
   if(act==='tab'){tab=b.dataset.tab;draw();return}
-  if(['strategy','follow','editProxy'].includes(act))return settings(act)
+  if(act==='editProxy'||act.startsWith('network-')||act==='remote')return networkAction(act,data,apply)
+  if(['strategy','follow'].includes(act))return settings(act)
   if(['downloads','policy','terminal'].includes(act))return openApp(act)
   if(act==='packages')return packages()
   if(act==='check'){data=await api('system',{action:'check'});seq++;draw();return}
@@ -189,6 +171,6 @@ export async function appliance(w,params={}){
    if(d){data=d;seq++;draw();notice('已提交维护任务')}
   }
  }
- w.repeat(()=>data&&isBusy(data)?load():undefined,6000)
+ w.repeat(()=>data&&(isBusy(data)||data.trialId&&data.trialUntil*1000<Date.now())?load():undefined,6000)
  await load()
 }

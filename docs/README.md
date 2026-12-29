@@ -4,11 +4,14 @@
 | --- | --- |
 | 下载、制作 U 盘、选盘、配网、初始化和升级 | [安装指南](INSTALL.md) |
 | 桌面、文件、共享、账户与应用 | [用户手册](USER-GUIDE.md) |
-| SSH、系统更新、驱动和代理 | [系统管理](SYSTEM.md) |
+| 自建中继安装、升级和管理账户恢复 | [服务端手册](../cloud/README.md) |
+| 设备绑定、Token 轮换、证书与远程访问 | [接入指南](CLOUD.md) |
+| 代理、DNS、DoH、静态映射与回滚 | [网络设置](NETWORK.md) |
+| SSH、系统更新和驱动 | [系统管理](SYSTEM.md) |
 | 台账、备份、恢复与故障处理 | [恢复指南](RECOVERY.md) |
 | 编译 Go、生成安装包、制作 ISO、离线构建 | [构建指南](BUILD.md) |
 | 创建虚拟机、试装、调试与验收 | [本地 QEMU](QEMU.md) |
-| GitHub 三种发行方式、校验和签名 | [发行指南](RELEASE.md) |
+| GitHub 系统与中继发行、校验和签名 | [发行指南](RELEASE.md) |
 | 部署官网、配置 fork 的下载仓库 | [静态网站](../website/README.md) |
 | 开发应用、签名、授权与服务协议 | [应用 SDK](APPLICATIONS.md) |
 | 进程边界、身份、ACL、磁盘和网络 | [架构与安全边界](ARCHITECTURE.md) |

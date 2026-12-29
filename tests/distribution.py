@@ -2,12 +2,14 @@
 from pathlib import Path
 import hashlib
 import os
+import platform
 import re
 import shutil
 import subprocess
 import tarfile
 import tempfile
 import unittest
+from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = subprocess.check_output([ROOT / "scripts/version.sh"], text=True).strip()
@@ -36,6 +38,49 @@ class DistributionTest(unittest.TestCase):
         for name in SETS[mode]:
             (self.assets / name).write_text(name)
         call("./scripts/check-assets.sh", "--create", mode, VERSION, self.assets)
+
+    def test_guide_links(self):
+        # Relative links must resolve in a fork or unpacked source tree.
+        docs = [*ROOT.glob("*.md"), *(ROOT/"docs").rglob("*.md"),
+                ROOT/"cloud/README.md", ROOT/"website/README.md"]
+        for page in docs:
+            for rel in re.findall(r"\[[^\]]*\]\(([^)]+)\)", page.read_text(encoding="utf-8")):
+                if ":" in rel or rel.startswith("#"):
+                    continue
+                path = (page.parent / unquote(rel.split("#")[0])).resolve()
+                self.assertTrue(path.is_relative_to(ROOT) and path.exists(), (page, rel))
+
+    def test_server_kit_preflight(self):
+        # Only the read-only branch. No privilege escalation, service
+        # manager, accounts or real installation paths in this test.
+        arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine())
+        if platform.system() != "Linux" or not arch:
+            self.skipTest("installer checks Linux amd64 and arm64 only")
+        stage = self.assets
+        version = call("./cloud/scripts/version.sh").strip()
+        for f in ("install.sh", "uninstall.sh", "go-nas-server.service"):
+            shutil.copy2(ROOT/"cloud/packaging"/f, stage/f)
+        for f in ("GO-LICENSE", "LICENSE", "README.md", "go-nas-server"):
+            (stage/f).write_text(f+"\n")
+        (stage/"VERSION").write_text(version+" "+arch+"\n")
+        def record():
+            manifest = "".join(f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}\n"
+                               for f in sorted(stage.iterdir()) if f.name != "SHA256SUMS")
+            (stage/"SHA256SUMS").write_text(manifest)
+        record()
+        self.assertIn(version, call(stage/"install.sh", "--check"))
+        exe = stage/"go-nas-server"
+        exe.write_text("changed\n")
+        call(stage/"install.sh", "--check", ok=False)
+        exe.unlink()
+        exe.symlink_to("README.md")
+        record()
+        call(stage/"install.sh", "--check", ok=False)
+        exe.unlink()
+        exe.write_text("untouched binary placeholder\n")
+        (stage/"VERSION").write_text(version+" "+("arm64" if arch=="amd64" else "amd64")+"\n")
+        record()
+        call(stage/"install.sh", "--check", ok=False)
 
     def test_publish(self):
         # No credentials or GitHub access. The mock handles all three commands.
@@ -72,6 +117,30 @@ esac
                     self.assertFalse(output.exists())
                 for file in self.assets.iterdir():
                     file.unlink()
+
+        server_ver = call("./cloud/scripts/version.sh").strip()
+        server_tag = "server-v" + server_ver
+        names = [f"go-nas-server-{server_ver}-linux-{arch}.tar.gz" for arch in ("amd64", "arm64")]
+        for name in names:
+            (self.assets / name).write_text(name)
+        call("./scripts/check-assets.sh", "--create", "server", server_ver, self.assets)
+        cmd = ["./cloud/scripts/publish.sh", self.assets]
+        for publish in ("false", "true"):
+            call(*cmd, publish, env=env)
+            args = output.read_text().splitlines()
+            self.assertEqual(args[:5], ["release", "create", server_tag, "--repo", "example/fork"])
+            self.assertEqual("--draft" in args, publish == "false")
+            self.assertIn("--latest=false", args)
+            self.assertEqual(args[args.index("--target")+1], env["GITHUB_SHA"])
+            self.assertEqual(sorted(Path(a).name for a in args if a.startswith(str(self.assets)+"/")),
+                             sorted(names + ["SHA256SUMS"]))
+            output.unlink()
+        for var, value in (("REFS", "refs/tags/" + server_tag), ("DRAFTS", server_tag)):
+            call(*cmd, "true", env={**env, var: value}, ok=False)
+            self.assertFalse(output.exists())
+        (self.assets / names[0]).write_text("tampered")
+        call(*cmd, "true", env=env, ok=False)
+        self.assertFalse(output.exists())
 
     def test_bad_assets(self):
         self.create("full")
@@ -142,9 +211,9 @@ esac
         call("./scripts/build-site.sh", site, "ExampleOrg/my-nas")
         call("./scripts/build-site.sh", site, "ExampleOrg/my-nas", ok=False)
         call("./scripts/build-site.sh", self.path / "bad", 'owner/repo" onclick="1', ok=False)
-        for page in ("index.html", "install.html"):
+        for page in ("index.html", "install.html", "cloud.html"):
             html = (site / page).read_text()
-            self.assertNotRegex(html, r"@[A-Z]+@|AliceSync/go-nas")
+            self.assertNotRegex(html, r"@[A-Z_]+@|AliceSync/go-nas")
             self.assertIn("https://github.com/ExampleOrg/my-nas/releases", html)
             for path in re.findall(r'(?:src|href)="([^"]+)"', html):
                 if path.startswith(("https://", "#")):
@@ -177,13 +246,13 @@ esac
         env = {key: val for key, val in os.environ.items() if not key.startswith("GIT_")}
         env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")
         call("git", "init", "-q", source, env=env)
-        for folder in ("cmd", "internal/version", "gnapp", "examples", "docs", "scripts", "tools",
+        for folder in ("cmd", "internal/version", "gnapp", "examples", "docs", "scripts", "tools/lab", "cloud",
                        "tests", "installer/initramfs", ".github/workflows", "packaging", "website"):
             (source / folder).mkdir(parents=True, exist_ok=True)
         for item in ("scripts/version.sh", "scripts/source.sh", "internal/version/version.go"):
             shutil.copy2(ROOT / item, source / item)
         for item in (".gitignore", "go.mod", "README.md", "LICENSE", "CONTRIBUTING.md", "SECURITY.md",
-                     ".github/workflows/release.yml", "installer/start", "installer/initramfs/gonas",
+                     ".github/workflows/release.yml", ".github/workflows/cloud-release.yml", "installer/start", "installer/initramfs/gonas",
                      "packaging/control", "packaging/preinst", "packaging/postinst", "packaging/prerm",
                      "packaging/postrm", "packaging/GO-LICENSE", "docs/user.md"):
             (source / item).touch()
@@ -218,7 +287,14 @@ esac
                     self.assertTrue(entry.mode & 0o100, name)
                 self.assertEqual(hashlib.sha256(archive.extractfile(entry).read()).digest(),
                                  hashlib.sha256((ROOT / name).read_bytes()).digest(), name)
-        for name in (".github/workflows/release.yml", "scripts/dist.sh", "website/index.html",
+        for name in (".github/workflows/release.yml", ".github/workflows/cloud-release.yml",
+                     "cloud/scripts/build.sh", "cloud/scripts/publish.sh", "cloud/scripts/version.sh",
+                     "cloud/packaging/install.sh", "cloud/packaging/uninstall.sh", "cloud/packaging/go-nas-server.service",
+                     "cloud/cmd/go-nas-server/main.go", "cloud/server/ui/admin.js", "cloud/server/ui/portal.html",
+                     "cloud/server/web_test.go", "cloud/cmd/go-nas-server/main_test.go", "cloud/protocol/protocol_test.go",
+                     "docs/CLOUD.md", "docs/NETWORK.md", "docs/images/cloud-server.png", "website/cloud.html",
+                     "tests/relay.mjs", "tools/lab/relay/main.go", "tools/lab/cloudcheck/main.go", "tools/lab/smoke-cloud.py",
+                     "scripts/dist.sh", "website/index.html",
                      "tools/debian-mirror.py", "tools/lab/monitor.py", "tools/lab/smoke-host.mjs",
                      "tools/lab/smoke-iso.py", "tools/lab/verify-images.sh", "scripts/pack-site.sh", "installer/start",
                      "internal/version/version.go", "LICENSE", "tests/distribution.py"):

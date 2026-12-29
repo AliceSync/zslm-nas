@@ -197,7 +197,7 @@ export const menuItem=(id,ico,label,extra='')=>`<button data-act="${id}" ${extra
 export function register(id,title,size,render,adminOnly=false){
   state.apps.set(id,{id,title,size,render,adminOnly})
 }
-const allowed=cfg=>admin()||!cfg.adminOnly||cfg.id==='downloads'&&state.me.downloads
+const allowed=cfg=>!(cfg.id==='remote'&&state.me.remote)&&(admin()||!cfg.adminOnly||cfg.id==='downloads'&&state.me.downloads)
 export function apps(){return [...state.apps.values()].filter(allowed)}
 export function mobile(){return innerWidth<=760}
 function front(w){

@@ -29,6 +29,10 @@ def main():
     parser.add_argument("--consume-vm", action="store_true", required=True,
                         help="register and discard test credentials in this disposable VM")
     args = parser.parse_args()
+    check_vm(args)
+
+
+def check_vm(args, lab_check=None):
     require(1024 <= args.port <= 65535 and (args.ssh_port is None or
             1024 <= args.ssh_port <= 65535 and args.ssh_port != args.port), "invalid local port")
     st = args.vm.stat()
@@ -127,14 +131,17 @@ def main():
                     "systemctl is-active go-nas go-nas-agent; uname -r; "
                     "findmnt -n -o FSTYPE,SIZE /; "
                     "grep -E '^(DHCP|Address|Gateway|DNS|MACAddress)=' /etc/systemd/network/20-go-nas.network")
-            subprocess.run(["ssh", "-F", "/dev/null", "-i", key, "-o", "IdentitiesOnly=yes",
+            ssh = ["ssh", "-F", "/dev/null", "-i", key, "-o", "IdentitiesOnly=yes",
                             "-o", "BatchMode=yes", "-o", "ConnectTimeout=20",
                             "-o", "StrictHostKeyChecking=yes", "-o", "HostKeyAlgorithms=ssh-ed25519",
                             "-o", "GlobalKnownHostsFile=/dev/null", "-o", "IdentityAgent=none",
                             "-o", f"UserKnownHostsFile={tmp}/known_hosts", "-p", str(args.ssh_port),
-                            f"gna-{user['user']}@{endpoint}", cmds],
+                            f"gna-{user['user']}@{endpoint}"]
+            subprocess.run([*ssh, cmds],
                            input=user["systemPassword"]+"\n", text=True, check=True, timeout=120)
             print("SSH as non-root administrator, sudo, root policy and services OK")
+            if lab_check is not None:
+                lab_check(ssh, user)
 
 
 if __name__ == "__main__":

@@ -9,6 +9,9 @@ if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
                 *) echo 'Wait until system maintenance has finished.' >&2; exit 1 ;;
             esac
         done
+        if [ -e /var/lib/go-nas-agent/netprofile.json ]; then
+            /usr/bin/go-nas network-reset
+        fi
         systemctl disable --now go-nas-maintain.timer
         systemctl stop 'go-nas-welcome@*.service'
         systemctl disable go-nas-hostkeys.service go-nas-welcome@tty1.service go-nas-welcome@ttyS0.service
@@ -19,5 +22,5 @@ if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
         fi
         echo 'Dedicated SSH policy, accounts and APT sources preserved. Arrange OS maintenance after removal.'
     fi
-    deb-systemd-invoke stop go-nas.service go-nas-agent.service
+    deb-systemd-invoke stop go-nas-net.service go-nas-link.service go-nas.service go-nas-agent.service
 fi

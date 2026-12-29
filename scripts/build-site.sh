@@ -9,15 +9,16 @@ repo=${2:-${GITHUB_REPOSITORY:-AliceSync/go-nas}}
 [[ $# -le 2 && $repo =~ ^[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*$ ]] || { echo 'expected owner/repository' >&2; exit 1; }
 [[ ! -e $out && ! -L $out ]] || { echo 'choose a new website directory' >&2; exit 1; }
 v=$(./scripts/version.sh)
+server_version=$(./cloud/scripts/version.sh)
 go_version=$(awk '/^go /{print $2}' go.mod)
 [[ $go_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 mkdir -p -- "$out/assets"
-for name in index install; do
+for name in index install cloud; do
     sed -e '/^@HEADER@$/r website/header.html' -e '/^@FOOTER@$/r website/footer.html' \
         -e '/^@HEADER@$/d' -e '/^@FOOTER@$/d' "website/$name.html" |
-    sed -e "s|@REPO@|$repo|g" -e "s|@VERSION@|$v|g" -e "s|@GO@|$go_version|g" >"$out/$name.html"
+    sed -e "s|@REPO@|$repo|g" -e "s|@VERSION@|$v|g" -e "s|@GO@|$go_version|g" -e "s|@SERVER_VERSION@|$server_version|g" >"$out/$name.html"
 done
 install -m644 website/{site.js,releases.js,site.css} LICENSE "$out/"
 install -m644 internal/web/static/{logo.svg,coast.png} \
-    docs/images/{desktop,store,linux-guest,install-disk,install-wifi,install-network,first-run}.png "$out/assets/"
+    docs/images/{desktop,store,linux-guest,install-disk,install-wifi,install-network,first-run,cloud-server,cloud-portal,cloud-remote,cloud-network}.png "$out/assets/"
 printf 'Site %s · https://github.com/%s/releases\n' "$out" "$repo"

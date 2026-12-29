@@ -7,6 +7,7 @@ import {policy,settings,events,applyPrefs} from './accounts.js'
 import {market,refreshApps} from './market.js'
 import {shares} from './shares.js'
 import {appliance} from './appliance.js'
+import {remote} from './remote.js'
 import {terminal} from './console.js'
 
 register('dashboard','系统概览',[820,608],dashboard)
@@ -15,7 +16,8 @@ register('storage','存储管理',[950,624],storage,true)
 register('downloads','下载中心',[820,550],downloads,true)
 register('market','应用商店',[928,635],market)
 register('shares','文件共享',[790,625],shares)
-register('system','系统管理',[899,634],appliance,true)
+register('system','系统管理',[899,695],appliance,true)
+register('remote','远程访问',[836,638],remote,true)
 register('plugins','存储工具',[905,600],plugins,true)
 register('vm','虚拟机',[910,615],virtual,true)
 register('terminal','Web SSH',[860,560],terminal,true)
@@ -64,7 +66,7 @@ function desktop(){
  $('#bar').innerHTML=`<div><button class="brand" data-do="home" title="显示桌面"><img src="/logo.svg" alt="">Go NAS</button><b></b>
    <button data-do="launch" class="popup-trigger launch-top">${icon('grid',15)}应用${icon('chevron',13)}</button>
    <button data-do="windows" class="popup-trigger window-top">窗口</button>
-   ${demo()?'<button data-do="about" class="demo-label">演示模式</button>':''}</div>
+   ${state.me.remote?'<button data-do="about" class="demo-label">远程访问</button>':demo()?'<button data-do="about" class="demo-label">演示模式</button>':''}</div>
    <div><button data-do="connect" id="connectivity" title="网络连接">${icon('wifi',18)}</button>
    <button data-do="notices" class="bell" title="系统通知">${icon('bell',18)}<i hidden></i></button><b></b>
    <button data-do="date" class="bar-time popup-trigger"><span id="day"></span><strong id="time"></strong></button>

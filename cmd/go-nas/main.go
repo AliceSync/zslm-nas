@@ -18,10 +18,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/AliceSync/go-nas/cloud/link"
 	"github.com/AliceSync/go-nas/internal/appliance"
 	"github.com/AliceSync/go-nas/internal/appsvc"
 	"github.com/AliceSync/go-nas/internal/host"
 	"github.com/AliceSync/go-nas/internal/local"
+	"github.com/AliceSync/go-nas/internal/netcfg"
 	"github.com/AliceSync/go-nas/internal/plugin"
 	"github.com/AliceSync/go-nas/internal/secure"
 	"github.com/AliceSync/go-nas/internal/web"
@@ -45,7 +47,7 @@ func run(args []string) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	usage := func() error {
-		return errors.New("用法: go-nas demo [-listen 127.0.0.1:9080] | serve | agent | worker ID | welcome | maintain {daily|manual} | version")
+		return errors.New("用法: go-nas demo [-listen 127.0.0.1:9080] | serve | agent | link | net-service | network-reset | worker ID | welcome | maintain {daily|manual} | version")
 	}
 	if len(args) == 0 {
 		return usage()
@@ -64,6 +66,21 @@ func run(args []string) error {
 			return usage()
 		}
 		return appliance.New().Maintain(ctx, args[1])
+	case "net-service":
+		uid, _, e := ids("go-nas-net")
+		if e != nil || uid != os.Geteuid() {
+			return os.ErrPermission
+		}
+		return netcfg.ServeLocal(ctx)
+	case "network-reset":
+		return appliance.New().ResetNetwork()
+	case "link":
+		uid, _, e := ids("go-nas-link")
+		webID, _, we := ids("go-nas")
+		if e != nil || we != nil || webID == uid || uid != os.Geteuid() {
+			return os.ErrPermission
+		}
+		return link.Run(ctx, link.StateDir, link.ControlPath, link.Socket{Path: link.IngressPath, UID: webID})
 	case "agent":
 		return agent(ctx)
 	case "worker":
@@ -172,7 +189,13 @@ func frontend(ctx context.Context, demo bool, args []string) error {
 		cfg.Volumes = "/srv/go-nas"
 		cfg.CheckVolume = local.Registry(local.RuntimeDir).Verify
 		cfg.Host = host.NewClient(host.Socket)
-		seen := map[int]bool{uid: true}
+		linkID, _, err := ids("go-nas-link")
+		if err != nil || linkID == uid {
+			return errors.New("请检查 go-nas-link 独立服务账户")
+		}
+		cfg.Link = &link.Socket{Path: link.ControlPath, UID: linkID}
+		cfg.Ingress = link.IngressPath
+		seen := map[int]bool{uid: true, linkID: true}
 		for _, id := range plugin.IDs {
 			n, _, e := ids("gn-" + id)
 			if e != nil || seen[n] {

@@ -20,10 +20,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/AliceSync/go-nas/cloud/link"
 	"github.com/AliceSync/go-nas/internal/console"
 	"github.com/AliceSync/go-nas/internal/host"
 	"github.com/AliceSync/go-nas/internal/media"
 	"github.com/AliceSync/go-nas/internal/model"
+	"github.com/AliceSync/go-nas/internal/netcfg"
 	"github.com/AliceSync/go-nas/internal/plugin"
 	"github.com/AliceSync/go-nas/internal/secure"
 	"github.com/AliceSync/go-nas/internal/transfer"
@@ -33,10 +35,12 @@ import (
 
 const Version = version.Number
 
-//go:embed static/*
+//go:embed static/*.html static/*.js static/*.css static/*.svg static/*.png
 var desktop embed.FS
 
 type Config struct {
+	Link        *link.Socket
+	Ingress     string
 	Managed     bool
 	Dir         string
 	Volumes     string
@@ -47,6 +51,7 @@ type Config struct {
 	CheckVolume func(string, *os.File) error
 }
 type Server struct {
+	relay       *gateway
 	maintenance maintenanceAlerts
 	loops       sync.WaitGroup
 	writeGate   sync.RWMutex
@@ -54,6 +59,7 @@ type Server struct {
 	media       *media.Controller
 	marketMu    sync.RWMutex
 	schedules   appSchedules
+	networkMu   sync.Mutex
 	systemMu    sync.Mutex
 	setupMu     sync.Mutex
 	managed     bool
@@ -124,6 +130,13 @@ func New(cfg Config) (*Server, error) {
 		cancel()
 		s.downloads.Close()
 		return nil, err
+	}
+	if cfg.Link != nil && !cfg.Demo {
+		if err := s.startGateway(ctx, *cfg.Link, cfg.Ingress); err != nil {
+			cancel()
+			s.downloads.Close()
+			return nil, err
+		}
 	}
 	s.schedules.wg.Add(1)
 	go s.scheduleLoop(ctx)
@@ -278,6 +291,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
 	h.Set("Cross-Origin-Resource-Policy", "same-origin")
 	h.Set("Cache-Control", "no-store")
+	if lease := remoteLease(r); lease != nil && !s.checkRemote(w, r, lease) {
+		return
+	}
 	if !s.allowed(r) {
 		fail(w, os.ErrPermission)
 		return
@@ -330,7 +346,7 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	if method == "GET" && p == "/api/session" {
 		a, _ := s.current(r, false)
-		return s.identity(a), nil
+		return s.identity(r, a), nil
 	}
 	if method == "POST" && (p == "/api/login" || p == "/api/setup") {
 		return s.login(w, r)
@@ -395,6 +411,8 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, os.ErrPermission
 	}
 	switch method + " " + p {
+	case "GET /api/remote", "POST /api/remote":
+		return s.remoteAPI(w, r, a)
 	case "GET /api/media", "POST /api/media":
 		return s.mediaAPI(w, r, a)
 	case "POST /api/power":
@@ -539,18 +557,30 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request, a session) (an
 	if in.Action != "add" || in.Direct && !a.Admin {
 		return nil, os.ErrPermission
 	}
+	s.networkMu.Lock()
+	defer s.networkMu.Unlock()
 	proxy := ""
-	if s.managed && !in.Direct {
+	var profile netcfg.Profile
+	if s.managed {
 		info, err := s.osCall(r.Context(), "proxy", a.User)
 		if err != nil {
 			return nil, err
 		}
-		proxy = info.Settings.Download()
+		if info.TrialID != "" {
+			return nil, errors.New("请先确认当前网络设置")
+		}
+		profile = info.Settings.NetworkProfile()
+		if in.Direct && profile.Required {
+			return nil, netcfg.ErrPolicy
+		}
+		if !in.Direct {
+			proxy = info.Settings.Download()
+		}
 	}
 	if in.Threads == 0 {
 		in.Threads = 4
 	}
-	id, e := s.downloads.AddWith(a.User, in.URL, in.Path, in.Hash, in.Threads, proxy, func() bool {
+	id, e := s.downloads.AddManaged(a.User, in.URL, in.Path, in.Hash, in.Threads, proxy, profile, func() bool {
 		current := s.store.Snapshot().Users[a.User]
 		return current.CanDownload() && current.Revision == a.Revision
 	})
@@ -594,6 +624,11 @@ func (s *Server) consoleAPI(w http.ResponseWriter, r *http.Request, a session) (
 	}
 	var conn io.ReadWriteCloser
 	var e error
+	if lease := remoteLease(r); lease != nil {
+		if in.Kind == "ssh" && !lease.policy.SSH || in.Kind == "vnc" && !lease.policy.VNC {
+			return nil, os.ErrPermission
+		}
+	}
 	switch in.Kind {
 	case "ssh":
 		if s.managed {

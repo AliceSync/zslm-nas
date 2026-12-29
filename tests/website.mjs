@@ -11,15 +11,16 @@ function releaseAPI(){
     if(url!=='https://api.github.com/repos/'+repo+'/releases?per_page=100' ||
        options.credentials!=='omit'||options.redirect!=='error') throw Error('metadata request')
     if(location.search==='?offline') throw Error('offline')
-    const release=(version,files)=>{
-      const tag='v'+version
-      const assets=['SHA256SUMS',...files.map(f=>'go-nas-'+version+'-'+f)]
+    const release=(version,files,server=false)=>{
+      const tag=(server?'server-v':'v')+version
+      const assets=['SHA256SUMS',...files.map(f=>(server?'go-nas-server-':'go-nas-')+version+'-'+f)]
       return {tag_name:tag,draft:false,prerelease:false,assets:assets.map(name=>({
         state:'uploaded',name,size:1024**2,
         browser_download_url:'https://github.com/'+repo+'/releases/download/'+tag+'/'+name
       }))}
     }
     return {ok:true,json:async()=>[
+      release('1.6.0',['linux-amd64.tar.gz','linux-arm64.tar.gz'],true),
       release('1.5.0',['source.tar.gz']),
       release('1.4.0',['install-amd64.tar.gz']),
       release('1.3.0',['install-amd64.tar.gz','install-amd64.iso','disk-amd64.img.xz'])
@@ -59,6 +60,8 @@ export async function checkWebsite(root,{send,js,click,until,resize,has}){
     await layout()
     await gallery('store')
     await gallery('linux-guest')
+    await gallery('cloud-remote')
+    await gallery('cloud-network')
     await gallery('desktop')
     await clickInView('a[href="install.html#download"]')
     await has('#release-status','最高正式版本')
@@ -82,6 +85,19 @@ export async function checkWebsite(root,{send,js,click,until,resize,has}){
     await has('#release-status','暂时无法读取')
     assert.deepEqual(await js(`return [...document.querySelectorAll('.download-link')].map(a=>a.href)`),
                      Array(4).fill(releases))
+    await clickInView('.cloud-link')
+    await has('#release-status','最高正式版本')
+    await layout()
+    await has('[data-version]','1.6.0')
+    for(const arch of ['amd64','arm64']){
+      const base=releases+'/download/server-v1.6.0/'
+      assert.deepEqual(await js(`const card=document.querySelector('[data-kind="'+arguments[0]+'"]')
+        return [card.querySelector('.download-link').href,card.querySelector('.related [href$=SHA256SUMS]').href]`,arch),
+        [base+'go-nas-server-1.6.0-linux-'+arch+'.tar.gz',base+'SHA256SUMS'])
+    }
+    await send('url',{url:page('cloud')+'?offline'})
+    await has('#release-status','暂时无法读取')
+    assert.deepEqual(await js(`return [...document.querySelectorAll('.download-link')].map(a=>a.href)`),[releases,releases])
     assert.deepEqual((await send('log',{type:'browser'})).filter(x=>x.level==='SEVERE'),[])
     console.log('PASS  website, responsive galleries, release downloads, checksum links and offline fallback')
   }finally{

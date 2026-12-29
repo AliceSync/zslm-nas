@@ -31,6 +31,15 @@ func peer(ctx context.Context, c net.Conn) context.Context {
 	return context.WithValue(ctx, key{}, int(id.Uid))
 }
 
+// PeerUID identifies a Unix peer before exchanging any credential or TLS byte.
+func PeerUID(c net.Conn) int {
+	uid, ok := peer(context.Background(), c).Value(key{}).(int)
+	if !ok {
+		return -1
+	}
+	return uid
+}
+
 func UID(r *http.Request) int {
 	u, ok := r.Context().Value(key{}).(int)
 	if !ok {

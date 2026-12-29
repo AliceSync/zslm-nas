@@ -16,7 +16,7 @@ if [ -n "${TMPDIR:-}" ] && [ "${#TMPDIR}" -gt 32 ]; then
     test_tmp=$(mktemp -d /tmp/go-nas.XXXXXXXX)
     export TMPDIR="$test_tmp"
 fi
-for f in scripts/*.sh tools/ci/*.sh tools/lab/*.sh packaging/preinst packaging/postinst packaging/prerm packaging/postrm installer/start installer/initramfs/gonas; do
+for f in scripts/*.sh cloud/scripts/*.sh cloud/packaging/*.sh tools/ci/*.sh tools/lab/*.sh packaging/preinst packaging/postinst packaging/prerm packaging/postrm installer/start installer/initramfs/gonas; do
     case "$(head -n 1 "$f")" in
         *bash*) bash -n "$f" ;;
         *) sh -n "$f" ;;
@@ -35,7 +35,7 @@ if [ "${RACE:-0}" = 1 ]; then
     CGO_ENABLED=1 go test -race -count=1 -timeout=240s ./...
 fi
 if command -v node >/dev/null; then
-    for src in internal/web/static/*.js website/*.js tests/*.mjs tools/lab/*.mjs; do
+    for src in internal/web/static/*.js cloud/server/ui/*.js website/*.js tests/*.mjs tools/lab/*.mjs; do
         node --check "$src"
     done
     node tests/input.mjs
@@ -46,6 +46,8 @@ if command -v node >/dev/null; then
         go build -trimpath -buildvcs=false -o "$tmp/go-nas" ./cmd/go-nas
         ./scripts/build-site.sh "$tmp/site" example/test-fork
         node tests/desktop.mjs "$tmp/go-nas" "$tmp/site"
+        go build -trimpath -buildvcs=false -o "$tmp/relay-lab" ./tools/lab/relay
+        node tests/relay.mjs "$tmp/relay-lab"
     fi
 elif [ "${DESKTOP:-0}" = 1 ]; then
     echo 'missing Node.js for browser tests' >&2

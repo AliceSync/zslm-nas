@@ -66,12 +66,13 @@ from_disk() {
     if grep -qv '^debugfs ' debug; then cat debug >&2; exit 1; fi
 }
 for path in usr/bin/go-nas usr/bin/gnapp usr/share/doc/go-nas/DEBIAN-{PACKAGES,SOURCES} \
+            usr/lib/systemd/system/go-nas{,-net,-agent,-link}.service \
             etc/apt/sources.list.d/go-nas.sources etc/ssh/sshd_config etc/fstab "$kernel" "$initrd"; do
     unsquashfs -cat system.squashfs "$path" >copy
     test -s copy
     from_disk "cat /$path" | cmp - copy
     case "$path" in
-        usr/bin/*) tar -xOf package.tar "./$path" | cmp - copy ;;
+        usr/bin/*|usr/lib/systemd/system/*) tar -xOf package.tar "./$path" | cmp - copy ;;
         usr/share/doc/*) cmp "${path##*/}" copy ;;
         etc/ssh/sshd_config) grep -Fxq 'PermitRootLogin no' copy ;;
         etc/apt/*)
@@ -84,8 +85,10 @@ test ! -s id
 unsquashfs -cat system.squashfs etc/machine-id | cmp - id
 from_disk 'ls -p /etc/ssh' >identity
 from_disk 'ls -p /var/lib/go-nas' >>identity
+from_disk 'ls -p /var/lib/go-nas-link' >>identity
+from_disk 'ls -p /var/lib/go-nas-agent' >>identity
 for file in identity root.list; do
-    if grep -E '/(ssh_host_[^ /]+|policy\.json(\.initialized)?|bootstrap\.key|cert\.pem|key\.pem)(/|$)' "$file"; then
+    if grep -E '/(ssh_host_[^ /]+|policy\.json(\.initialized)?|bootstrap\.key|cert\.pem|key\.pem|device\.key|connection\.box|remote\.json|netprofile\.json|network-trial\.json)(/|$)' "$file"; then
         echo 'unexpected machine identity or enrollment state' >&2
         exit 1
     fi

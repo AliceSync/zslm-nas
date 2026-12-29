@@ -83,6 +83,52 @@ python3 tools/lab/check-setup.py lab/headless '控制台显示的完整 SHA-256'
 
 检查四个并发请求是否只创建一个管理员、重复注册是否返回 409、网页登录、非 root SSH、sudo、root 远程登录策略和服务状态。不传 `--ssh-port` 时跳过 SSH 相关检查。
 
+## 自动试装、RAID 与虚拟机
+
+使用同一批次构建的完整发行目录、[制镜工具](BUILD.md)、Python 3.11 以上、Pillow、xorriso、unsquashfs、sfdisk、debugfs。先通过独立渠道核对清单。脚本只操作自己的临时虚拟盘，输出目录必须尚不存在。
+
+```sh
+v=$(./scripts/version.sh)
+iso=dist/full/go-nas-$v-install-amd64.iso
+image=dist/full/go-nas-$v-disk-amd64.img.xz
+./tools/lab/verify-images.sh dist/full
+ISO_SHA256=$(sha256sum "$iso" | cut -d' ' -f1)
+IMAGE_SHA256=$(sha256sum "$image" | cut -d' ' -f1)
+python3 -I -u tools/lab/smoke-iso.py "$iso" "$ISO_SHA256" --bus sata --screenshots lab/bios
+python3 -I -u tools/lab/smoke-iso.py "$iso" "$ISO_SHA256" --uefi-usb --bus nvme --screenshots lab/usb
+```
+
+第一步只读核对 ISO、整盘和 Debian 包中的程序、服务、引导文件及未注册状态。两次试装分别检查欢迎页、网卡、选盘、清空确认、安装完成及移除介质后的 HTTPS 首启。
+
+按[贡献指南](../CONTRIBUTING.md)启动专用 ChromeDriver，用 Node.js 22 或以上版本依次执行。路径和端口按需调整，测试后停止驱动。
+
+```sh
+export DRIVER_PORT=9515 BROWSER_BINARY=/usr/bin/chromium
+node tools/lab/smoke-host.mjs --raid1 "$image" "$IMAGE_SHA256" lab/raid
+node tools/lab/smoke-host.mjs --vm "$image" "$IMAGE_SHA256" lab/vm "$ISO_SHA256"
+```
+
+- `--raid1` 需至少 45 GiB 空闲空间。使用两块新的 20 GiB 虚拟数据盘，网页创建 MD RAID 1，等待同步，写入并回读文件，重启后比对成员、阵列、文件系统标识和内容。
+- `--vm` 需至少 12 GiB。通过个人 Web SSH 登录，在来宾中用已核验 ISO 的 GRUB 文件生成测试光盘，验证无网络的嵌套虚拟机、关机保护和图形控制台键盘。未安装第三方来宾系统。
+- 两项测试均校验 16 GiB 压缩整盘，完成后只保留测试截图。先审核截图再分享。
+
+## 完整中继与网络测试
+
+在 Linux amd64 上安装 Python 3.11 以上、OpenSSH 客户端、xz、Go 和本节前述 QEMU 工具。准备使用本次源码生成的 16 GiB 整盘压缩镜像与 amd64 中继包。从可信渠道核对两个 SHA-256。测试启动自己的虚拟机，没有指定现有系统、额外 IP 或设备的参数。
+
+```sh
+v=$(./scripts/version.sh)
+s=$(./cloud/scripts/version.sh)
+image=dist/full/go-nas-$v-disk-amd64.img.xz
+kit=dist/server/go-nas-server-$s-linux-amd64.tar.gz
+# 将下面两个变量设为已经独立核对的完整 SHA-256
+python3 -I -u tools/lab/smoke-cloud.py "$image" "$IMAGE_SHA256" "$kit" "$KIT_SHA256"
+```
+
+建议为 `TMPDIR` 保留至少 12 GiB。脚本仅将 Web 和 SSH 转发到随机回环端口，QEMU 使用 `restrict=on`。它固定本次校验镜像的首次 HTTPS 证书，并通过该连接取得 SSH 指纹，随后用临时账户在**虚拟机内**执行 sudo 安装中继。勿在多人共享的构建机运行首次注册测试。
+
+验收包含并发首次注册、系统身份、禁止 root 远程登录、中继安装与重装、独立设备审批、DoH 引导、认证代理、系统解析器、网页证书与登录、吊销、手动还原、真实等待 120 秒的自动回滚和离线备份。试验代理只支持本机两个固定目标。临时解析器证书仅交给来宾中的测试服务。测试结束后销毁虚拟机。无真实网络或公网证书签发。
+
 ## 无线测试
 
 `./scripts/qemu-builder.sh --wifi-test` 编译带 `wifilab` 标记的测试并启动单独的无外网 QEMU。使用 Linux `mac80211_hwsim` 创建两块虚拟网卡，验证中文 SSID、WPA2 关联和用保存的配置重新连接。需要[制镜依赖](BUILD.md)，离线缓存需提前用 `--builder --wifi-lab` 填充。此测试不使用真实无线硬件。

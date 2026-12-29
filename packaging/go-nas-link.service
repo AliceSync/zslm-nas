@@ -1,0 +1,48 @@
+[Unit]
+Description=Go NAS outbound relay connector
+After=network-online.target go-nas.service
+Wants=go-nas.service
+PartOf=go-nas.service
+
+[Service]
+Type=simple
+User=go-nas-link
+Group=go-nas-link
+StateDirectory=go-nas-link
+StateDirectoryMode=0700
+RuntimeDirectory=go-nas-link
+RuntimeDirectoryMode=0711
+UMask=0077
+ExecStart=/usr/bin/go-nas link
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=25s
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-/srv/go-nas -/var/lib/go-nas -/var/lib/go-nas-agent -/var/lib/libvirt -/run/go-nas-agent
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectProc=invisible
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=~@mount @reboot @swap @module @raw-io @obsolete
+SystemCallErrorNumber=EPERM
+LimitCORE=0
+TasksMax=96
+LimitNOFILE=1024
+
+[Install]
+WantedBy=multi-user.target

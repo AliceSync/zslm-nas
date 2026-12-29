@@ -26,8 +26,12 @@ func (s *Server) system(ctx context.Context, in appliance.Request) (appliance.St
 	if reply.System == nil {
 		return appliance.Status{}, errors.New("主机代理未返回系统状态")
 	}
+	if in.Action != "proxy" {
+		reply.System.HasPassword = reply.System.Settings.Network.Password != ""
+		reply.System.Settings.Network.Password = ""
+	}
 	switch in.Action {
-	case "status", "monitor", "settings", "upgrade", "driver", "check", "activate":
+	case "network", "network-keep", "network-restore", "status", "monitor", "settings", "upgrade", "driver", "check", "activate":
 		s.maintenance.record(*reply.System)
 	}
 	return *reply.System, nil
@@ -73,6 +77,7 @@ func (s *Server) systemAPI(w http.ResponseWriter, r *http.Request, a session) (a
 	}
 	var in struct {
 		Action   string             `json:"action"`
+		TrialID  string             `json:"trialId"`
 		Password string             `json:"password"`
 		Secret   string             `json:"systemPassword"`
 		Key      string             `json:"publicKey"`
@@ -91,6 +96,28 @@ func (s *Server) systemAPI(w http.ResponseWriter, r *http.Request, a session) (a
 	var out appliance.Status
 	var err error
 	switch in.Action {
+	case "network-test":
+		if s.demo {
+			return nil, errors.New("本机演示不发起外部连接")
+		}
+		st, e := s.osCall(r.Context(), "proxy", a.User)
+		if e != nil {
+			return nil, e
+		}
+		ctx, done := context.WithTimeout(r.Context(), 25*time.Second)
+		defer done()
+		checks := st.Settings.NetworkProfile().ProbeUpdates(ctx)
+		s.audit.record(a.User, ip(r), "网络诊断", "deb.debian.org", checks.TLS)
+		return checks, nil
+	case "network", "network-keep", "network-restore":
+		s.networkMu.Lock()
+		defer s.networkMu.Unlock()
+		if in.Action == "network" && s.downloads.Busy() {
+			return nil, errors.New("请等待下载任务结束，或先取消任务再更改网络")
+		}
+		ctx, done := context.WithTimeout(context.Background(), 90*time.Second)
+		defer done()
+		out, err = s.system(ctx, appliance.Request{Action: in.Action, User: a.User, Settings: in.Settings, TrialID: in.TrialID})
 	case "activate":
 		if secure.Same(in.Secret, in.Password) {
 			return nil, errors.New("请设置与网页登录不同的密码")

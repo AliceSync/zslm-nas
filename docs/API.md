@@ -86,12 +86,35 @@
 | 路由 | 行为 |
 | --- | --- |
 | `GET /api/system` | 当前管理员的系统登录状态、SSH 限制、更新记录、固件和代理配置。`view=identity` 仅查询登录信息。`view=packages` 返回当前内核、是否有初装记录和软件包列表，限管理员 |
-| `POST /api/system` | `action=activate` 传 `systemPassword, publicKey`。`settings` 传 `settings`，包含 `mode`（auto、notify 或 off）、`proxy, downloadProxy, useSystem, drivers`。`check` 检查更新。`upgrade` 需 `confirm=UPDATE`。`driver` 需白名单包名 `driver` 和 `confirm=INSTALL`。除检查外均须管理员网页密码 |
+| `POST /api/system` | `action=activate` 传 `systemPassword, publicKey`。`settings` 只处理 `settings.mode`（auto、notify 或 off）和 `settings.drivers`。网络配置单独提交。`check` 检查更新。`upgrade` 需 `confirm=UPDATE`。`driver` 需白名单包名 `driver` 和 `confirm=INSTALL`。除检查外均须管理员网页密码 |
 | `POST /api/power` | `action=reboot` 或 `poweroff`，`password` 及对应操作的大写 `confirm`。若任务冲突或状态不明会拒绝。成功仅表示关机请求已提交 |
 | `GET /api/media` | DLNA 局域网接口、共享状态和策略版本，独立软件包安装也支持 |
 | `POST /api/media` | `password, revision, share`。`share` 含 `host, clients, root, user`。传 `null` 停用。只能选择非管理员身份 |
 
 更新和驱动任务交给独立的 systemd 服务。接口返回时安装可能尚未开始，应再次查询状态。网页不接受 shell 命令、任意系统包名或任意主机代理请求。
+
+### 代理和名称解析
+
+专用系统管理员向 `POST /api/system` 提交以下动作，均需当前网页密码。`GET /api/system` 返回脱敏设置、`hasPassword` 和当前试用的 `trialId, trialUntil`。不应将完整请求体记入日志。
+
+| 动作 | 数据与约束 |
+| --- | --- |
+| `network` | `settings.proxy, downloadProxy, useSystem, network`。`network` 含 `user, password, dns, resolvers, hosts, required, bypass, dohProxy, aptDirect, cloudDirect, cloudProxyDNS`。DNS 为空、manual 或 doh。hosts 为域名到 IP 字符串数组的映射，resolvers 与 bypass 为字符串数组 |
+| `network-keep`、`network-restore` | `trialId` 必须对应当前试用。确认过期时强制回滚 |
+| `network-test` | 固定检测 Debian HTTPS 端点，返回解析来源、结果数、代理状态、连接与 TLS 结果 |
+
+### 远程访问
+
+`GET /api/remote` 仅限 NAS 本地管理员。`link` 包含连接状态、设备公钥摘要、服务端地址、客户端 ID 和当前凭据公开编号。`active` 表示有实际网页入口，`authorized` 表示已确认地址。`?view=certificate` 下载解析后重新编码的叶证书。`POST /api/remote` 需 `password` 和已启用的 `otp`，另传 `command`。
+
+| command.action | 字段 |
+| --- | --- |
+| `bind` | `command.server, id, token, pin`。可另设 `next, switch, until`，两个时间均为 Unix 秒。更换客户端 ID 或服务端前要先解绑 |
+| `authorize` | 外层 `address, features, cert, key, generate`。features 由 `ssh, vnc, dav` 组成，默认关闭 |
+| `stage`、`switch` | 预存备用 `command.token`，空值清除。切换只使用明确预存的凭据 |
+| `stop`、`start`、`forget` | 暂停、重连或清除本机绑定 |
+
+中继的公开页仅 `POST /open` 接收 `access`，返回本站预设的设备入口。独立管理监听的 `GET /api` 与 `POST /api` 由中继管理页使用，具有独立 Host、Origin、Cookie、动态口令和 CSRF 校验。NAS 客户端使用单条经过验证的 HTTP/2 连接，`/v1/connect` 与 `/v1/channel` 仅在双向 TLS 的隧道监听上可用。详见[远程访问](CLOUD.md)。
 
 ### 常见错误
 

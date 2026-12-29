@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/AliceSync/go-nas/internal/model"
+	"github.com/AliceSync/go-nas/internal/netcfg"
 	"github.com/AliceSync/go-nas/internal/secure"
 	"github.com/AliceSync/go-nas/internal/vault"
 )
@@ -95,6 +96,20 @@ func (q *Queue) List(who string, admin bool) []Task {
 var sha = regexp.MustCompile("^[0-9a-fA-F]{64}$")
 
 func (q *Queue) AddWith(who, raw, p, digest string, threads int, proxy string, permitted func() bool) (string, error) {
+	return q.AddManaged(who, raw, p, digest, threads, proxy, netcfg.Profile{}, permitted)
+}
+func (q *Queue) Busy() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, t := range q.list {
+		if t.cancel != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (q *Queue) AddManaged(who, raw, p, digest string, threads int, proxy string, profile netcfg.Profile, permitted func() bool) (string, error) {
 	if permitted == nil || !permitted() {
 		return "", os.ErrPermission
 	}
@@ -102,9 +117,9 @@ func (q *Queue) AddWith(who, raw, p, digest string, threads int, proxy string, p
 		return "", errors.New("下载连接数必须是 1 至 8")
 	}
 	transport := q.client
-	if proxy != "" {
+	if proxy != "" || profile.Proxy != "" || profile.DNS != "" || len(profile.Hosts) > 0 || profile.Required {
 		var err error
-		transport, err = proxiedClient(proxy)
+		transport, err = managedClient(profile, proxy)
 		if err != nil {
 			return "", err
 		}

@@ -472,6 +472,9 @@ func (m *Machine) attachVolume(ctx context.Context, v Volume) error {
 // Restore never creates arrays or filesystems. Debian's mdadm/udev assembles
 // arrays. Only an exact pair of recorded MD and filesystem UUIDs is mounted.
 func (m *Machine) Restore(ctx context.Context) {
+	if m.appliance != nil {
+		go m.appliance.WatchNetwork(ctx)
+	}
 	m.storageMu.Lock()
 	defer m.storageMu.Unlock()
 	if files, e := filepath.Glob(m.vmRecord("*")); e == nil && len(files) > 0 {

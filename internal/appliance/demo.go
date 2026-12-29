@@ -4,10 +4,12 @@ import (
 	"errors"
 	"time"
 
+	"github.com/AliceSync/go-nas/internal/secure"
 	"github.com/AliceSync/go-nas/internal/version"
 )
 
 type Demo struct {
+	trial    *networkTrial
 	prefs    *Settings
 	report   Report
 	accounts map[string]identity
@@ -19,7 +21,32 @@ func (d *Demo) Do(req Request) (Status, error) {
 		d.prefs = &cfg
 		d.accounts = map[string]identity{"alice": {Name: Login("alice"), Enabled: true}}
 	}
+	if d.trial != nil && time.Now().Unix() >= d.trial.Until {
+		d.prefs = &d.trial.Old
+		d.trial = nil
+	}
 	switch req.Action {
+	case "network-keep", "network-restore":
+		if d.trial == nil || d.trial.ID != req.TrialID {
+			return Status{}, errors.New("未找到试用设置")
+		}
+		if req.Action == "network-restore" {
+			d.prefs = &d.trial.Old
+		}
+		d.trial = nil
+	case "network":
+		if d.trial != nil {
+			return Status{}, errors.New("请先确认网络设置")
+		}
+		if req.Settings.Network.User != "" {
+			return Status{}, errors.New("演示环境不接收代理凭据")
+		}
+		next, err := req.Settings.Normalized()
+		if err != nil {
+			return Status{}, err
+		}
+		d.trial = &networkTrial{ID: secure.Random(16), Old: *d.prefs, Until: time.Now().Unix() + 120}
+		d.prefs = &next
 	case "packages":
 		return Status{Managed: true, Inventory: &Inventory{Kernel: "6.12 · 演示", Baseline: true, Items: []InstalledPackage{{"go-nas", version.Number, version.Number}, {"linux-image-amd64", "6.12.122-1", "6.12.117-1"}, {"smartmontools", "7.4", ""}}}}, nil
 	case "settings":
@@ -53,6 +80,10 @@ func (d *Demo) Do(req Request) (Status, error) {
 		return Status{}, errors.New("演示不支持此操作")
 	}
 	out := Status{Managed: true, Enrolled: true, SSH: Login(req.User), Activated: d.accounts[req.User].Enabled, PublicKey: d.accounts[req.User].Key, Settings: *d.prefs, Report: d.report, TrustedSources: true, RootLocked: true, Timer: "active"}
+	if d.trial != nil {
+		out.TrialID = d.trial.ID
+		out.TrialUntil = d.trial.Until
+	}
 	for i, p := range drivers {
 		v := ""
 		if i == 0 {

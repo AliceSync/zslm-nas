@@ -11,6 +11,10 @@ flowchart TB
     P --> V[目录描述符与卷身份]
     V --> F[各卷的 data 目录]
     W -->|SO_PEERCRED| A[本机特权代理]
+    LINK[非特权连接进程] -->|独立 Unix 入口| W
+    LINK -->|单条双向 TLS 隧道| C[自建中继]
+    E[外部浏览器] -->|设备 HTTPS 透传| C
+    A -->|systemd 凭据| N[本机 DNS 与代理]
     A --> M[lsblk、mdadm、ext4、挂载]
     A --> S[白名单 systemd 服务]
     A --> X[专用主机账户与更新策略]
@@ -30,6 +34,9 @@ flowchart TB
 | --- | --- | --- |
 | `go-nas serve`，UID `go-nas` | Web 桌面、ACL、审计、文件服务、下载、插件代理、PTY | 无 Linux capabilities，私有设备和临时目录，系统目录只读，限制挂载、提权及建命名空间。对托管文件具有直接读写权，是可信计算基的一部分 |
 | `go-nas agent`，UID 0 | 盘序与阵列身份、格式化、挂载、固定服务、虚拟机 | 无 TCP 监听。`/run/go-nas-agent/control.sock` 为 `root:go-nas 0660`，服务端复核对端 UID。需在宿主挂载命名空间内运行 |
+| `go-nas link`，UID `go-nas-link` | 设备身份、单隧道与数据流 | 无系统能力，不能访问共享卷、Web 私钥或 root 代理。`/var/lib/go-nas-link` 0700 |
+| `go-nas net-service`，UID `go-nas-net` | 本机 DNS、受限代理转接 | 仅绑定低端口，systemd 装载受限网络凭据 |
+| `go-nas-server`，UID `go-nas-server` | 独立中继、管理与门户 | 不持有 NAS 账号、设备网页私钥或主机控制接口。可观察路由及流量元数据 |
 | `go-nas worker ID` | 扫描和计算文件结果 | 每个插件单独 UID 和 systemd 单元，只允许 AF_UNIX，通过只读挂载的代理目录接入 |
 | `/var/lib/go-nas` | `policy.json`、初始化标记、TLS、报告与基线、下载记录、审计 | `go-nas:go-nas 0700`。策略包含敏感密钥材料，不能放进共享卷 |
 | `/var/lib/go-nas-agent` | `array-*.json`、`vm-*.json`、系统策略、账户登记、商店和应用私有数据 | `root:root 0700`，由主机代理维护 |
@@ -123,3 +130,11 @@ VM 使用固定 XML 模板和受限字段，ISO 从文件服务流入代理，�
 - Linux 内核 [MD 状态接口](https://docs.kernel.org/admin-guide/md.html)，Debian [mdadm](https://manpages.debian.org/trixie/mdadm/mdadm.8.en.html)、[lsblk](https://manpages.debian.org/trixie/util-linux/lsblk.8.en.html) 和 [wipefs](https://manpages.debian.org/trixie/util-linux/wipefs.8.en.html)。
 - [openat2](https://manpages.debian.org/trixie/manpages-dev/openat2.2.en.html)、[openat](https://manpages.debian.org/trixie/manpages-dev/open.2.en.html)、[systemd 257 的过滤实现](https://github.com/systemd/systemd/blob/v257/src/shared/seccomp-util.c) 和 [systemd.exec](https://manpages.debian.org/trixie/systemd/systemd.exec.5.en.html)。
 - [OpenSSH 客户端配置](https://manpages.debian.org/trixie/openssh-client/ssh_config.5.en.html)、[libvirt 域格式](https://libvirt.org/formatdomain.html)、[virsh](https://manpages.debian.org/trixie/libvirt-clients/virsh.1.en.html)、[RFB](https://www.rfc-editor.org/rfc/rfc6143.html) 与 [WebDAV](https://www.rfc-editor.org/rfc/rfc4918)。
+
+## 自建中继与网络
+
+中继在单一监听上有界读取 ClientHello，区分控制连接、门户和登记的设备名称。浏览器到 NAS 的 TLS 流先原样回放握手，随后按 HTTP/2 双向流传送。只允许 NAS 预开的通道，不能选择本机 TCP 目标。Web 进程和连接进程用 Unix 对端 UID 双向核验。Web 侧独立 TLS 服务把来源、入口和隧道会话绑定。连接结束时清理对应会话和控制台。
+
+设备 Token 只存独立密钥计算的 HMAC-SHA-256，签发后不再返回明文。文件锁限制授权库单实例。设备锁定、当前凭据、授权代次、连接占位和访客集合在同一互斥区变更。先写切换记录，关闭旧连接并持久化状态，再清理记录。进程意外中断后暂停受影响设备。NAS 配对凭据由标准库 AES-GCM 保护，密钥文件与密文分开存放，无法防御本机 root 或读取整个状态目录的攻击者。
+
+网络配置保留变更前状态和一次试用标识，主机维护锁串行化提交、确认、回滚和系统维护。受管 DNS 与 HTTPS 转接在独立服务中运行。下载与隧道使用同一套校验和解析逻辑。详见[中继](CLOUD.md)和[网络策略](NETWORK.md)。

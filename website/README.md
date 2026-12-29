@@ -7,10 +7,10 @@
 python3 -m http.server --bind 127.0.0.1 --directory dist/website 8080
 ```
 
-打开 [首页](http://127.0.0.1:8080/) 和 [安装指南](http://127.0.0.1:8080/install.html)。部署时将 **dist/website 内的全部文件**复制到任意静态站点目录，保留 `assets/` 和文件名。支持域名根目录及子目录。使用 HTTPS 并将 `index.html` 设为首页。无需 Node.js、数据库、后端代理或服务器端令牌。
+打开 [首页](http://127.0.0.1:8080/)、[安装指南](http://127.0.0.1:8080/install.html) 和 [自建中继](http://127.0.0.1:8080/cloud.html)。部署时将 **dist/website 内的全部文件**复制到任意静态站点目录，保留 `assets/` 和文件名。支持域名根目录及子目录。使用 HTTPS 并将 `index.html` 设为首页。无需 Node.js、数据库、后端代理或服务器端令牌。
 
-- `index.html`、`install.html` 是页面模板，导航和页脚在 `header.html`、`footer.html`。样式、逻辑和项目插图随站点提供。部署构建产物，不要直接部署模板目录。
-- 下载页由访客浏览器匿名查询 GitHub Releases。最近 100 条记录中按附件类型独立选择最高正式版本，只识别 `v主.次.补丁`、标准文件名与同版本 `SHA256SUMS`。ISO 和安装包可来自不同版本。访客从 GitHub 直接下载，站点不储存或转发镜像。
+- `index.html`、`install.html`、`cloud.html` 是页面模板，导航和页脚在 `header.html`、`footer.html`。样式、逻辑和项目插图随站点提供。部署构建产物，不要直接部署模板目录。
+- 下载页由访客浏览器匿名查询 GitHub Releases。最近 100 条记录中按附件类型独立选择最高正式版本，系统页识别 `v主.次.补丁`，ISO、安装包、源码包和整盘镜像独立选择。中继页识别 `server-v主.次.补丁`，要求同一版本的 amd64 和 arm64 附件齐全。所有下载都校验预期文件名、同版本 `SHA256SUMS` 的存在和仓库 URL。访问者仍需自行核对摘要。访客从 GitHub 直接下载，站点不储存或转发镜像。
 - 仓库尚无发行、接口超时或被限流时保留 GitHub Releases 入口与本地安装指南。若服务器另设 CSP，允许 `connect-src https://api.github.com`。站点不加载第三方脚本、字体或分析服务。
 - fork 后使用自己的 `owner/repository` 重新构建。新增正式发行时不需要重新部署页面。更改指南、截图、仓库或版本示例时需重新构建。
 

@@ -50,3 +50,26 @@ test('download requires the matching release, host, file, size and checksum list
   assert.match(select('example/my-nas',[r]).iso.url,/^https:\/\/github\.com\/example\/my-nas\/releases\//)
   assert.equal(Object.keys(select('../bad',[r])).length,0)
 })
+
+test('server tags cannot replace NAS downloads and both relay architectures must verify', () => {
+  const build = v => {
+    const r = release(v,['linux-amd64.tar.gz','linux-arm64.tar.gz'])
+    r.tag_name = 'server-v'+v
+    for (const a of r.assets) {
+      a.name = a.name.replace('go-nas-','go-nas-server-')
+      a.browser_download_url = 'https://github.com/'+repo+'/releases/download/'+r.tag_name+'/'+a.name
+    }
+    return r
+  }
+  const stable = build('1.0.0')
+  const incomplete = build('2.0.0')
+  incomplete.assets.pop()
+  const mixed = [release('0.5.0',[iso,kit]),stable,incomplete,{...build('3.0.0'),draft:true}]
+  const relay = select(repo,mixed,true)
+  assert.deepEqual(Object.keys(relay).sort(),['amd64','arm64'])
+  assert.match(relay.amd64.url,/server-v1\.0\.0\/go-nas-server-1\.0\.0-linux-amd64\.tar\.gz$/)
+  assert.equal(relay.amd64.checksums,relay.arm64.checksums)
+  assert.deepEqual(Object.keys(select(repo,mixed)).sort(),['installer','iso'])
+  stable.assets[1].browser_download_url = 'https://example.invalid/file'
+  assert.deepEqual(Object.keys(select(repo,mixed,true)),[])
+})

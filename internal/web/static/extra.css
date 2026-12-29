@@ -87,3 +87,22 @@
 .inventory-rows b,.inventory-rows small{white-space:normal;overflow-wrap:anywhere}
 .inventory-rows>div{padding:7px 2px;border-bottom:1px solid var(--line)}
 .inventory-rows>div:last-child{border-bottom:none}
+
+.relay-banner{padding:23px;border-radius:17px;display:grid;gap:13px;background:linear-gradient(95deg,#e6f8ff 9%,#e1f3ffed 40%,#deefffc4 60%,#deefff25),url(/coast.png) center 12%/cover;color:#1b538a}
+.relay-banner h2{font-size:22px;color:#133d70}
+.relay-banner p{max-width:76%;font-size:13px;overflow-wrap:anywhere}
+.net-row{display:grid;grid-template-columns:minmax(85px,auto) minmax(0,1fr) auto;align-items:center;gap:12px;font-size:13px}
+.net-row strong{justify-self:end;text-align:right}
+.app-remote .net-row:has(.tool) strong{font:13px/1.4 ui-monospace,monospace;word-break:break-all}
+.app-remote .identity summary{color:var(--blue2);font-weight:600;font-size:14px;cursor:pointer}
+.app-remote .identity[open] summary{margin-bottom:14px}
+.app-remote a[download]{color:var(--blue2);font-size:13px;text-decoration:none}
+.app-remote a[download]:hover{text-decoration:underline}
+.net-row .tool{height:28px;width:28px}
+.net-group{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(225px,100%),1fr));gap:15px}
+.net-form textarea,.net-group input{width:100%;min-width:0}
+.net-form textarea{min-height:78px;resize:vertical;line-height:1.6;font-family:ui-monospace,monospace}
+.net-form .check{display:flex;align-items:center;gap:8px;line-height:1.6;white-space:normal}
+.modal summary{cursor:pointer;color:var(--blue2);font-size:14px}
+.modal details[open] summary{margin-bottom:12px}
+@media(max-width:570px){.net-row{gap:6px}.net-row strong{font-size:12px}.relay-banner p{max-width:100%}.relay-banner{background:linear-gradient(95deg,#e6f8ff,#e1f3ffce),url(/coast.png) center/cover;padding:16px}.relay-banner h2{font-size:18px}}

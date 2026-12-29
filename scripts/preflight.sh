@@ -37,7 +37,7 @@ done
 for path in /usr/bin/lsblk /usr/sbin/wipefs /usr/sbin/blkid /usr/sbin/mdadm /usr/sbin/mkfs.ext4 /usr/bin/mount /usr/bin/systemctl /usr/bin/journalctl /usr/bin/ssh; do
     [ -x "$path" ] || missing "Missing executable $path"
 done
-for path in /srv /srv/go-nas /srv/go-nas/local /srv/go-nas/local/data /var/lib/go-nas /var/lib/go-nas-agent; do
+for path in /srv /srv/go-nas /srv/go-nas/local /srv/go-nas/local/data /var/lib/go-nas /var/lib/go-nas-link /var/lib/go-nas-agent; do
     if [ -L "$path" ]; then
         missing "Unexpected symlink $path"
     elif [ -e "$path" ] && [ ! -d "$path" ]; then
