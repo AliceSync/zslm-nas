@@ -3,6 +3,7 @@
 import {strict as assert} from 'node:assert'
 import {pathToFileURL} from 'node:url'
 import {join} from 'node:path'
+import {mkdir,writeFile} from 'node:fs/promises'
 
 function releaseAPI(){
   if(location.protocol !== 'file:') return
@@ -11,9 +12,10 @@ function releaseAPI(){
     if(url!=='https://api.github.com/repos/'+repo+'/releases?per_page=100' ||
        options.credentials!=='omit'||options.redirect!=='error') throw Error('metadata request')
     if(location.search==='?offline') throw Error('offline')
+    if(location.search==='?empty') return {ok:true,json:async()=>[]}
     const release=(version,files,server=false)=>{
       const tag=(server?'server-v':'v')+version
-      const assets=['SHA256SUMS',...files.map(f=>(server?'go-nas-server-':'go-nas-')+version+'-'+f)]
+      const assets=['SHA256SUMS',...files.map(f=>(server?'zslm-nas-server-':'zslm-nas-')+version+'-'+f)]
       return {tag_name:tag,draft:false,prerelease:false,assets:assets.map(name=>({
         state:'uploaded',name,size:1024**2,
         browser_download_url:'https://github.com/'+repo+'/releases/download/'+tag+'/'+name
@@ -32,6 +34,23 @@ export async function checkWebsite(root,{send,js,click,until,resize,has}){
   const page=name=>pathToFileURL(join(root,name+'.html')).href
   const script=await send('goog/cdp/execute',{cmd:'Page.addScriptToEvaluateOnNewDocument',
     params:{source:'('+releaseAPI.toString()+')()'}})
+  async function preview(name){
+    // Never show fabricated example releases in distributable screenshots.
+    await send('url',{url:page(name)+'?empty'})
+    if(name!=='index')await has('#release-status','尚未找到')
+    await js('document.querySelectorAll("img").forEach(i=>i.loading="eager")')
+    await until(()=>js('return [...document.images].every(i=>i.complete && i.naturalWidth>0)'),
+                'missing site image on '+name)
+    const dir=process.env.SITE_SHOTS
+    if(!dir)return
+    await mkdir(dir,{recursive:true,mode:0o700})
+    for(const width of [1280,390]){
+      await resize(width,900,width===390)
+      await js('return document.fonts.ready.then(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true)))))')
+      assert(await js('return document.documentElement.scrollWidth<=innerWidth'))
+      await writeFile(join(dir,name+'-'+width+'.png'),Buffer.from(await send('screenshot'),'base64'),{flag:'wx'})
+    }
+  }
   async function layout(){
     for(const width of [1440,820,390,320]){
       await resize(width,900,width<=390)
@@ -58,7 +77,7 @@ export async function checkWebsite(root,{send,js,click,until,resize,has}){
   try{
     await send('url',{url:page('index')})
     await layout()
-    await gallery('store')
+    for(const name of ['storage','system','profile','notifications','store'])await gallery(name)
     await gallery('linux-guest')
     await gallery('cloud-remote')
     await gallery('cloud-network')
@@ -76,7 +95,7 @@ export async function checkWebsite(root,{send,js,click,until,resize,has}){
       assert.deepEqual(await js(`const card=document.querySelector('[data-kind="'+arguments[0]+'"]')
         return [card.querySelector('.download-link').href,
                 card.querySelector('.related [href$=SHA256SUMS]').href]`,kind),
-        [url+'go-nas-'+v+'-'+suffix,url+'SHA256SUMS'])
+        [url+'zslm-nas-'+v+'-'+suffix,url+'SHA256SUMS'])
     }
     await has('[data-version]','1.4.0')
     await gallery('install-wifi')
@@ -93,11 +112,12 @@ export async function checkWebsite(root,{send,js,click,until,resize,has}){
       const base=releases+'/download/server-v1.6.0/'
       assert.deepEqual(await js(`const card=document.querySelector('[data-kind="'+arguments[0]+'"]')
         return [card.querySelector('.download-link').href,card.querySelector('.related [href$=SHA256SUMS]').href]`,arch),
-        [base+'go-nas-server-1.6.0-linux-'+arch+'.tar.gz',base+'SHA256SUMS'])
+        [base+'zslm-nas-server-1.6.0-linux-'+arch+'.tar.gz',base+'SHA256SUMS'])
     }
     await send('url',{url:page('cloud')+'?offline'})
     await has('#release-status','暂时无法读取')
     assert.deepEqual(await js(`return [...document.querySelectorAll('.download-link')].map(a=>a.href)`),[releases,releases])
+    for(const name of ['index','install','cloud'])await preview(name)
     assert.deepEqual((await send('log',{type:'browser'})).filter(x=>x.level==='SEVERE'),[])
     console.log('PASS  website, responsive galleries, release downloads, checksum links and offline fallback')
   }finally{

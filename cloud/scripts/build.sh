@@ -7,9 +7,10 @@ umask 022
 [[ $# == 1 && ! -e "$1" && ! -L "$1" ]] || { echo 'usage: cloud/scripts/build.sh NEW_DIR' >&2; exit 1; }
 out=$(realpath -m -- "$1")
 mkdir -p -- "$(dirname -- "$out")"
-work=$(mktemp -d -- "$(dirname -- "$out")/.go-nas-dist.XXXXXXXX")
+work=$(mktemp -d -- "$(dirname -- "$out")/.zslm-nas-dist.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 trap 'exit 1' INT HUP TERM
+release_tree "$work"
 version=$(./cloud/scripts/version.sh)
 export GOOS=linux GOAMD64=v1 GOARM64=v8.0
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1798416000}"
@@ -17,16 +18,16 @@ mkdir "$work/release"
 for arch in amd64 arm64; do
     export GOARCH=$arch
     check_source
-    name="go-nas-server-$version-linux-$arch"
+    name="zslm-nas-server-$version-linux-$arch"
     stage=$work/$name
     mkdir "$stage"
-    go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o "$stage/go-nas-server" ./cloud/cmd/go-nas-server
+    go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o "$stage/zslm-nas-server" ./cloud/cmd/zslm-nas-server
     install -m755 cloud/packaging/{install,uninstall}.sh "$stage/"
-    install -m644 cloud/README.md LICENSE packaging/GO-LICENSE cloud/packaging/go-nas-server.service "$stage/"
+    install -m644 cloud/README.md LICENSE packaging/GO-LICENSE cloud/packaging/zslm-nas-server.service "$stage/"
     printf '%s %s\n' "$version" "$arch" >"$stage/VERSION"
     (
         cd "$stage"
-        sha256sum GO-LICENSE LICENSE README.md VERSION go-nas-server go-nas-server.service install.sh uninstall.sh >SHA256SUMS
+        sha256sum GO-LICENSE LICENSE README.md VERSION install.sh uninstall.sh zslm-nas-server zslm-nas-server.service >SHA256SUMS
         sha256sum --strict --quiet -c SHA256SUMS
     )
     tar --sort=name --format=gnu --numeric-owner --owner=0 --group=0 \

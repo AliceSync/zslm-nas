@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/AliceSync/go-nas/internal/local"
-	"github.com/AliceSync/go-nas/internal/model"
-	"github.com/AliceSync/go-nas/internal/secure"
-	"github.com/AliceSync/go-nas/internal/vault"
+	"github.com/AliceSync/zslm-nas/internal/local"
+	"github.com/AliceSync/zslm-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/vault"
 )
 
 func TestWorkerIsolation(t *testing.T) {

@@ -16,12 +16,12 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/AliceSync/go-nas/internal/local"
-	"github.com/AliceSync/go-nas/internal/model"
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/local"
+	"github.com/AliceSync/zslm-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
-const Socket = "/run/go-nas-plugins/broker.sock"
+const Socket = "/run/zslm-nas-plugins/broker.sock"
 const MaxEntries = 5000
 const maxBytes int64 = 64 << 30
 

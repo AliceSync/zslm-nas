@@ -1,4 +1,4 @@
-// Package server implements the standalone self-hosted Go NAS relay.
+// Package server implements the standalone self-hosted 作死Nas relay.
 package server
 
 import (
@@ -19,9 +19,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/AliceSync/go-nas/cloud/protocol"
-	"github.com/AliceSync/go-nas/internal/netcfg"
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/cloud/protocol"
+	"github.com/AliceSync/zslm-nas/internal/netcfg"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 type Token struct {

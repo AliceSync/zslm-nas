@@ -10,10 +10,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/AliceSync/go-nas/gnapp"
-	"github.com/AliceSync/go-nas/internal/market"
-	"github.com/AliceSync/go-nas/internal/model"
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/gnapp"
+	"github.com/AliceSync/zslm-nas/internal/market"
+	"github.com/AliceSync/zslm-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 // Runs are serialized and attempts are recorded before dispatch. A restart
@@ -160,12 +160,15 @@ func (s *Server) runSchedule(ctx context.Context, id, digest string, now time.Ti
 			return os.ErrPermission
 		}
 	}
-	reply, e := s.market(ctx, market.Request{Action: "call", ID: id, Digest: digest, Generation: g.Generation, Call: &req})
+	reply, e := s.market(ctx, market.Request{Action: "call", ID: id, Digest: digest, Generation: g.Generation, Private: g.Private, Call: &req})
 	if e != nil {
 		return e
 	}
-	if reply.Page == nil || reply.Page.Validate() != nil || len(reply.Page.Export) > 0 || reply.Page.Save || len(reply.Page.Data) != 0 {
+	if reply.Page == nil || reply.Page.Validate() != nil || len(reply.Page.Export) > 0 || reply.Page.SaveConfig || len(reply.Page.Config) != 0 || reply.Page.Save || len(reply.Page.Data) != 0 {
 		return os.ErrPermission
+	}
+	if reply.Page.Notify && s.store.Snapshot().AppAllowed(g.RunAs, id, digest) {
+		s.appNotification(g.RunAs, id)
 	}
 	return nil
 }

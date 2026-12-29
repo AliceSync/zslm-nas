@@ -20,17 +20,20 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/AliceSync/go-nas/cloud/link"
-	"github.com/AliceSync/go-nas/internal/console"
-	"github.com/AliceSync/go-nas/internal/host"
-	"github.com/AliceSync/go-nas/internal/media"
-	"github.com/AliceSync/go-nas/internal/model"
-	"github.com/AliceSync/go-nas/internal/netcfg"
-	"github.com/AliceSync/go-nas/internal/plugin"
-	"github.com/AliceSync/go-nas/internal/secure"
-	"github.com/AliceSync/go-nas/internal/transfer"
-	"github.com/AliceSync/go-nas/internal/vault"
-	"github.com/AliceSync/go-nas/internal/version"
+	"github.com/AliceSync/zslm-nas/cloud/link"
+	"github.com/AliceSync/zslm-nas/internal/appliance"
+	"github.com/AliceSync/zslm-nas/internal/console"
+	"github.com/AliceSync/zslm-nas/internal/host"
+	"github.com/AliceSync/zslm-nas/internal/media"
+	"github.com/AliceSync/zslm-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/netcfg"
+	"github.com/AliceSync/zslm-nas/internal/notify"
+	"github.com/AliceSync/zslm-nas/internal/plugin"
+	"github.com/AliceSync/zslm-nas/internal/ports"
+	"github.com/AliceSync/zslm-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/transfer"
+	"github.com/AliceSync/zslm-nas/internal/vault"
+	"github.com/AliceSync/zslm-nas/internal/version"
 )
 
 const Version = version.Number
@@ -39,20 +42,28 @@ const Version = version.Number
 var desktop embed.FS
 
 type Config struct {
-	Link        *link.Socket
-	Ingress     string
-	Managed     bool
-	Dir         string
-	Volumes     string
-	Host        host.API
-	Demo        bool
-	Workers     map[string]int
-	TLSUntil    time.Time
-	CheckVolume func(string, *os.File) error
+	Notifications  notify.Transport
+	Ports          *ports.Manager
+	Link           *link.Socket
+	Ingress        string
+	Managed        bool
+	Dir            string
+	Volumes        string
+	Host           host.API
+	Demo           bool
+	Workers        map[string]int
+	TLSUntil       time.Time
+	TLSFingerprint string
+	CheckVolume    func(string, *os.File) error
 }
 type Server struct {
+	inbox       *notify.Center
+	codes       challengeBook
+	images      chan struct{}
+	ports       *ports.Manager
 	relay       *gateway
 	maintenance maintenanceAlerts
+	releases    releases
 	loops       sync.WaitGroup
 	writeGate   sync.RWMutex
 	stopping    bool
@@ -77,6 +88,7 @@ type Server struct {
 	metrics     metrics
 	health      healthCache
 	tlsUntil    time.Time
+	otpTag      string
 	static      http.Handler
 	cancel      context.CancelFunc
 }
@@ -88,7 +100,12 @@ func New(cfg Config) (*Server, error) {
 	if e := os.MkdirAll(cfg.Dir, 0700); e != nil {
 		return nil, e
 	}
-	s := &Server{managed: cfg.Managed, dir: cfg.Dir, demo: cfg.Demo, host: cfg.Host, tlsUntil: cfg.TLSUntil}
+	s := &Server{ports: cfg.Ports, managed: cfg.Managed, dir: cfg.Dir, demo: cfg.Demo, host: cfg.Host, tlsUntil: cfg.TLSUntil}
+	// Distinguish the same account name on different devices. This is
+	// only an authenticator label. Certificate renewal cannot change a key.
+	if secure.Hex(strings.ToLower(cfg.TLSFingerprint), 32) {
+		s.otpTag = "@" + strings.ToUpper(cfg.TLSFingerprint[:8])
+	}
 	var e error
 	s.store, e = model.Open(filepath.Join(s.dir, "policy.json"))
 	if e != nil {
@@ -101,6 +118,10 @@ func New(cfg Config) (*Server, error) {
 		return nil, e
 	}
 	s.auth.init()
+	s.images = make(chan struct{}, 2)
+	if e = s.initInbox(cfg.Notifications); e != nil {
+		return nil, e
+	}
 	if cfg.Demo {
 		if e = s.seed(cfg.Volumes); e != nil {
 			return nil, e
@@ -123,6 +144,7 @@ func New(cfg Config) (*Server, error) {
 		return nil, e
 	}
 	s.static = http.FileServerFS(static)
+	s.loadReleases()
 	s.metrics.init(s.demo)
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
@@ -143,6 +165,8 @@ func New(cfg Config) (*Server, error) {
 	s.media = media.New(s.store, s.files, s.demo)
 	s.loops.Go(func() { s.media.Watch(ctx) })
 	s.loops.Go(func() { s.monitor(ctx) })
+	s.loops.Go(func() { s.inbox.Run(ctx) })
+	s.loops.Go(func() { s.watchAlerts(ctx) })
 	if cfg.Managed && !cfg.Demo {
 		s.loops.Go(func() { s.watchMaintenance(ctx) })
 	}
@@ -186,17 +210,17 @@ func (s *Server) seed(volumes string) error {
 		return e
 	}
 	for name, b := range map[string][]byte{
-		"ocean/data/影像馆/晴海 · 夏日.png": wall,
-		"ocean/data/文档/使用说明.txt":     []byte("欢迎来到 Go NAS。\n\n这是本机临时演示。文件操作在独立目录中真实执行。\n演示数据将在程序退出时清理。请勿存入重要资料。\n"),
-		"ocean/data/项目资料/归档计划.md":    []byte("# 归档计划\n\n- 核对文件摘要\n- 验证离线备份\n- 做一次恢复演练\n"),
-		"ocean/data/文档/归档计划（副本）.md":  []byte("# 归档计划\n\n- 核对文件摘要\n- 验证离线备份\n- 做一次恢复演练\n"),
-		"ocean/data/欢迎使用.txt":        []byte("晴海 · Go NAS\n打开底部程序坞，开始探索你的私有存储。\n"),
+		"ocean/data/影像馆/作死Nas · 夏日.png": wall,
+		"ocean/data/文档/使用说明.txt":        []byte("欢迎来到 作死Nas。\n\n这是本机临时演示。文件操作在独立目录中真实执行。\n演示数据将在程序退出时清理。请勿存入重要资料。\n"),
+		"ocean/data/项目资料/归档计划.md":       []byte("# 归档计划\n\n- 核对文件摘要\n- 验证离线备份\n- 做一次恢复演练\n"),
+		"ocean/data/文档/归档计划（副本）.md":     []byte("# 归档计划\n\n- 核对文件摘要\n- 验证离线备份\n- 做一次恢复演练\n"),
+		"ocean/data/欢迎使用.txt":           []byte("作死Nas\n打开底部程序坞，开始探索你的私有存储。\n"),
 	} {
 		if e = os.WriteFile(filepath.Join(volumes, name), b, 0600); e != nil {
 			return e
 		}
 	}
-	s.audit.record("system", "local", "演示环境已启动", "harumi-nas", true)
+	s.audit.record("system", "local", "演示环境已启动", "zslm-nas", true)
 	return nil
 }
 
@@ -221,6 +245,8 @@ func status(e error) (int, string) {
 		return 401, e.Error()
 	case errors.Is(e, errSlow):
 		return 429, e.Error()
+	case errors.Is(e, host.ErrUnavailable):
+		return http.StatusServiceUnavailable, host.ErrUnavailable.Error()
 	case errors.Is(e, os.ErrPermission), errors.Is(e, vault.ErrUnsafe), errors.Is(e, syscall.ELOOP), errors.Is(e, syscall.EXDEV):
 		return 403, "权限不足或路径不安全"
 	case errors.Is(e, os.ErrNotExist):
@@ -268,7 +294,7 @@ func (s *Server) allowed(r *http.Request) bool {
 	} else if r.TLS == nil {
 		return false
 	}
-	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" && !(r.Method == "GET" && r.URL.Path == "/" && r.Header.Get("Sec-Fetch-Mode") == "navigate") {
 		return false
 	}
 	if origin := r.Header.Get("Origin"); origin != "" {
@@ -341,7 +367,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) route(w http.ResponseWriter, r *http.Request) (any, error) {
 	method, p := r.Method, r.URL.Path
 	change := method != "GET" && method != "HEAD"
-	if change && r.Header.Get("X-Go-NAS") != "1" {
+	if change && r.Header.Get("X-ZSLM-NAS") != "1" {
 		return nil, os.ErrPermission
 	}
 	if method == "GET" && p == "/api/session" {
@@ -365,6 +391,10 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) (any, error) {
 		s.logout(w, a)
 		s.audit.record(a.User, ip(r), "注销", "", true)
 		return success, nil
+	case "GET /api/notifications", "POST /api/notifications":
+		return s.notifications(w, r, a)
+	case "GET /api/avatar", "PUT /api/avatar", "DELETE /api/avatar":
+		return s.avatarAPI(w, r, a)
 	case "POST /api/account":
 		return s.account(w, r, a)
 	case "GET /api/overview":
@@ -373,10 +403,11 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) (any, error) {
 			return nil, e
 		}
 		result := map[string]any{"volumes": volumes, "host": s.metrics.hostname, "events": s.audit.list(a.User, a.Admin, 8)}
+		result["inbox"], result["unread"] = s.inbox.Inbox(a.User, a.Admin, 40)
 		if a.Admin {
 			result["alerts"] = s.notices(r.Context(), volumes)
 		}
-		if a.Admin || a.Role == "observer" {
+		if a.Admin {
 			result["history"] = s.metrics.series()
 			result["system"] = s.metrics.system
 			result["cores"] = s.metrics.cores
@@ -411,12 +442,16 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, os.ErrPermission
 	}
 	switch method + " " + p {
+	case "GET /api/entrance", "POST /api/entrance":
+		return s.entranceAPI(w, r, a)
 	case "GET /api/remote", "POST /api/remote":
 		return s.remoteAPI(w, r, a)
 	case "GET /api/media", "POST /api/media":
 		return s.mediaAPI(w, r, a)
 	case "POST /api/power":
 		return s.power(w, r, a)
+	case "GET /api/release", "POST /api/release":
+		return s.releaseAPI(w, r, a)
 	case "GET /api/system", "POST /api/system":
 		return s.systemAPI(w, r, a)
 	case "GET /api/access":
@@ -446,7 +481,7 @@ func (s *Server) hostAPI(w http.ResponseWriter, r *http.Request, a session) (any
 		q := r.URL.Query()
 		req := host.Request{Op: q.Get("op"), Name: q.Get("name")}
 		switch req.Op {
-		case "inventory", "services", "smart", "logs", "vms":
+		case "inventory", "monitor", "services", "smart", "logs", "vms":
 			return s.host.Do(r.Context(), req)
 		default:
 			return nil, os.ErrPermission
@@ -464,8 +499,11 @@ func (s *Server) hostAPI(w http.ResponseWriter, r *http.Request, a session) (any
 		return nil, os.ErrPermission
 	}
 	switch v.Op {
-	case "plan":
-	case "commit", "mount", "service", "vm":
+	case "plan", "delete-plan", "mount", "service", "vm", "smart-settings", "smart-scan":
+		if err := s.alive(a); err != nil {
+			return nil, err
+		}
+	case "commit", "delete":
 		if e := s.confirm(a, in.Password); e != nil {
 			return nil, e
 		}
@@ -475,10 +513,29 @@ func (s *Server) hostAPI(w http.ResponseWriter, r *http.Request, a session) (any
 	v.Owner = a.ID
 	target := strings.TrimSpace(v.Name + " " + v.Action)
 	if v.Op == "commit" {
-		target = "RAID " + secure.Digest(v.Token)[:12]
+		target = "创建存储池 " + secure.Digest(v.Token)[:12]
 	}
-	out, e := s.host.Do(r.Context(), v)
-	if v.Op == "mount" || v.Op == "commit" {
+	var out host.Reply
+	var e error
+	if v.Op == "delete-plan" || v.Op == "delete" {
+		s.marketMu.Lock()
+		defer s.marketMu.Unlock()
+		if s.downloads.Busy() {
+			e = errors.New("请先等待下载完成或暂停任务")
+		} else {
+			e = s.files.RemoveVolume(v.Name, func() error {
+				if err := s.alive(a); err != nil {
+					return err
+				}
+				var err error
+				out, err = s.host.Do(r.Context(), v)
+				return err
+			})
+		}
+	} else {
+		out, e = s.host.Do(r.Context(), v)
+	}
+	if v.Op == "delete" || v.Op == "mount" || v.Op == "commit" || v.Op == "smart-settings" || v.Op == "smart-scan" {
 		s.health.invalidate()
 	}
 	if out.Plan != nil {
@@ -490,14 +547,13 @@ func (s *Server) hostAPI(w http.ResponseWriter, r *http.Request, a session) (any
 
 func (s *Server) installVM(w http.ResponseWriter, r *http.Request, a session) (any, error) {
 	var in struct {
-		VM       host.VM `json:"vm"`
-		Path     string  `json:"path"`
-		Password string  `json:"password"`
+		VM   host.VM `json:"vm"`
+		Path string  `json:"path"`
 	}
 	if e := input(w, r, &in); e != nil {
 		return nil, e
 	}
-	if e := s.confirm(a, in.Password); e != nil {
+	if e := s.alive(a); e != nil {
 		return nil, e
 	}
 	f, v, e := s.files.Read(a.User, in.Path)
@@ -515,17 +571,16 @@ func (s *Server) installVM(w http.ResponseWriter, r *http.Request, a session) (a
 }
 func (s *Server) configure(w http.ResponseWriter, r *http.Request, a session) (any, error) {
 	var in struct {
-		ID       string      `json:"id"`
-		Scan     string      `json:"scan"`
-		Action   string      `json:"action"`
-		Grant    model.Grant `json:"grant"`
-		Password string      `json:"password"`
+		ID     string      `json:"id"`
+		Scan   string      `json:"scan"`
+		Action string      `json:"action"`
+		Grant  model.Grant `json:"grant"`
 	}
 	if e := input(w, r, &in); e != nil {
 		return nil, e
 	}
 	if in.Action != "run" {
-		if e := s.confirm(a, in.Password); e != nil {
+		if e := s.alive(a); e != nil {
 			return nil, e
 		}
 	}
@@ -610,16 +665,15 @@ func (s *Server) consoleAPI(w http.ResponseWriter, r *http.Request, a session) (
 		return success, nil
 	}
 	var in struct {
-		Kind     string `json:"kind"`
-		Name     string `json:"name"`
-		Password string `json:"password"`
-		Cols     int    `json:"cols"`
-		Rows     int    `json:"rows"`
+		Kind string `json:"kind"`
+		Name string `json:"name"`
+		Cols int    `json:"cols"`
+		Rows int    `json:"rows"`
 	}
 	if e := input(w, r, &in); e != nil {
 		return nil, e
 	}
-	if e := s.confirm(a, in.Password); e != nil {
+	if e := s.alive(a); e != nil {
 		return nil, e
 	}
 	var conn io.ReadWriteCloser
@@ -646,7 +700,18 @@ func (s *Server) consoleAPI(w http.ResponseWriter, r *http.Request, a session) (
 		if s.demo {
 			conn = console.Demo()
 		} else {
-			conn, e = console.SSH(in.Name, s.dir, in.Cols, in.Rows)
+			conn, e = console.SSH(r.Context(), in.Name, in.Cols, in.Rows, func(pub string) error {
+				s.systemMu.Lock()
+				defer s.systemMu.Unlock()
+				if err := s.alive(a); err != nil {
+					return err
+				}
+				if in.Name != appliance.Login(a.User) || !a.Admin {
+					return os.ErrPermission
+				}
+				_, err := s.system(r.Context(), appliance.Request{Action: "console-key", Key: pub, User: a.User})
+				return err
+			})
 		}
 	case "vnc":
 		conn, e = s.host.Console(r.Context(), in.Name)
@@ -654,6 +719,10 @@ func (s *Server) consoleAPI(w http.ResponseWriter, r *http.Request, a session) (
 		return nil, os.ErrPermission
 	}
 	if e == nil {
+		if err := s.alive(a); err != nil {
+			conn.Close()
+			return nil, err
+		}
 		id, e = s.hub.Add(a.ID, conn)
 	}
 	s.audit.record(a.User, ip(r), "控制台 · "+in.Kind, in.Name, e == nil)

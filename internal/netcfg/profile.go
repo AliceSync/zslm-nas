@@ -297,3 +297,43 @@ func (p Profile) DialVerified(ctx context.Context, target, proxy string) (net.Co
 	}
 	return alt.connect(ctx, target)
 }
+
+// DialService resolves once through the NAS DNS profile, then gives a numeric
+// target to the dialer or proxy. A failed proxy is never retried directly.
+// Ordinary users cannot use SMTP or push tests to reach a LAN or metadata IP.
+func (p Profile) DialService(ctx context.Context, address string, allowLAN bool) (net.Conn, error) {
+	host, port, e := net.SplitHostPort(address)
+	if e != nil || !Host(host) || !Port(port) {
+		return nil, ErrPolicy
+	}
+	viaProxy := p.Proxy != "" && !p.bypass(host)
+	if !viaProxy && p.Required && !p.bypass(host) {
+		return nil, ErrPolicy
+	}
+	ips, e := p.Lookup(ctx, "ip", host)
+	if e != nil || len(ips) == 0 {
+		return nil, ErrDNS
+	}
+	for _, a := range ips {
+		a = a.Unmap()
+		if !ValidIP(a) || (!Public(a) && !(allowLAN && a.IsPrivate())) {
+			return nil, ErrPolicy
+		}
+	}
+	for _, a := range ips {
+		target := net.JoinHostPort(a.Unmap().String(), port)
+		var c net.Conn
+		if viaProxy {
+			c, e = p.connect(ctx, target)
+		} else {
+			c, e = dialer.DialContext(ctx, "tcp", target)
+		}
+		if e == nil {
+			return c, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
+	return nil, ErrConnect
+}

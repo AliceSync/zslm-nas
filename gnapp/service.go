@@ -20,6 +20,7 @@ import (
 // The broker persists Data separately per user and package ID. Content is sent
 // only for a single file explicitly selected by the caller.
 type Request struct {
+	Config   []byte  `json:"config,omitempty"`
 	App      string  `json:"app"`
 	User     string  `json:"user"`
 	Action   string  `json:"action"`
@@ -41,6 +42,11 @@ type Entry struct {
 // Page is a declarative view. The desktop never executes scripts or renders
 // markup from a third party. Saving an empty slice clears that user's data.
 type Page struct {
+	Config     []byte `json:"config,omitempty"`
+	SaveConfig bool   `json:"saveConfig,omitempty"`
+	// Notify requests a system-authored completion notice to this user.
+	// No message text, destination or delivery credential comes from the app.
+	Notify  bool     `json:"notify,omitempty"`
 	Title   string   `json:"title"`
 	Summary string   `json:"summary"`
 	Hint    string   `json:"hint,omitempty"`
@@ -69,6 +75,7 @@ type Button struct {
 type Handler func(Request) Page
 
 const (
+	MaxConfig  = 16 << 10
 	MaxState   = 128 << 10
 	MaxInput   = 4096
 	MaxFile    = 256 << 10
@@ -90,7 +97,7 @@ func valid(s string, max int) bool {
 	return true
 }
 func (r Request) Validate() error {
-	if !ID.MatchString(r.App) || !action.MatchString(r.Action) || !valid(r.User, 31) || !valid(r.Input, MaxInput) || !valid(r.Item, 256) || !valid(r.Selected, 240) || len(r.Files) > 256 || len(r.Content) > MaxFile || len(r.Data) > MaxState {
+	if !ID.MatchString(r.App) || !action.MatchString(r.Action) || !valid(r.User, 31) || !valid(r.Input, MaxInput) || !valid(r.Item, 256) || !valid(r.Selected, 240) || len(r.Files) > 256 || len(r.Content) > MaxFile || len(r.Config) > MaxConfig || len(r.Data) > MaxState {
 		return ErrResponse
 	}
 	for _, f := range r.Files {
@@ -112,7 +119,7 @@ func buttons(b []Button) bool {
 	return true
 }
 func (p Page) Validate() error {
-	if !valid(p.Title, 160) || !valid(p.Error, 512) || !valid(p.Summary, 4096) || !valid(p.Hint, 180) || !buttons(p.Actions) || len(p.Data) > MaxState || len(p.Export) > MaxFile || len(p.Rows) > 256 {
+	if !valid(p.Title, 160) || !valid(p.Error, 512) || !valid(p.Summary, 4096) || !valid(p.Hint, 180) || !buttons(p.Actions) || len(p.Config) > MaxConfig || len(p.Data) > MaxState || len(p.Export) > MaxFile || len(p.Rows) > 256 {
 		return ErrResponse
 	}
 	for _, row := range p.Rows {
@@ -153,7 +160,7 @@ func serveConn(c net.Conn, h Handler) {
 // has no external network. Idle instances leave the socket to the supervisor.
 func Serve(h Handler) error {
 	if os.Geteuid() == 0 || os.Getenv("LISTEN_FDS") != "1" || os.Getenv("LISTEN_PID") != strconv.Itoa(os.Getpid()) {
-		return errors.New("需要由 Go NAS 应用管理器启动")
+		return errors.New("需要由 作死Nas 应用管理器启动")
 	}
 	f := os.NewFile(3, "gnapp")
 	if f == nil {

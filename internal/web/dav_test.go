@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AliceSync/go-nas/internal/model"
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 func TestDevicePaths(t *testing.T) {
@@ -20,8 +20,8 @@ func TestDevicePaths(t *testing.T) {
 		{"/dav/..", "/data/相册", ""},
 		{"/dav/./file", "/data", ""},
 		{"/dav//", "/data", ""},
-		{"/dav/local/.gonas-trash", "/", ""},
-		{"/dav/.gonas-staging", "/data", ""},
+		{"/dav/local/.zslmnas-trash", "/", ""},
+		{"/dav/.zslmnas-staging", "/data", ""},
 		{"/other/food", "/data", ""},
 	} {
 		got, e := davPath(r.input, r.root)
@@ -39,7 +39,7 @@ func TestScopedWebDAVDevices(t *testing.T) {
 	b.call(200, "PUT", "/api/files?path=/local/private", "hidden")
 	grant := func(label, mode string) (string, string) {
 		t.Helper()
-		x := parse(t, b.call(200, "POST", "/api/account", map[string]any{"action": "dav", "password": testPW, "root": root, "label": label, "mode": mode, "days": 7}))
+		x := parse(t, b.call(200, "POST", "/api/account", map[string]any{"action": "dav", "root": root, "label": label, "mode": mode, "days": 7}))
 		token := x["token"].(string)
 		raw := string(b.call(200, "GET", "/api/session", nil))
 		if strings.Contains(raw, token) || strings.Contains(raw, secure.Digest(token)) {
@@ -57,8 +57,8 @@ func TestScopedWebDAVDevices(t *testing.T) {
 	phone, id := grant("手机", "")
 	submit, _ := grant("投递", "submit")
 	disk, _ := grant("电脑", "inherit")
-	b.call(400, "POST", "/api/account", map[string]any{"action": "dav", "password": testPW, "root": root, "label": "手机", "days": 2})
-	b.call(400, "POST", "/api/account", map[string]any{"action": "dav", "password": testPW, "root": root, "label": "invalid", "days": 502})
+	b.call(400, "POST", "/api/account", map[string]any{"action": "dav", "root": root, "label": "手机", "days": 2})
+	b.call(400, "POST", "/api/account", map[string]any{"action": "dav", "root": root, "label": "invalid", "days": 502})
 	b.call(409, "POST", "/api/files", map[string]string{"action": "move", "path": root, "to": "/local/unpinned"})
 	p := "/dav/" + url.PathEscape("花.txt")
 	b.dav = phone
@@ -89,7 +89,7 @@ func TestScopedWebDAVDevices(t *testing.T) {
 	if got := string(b.call(200, "GET", "/dav/NewFolder/document", nil)); got != "safe" {
 		t.Fatal(got)
 	}
-	b.call(200, "POST", "/api/account", map[string]any{"action": "revokeDAV", "device": id, "password": testPW})
+	b.call(200, "POST", "/api/account", map[string]any{"action": "revokeDAV", "device": id})
 	b.dav = phone
 	b.call(401, "GET", p, nil)
 	b.dav = disk
@@ -122,8 +122,8 @@ func TestDeviceCannotExceedOwner(t *testing.T) {
 		t.Fatal(e)
 	}
 	b.csrf = parse(t, b.call(200, "POST", "/api/login", credential{User: "tester", Password: testPW}))["csrf"].(string)
-	b.call(403, "POST", "/api/account", map[string]any{"action": "dav", "root": "/local", "mode": "submit", "password": testPW})
-	b.dav = parse(t, b.call(200, "POST", "/api/account", map[string]any{"action": "dav", "root": "/local", "mode": "inherit", "password": testPW}))["token"].(string)
+	b.call(403, "POST", "/api/account", map[string]any{"action": "dav", "root": "/local", "mode": "submit"})
+	b.dav = parse(t, b.call(200, "POST", "/api/account", map[string]any{"action": "dav", "root": "/local", "mode": "inherit"}))["token"].(string)
 	b.call(207, "PROPFIND", "/dav/", nil, "Depth", "1")
 	b.call(403, "PUT", "/dav/denied", "file")
 	if e := s.store.Update(func(d *model.State) error { d.Rules = nil; return nil }); e != nil {

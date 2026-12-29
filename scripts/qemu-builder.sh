@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build disk and ISO in a disposable VM, even on a non-Debian host. Does
-# not need sudo, a prior Go NAS image, bridged networking or host mounts.
+# not need sudo, a prior 作死Nas image, bridged networking or host mounts.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$PATH:/usr/sbin:/sbin" LC_ALL=C
@@ -11,16 +11,16 @@ umask 077
 for name in cpio mkfs.ext4 debugfs depmod debootstrap dpkg-deb gpgv python3 apt-get curl; do
     command -v "$name" >/dev/null || { echo "missing $name" >&2; exit 1; }
 done
-if [[ -z ${GONAS_QEMU_PREFIX:-} ]]; then command -v qemu-system-x86_64 >/dev/null; fi
-[[ ${GONAS_IMAGE_GIB:-16} =~ ^[1-9][0-9]{1,3}$ && ${GONAS_FIRMWARE:-common} =~ ^(none|common)$ ]]
-lab=$(mktemp -d --tmpdir go-nas-build.XXXXXXXX)
+if [[ -z ${ZSLMNAS_QEMU_PREFIX:-} ]]; then command -v qemu-system-x86_64 >/dev/null; fi
+[[ ${ZSLMNAS_IMAGE_GIB:-16} =~ ^[1-9][0-9]{1,3}$ && ${ZSLMNAS_FIRMWARE:-common} =~ ^(none|common)$ ]]
+lab=$(mktemp -d --tmpdir zslm-nas-build.XXXXXXXX)
 trap 'rm -rf -- "$lab"' EXIT
 trap 'exit 1' INT TERM HUP
-flags=(--keyring "${GONAS_DEBIAN_KEYRING:-/usr/share/keyrings/debian-archive-keyring.gpg}" --seed "$lab/seed")
-if [[ ${GONAS_FIRMWARE:-common} == none ]]; then flags+=(--no-firmware); fi
-case ${GONAS_DEBIAN_MIRROR:-https://deb.debian.org/debian} in
+flags=(--keyring "${ZSLMNAS_DEBIAN_KEYRING:-/usr/share/keyrings/debian-archive-keyring.gpg}" --seed "$lab/seed")
+if [[ ${ZSLMNAS_FIRMWARE:-common} == none ]]; then flags+=(--no-firmware); fi
+case ${ZSLMNAS_DEBIAN_MIRROR:-https://deb.debian.org/debian} in
     https://deb.debian.org/debian) mirror=$lab/archive ;;
-    file:///*) mirror=$(realpath -e -- "${GONAS_DEBIAN_MIRROR#file://}");flags+=(--verify-only) ;;
+    file:///*) mirror=$(realpath -e -- "${ZSLMNAS_DEBIAN_MIRROR#file://}");flags+=(--verify-only) ;;
     *) echo 'use the official Debian archive or a signed local cache' >&2; exit 1;;
 esac
 if [[ $1 == --wifi-test ]]; then flags+=(--wifi-lab); fi

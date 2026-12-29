@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/AliceSync/go-nas/internal/vault"
+	"github.com/AliceSync/zslm-nas/internal/vault"
 )
 
 const MaxThreads = 8
@@ -24,7 +24,7 @@ func fetchPart(ctx context.Context, c *http.Client, raw string, offset, end int6
 	if e != nil {
 		return nil, errURL
 	}
-	req.Header.Set("User-Agent", "Go-NAS")
+	req.Header.Set("User-Agent", "ZSLM-NAS")
 	req.Header.Set("Accept-Encoding", "identity")
 	if end >= offset {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", offset, end))

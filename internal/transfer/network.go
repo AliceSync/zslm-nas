@@ -6,7 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
-	"github.com/AliceSync/go-nas/internal/netcfg"
+	"github.com/AliceSync/zslm-nas/internal/netcfg"
 	"net"
 	"net/http"
 	"net/netip"

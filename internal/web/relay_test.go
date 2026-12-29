@@ -21,12 +21,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AliceSync/go-nas/cloud/link"
-	"github.com/AliceSync/go-nas/cloud/protocol"
-	"github.com/AliceSync/go-nas/cloud/server"
-	"github.com/AliceSync/go-nas/internal/host"
-	"github.com/AliceSync/go-nas/internal/local"
-	"github.com/AliceSync/go-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/cloud/link"
+	"github.com/AliceSync/zslm-nas/cloud/protocol"
+	"github.com/AliceSync/zslm-nas/cloud/server"
+	"github.com/AliceSync/zslm-nas/internal/host"
+	"github.com/AliceSync/zslm-nas/internal/local"
+	"github.com/AliceSync/zslm-nas/internal/model"
 )
 
 func totpNow(secret string) string { return totpAt(secret, time.Now()) }
@@ -81,7 +81,7 @@ func waitFor(t *testing.T, check func() bool) {
 // Exercises all three services using real Linux peer credentials, mTLS, an
 // inner browser HTTPS session and HTTP/2 streams. No external DNS or ports.
 func TestSelfHostedLifecycle(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "go-nas-flow-")
+	dir, err := os.MkdirTemp("/tmp", "zslm-nas-flow-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func TestSelfHostedLifecycle(t *testing.T) {
 		if command == nil {
 			return parse(t, lan.call(200, "GET", "/api/remote", nil))
 		}
-		params := map[string]any{"command": command, "password": testPW}
+		params := map[string]any{"command": command}
 		for k, v := range more {
 			params[k] = v
 		}
@@ -216,8 +216,8 @@ func TestSelfHostedLifecycle(t *testing.T) {
 	if stateInfo["remote"] != true || !strings.Contains(stateInfo["transport"].(string), "TLS 1.3") {
 		t.Fatal("missing browser transport identity")
 	}
-	remote.call(403, "POST", "/api/console", map[string]string{"kind": "ssh", "password": testPW})
-	remote.call(403, "POST", "/api/console", map[string]string{"kind": "vnc", "password": testPW})
+	remote.call(403, "POST", "/api/console", map[string]string{"kind": "ssh"})
+	remote.call(403, "POST", "/api/console", map[string]string{"kind": "vnc"})
 	remote.call(403, "POST", "/api/files", map[string]string{"action": "mkdir", "path": "/local/bad"}, "X-CSRF-Token", "")
 	body := strings.Repeat("01234567", 512*1024)
 	remote.call(200, "PUT", "/api/files?path=/local/large.bin", body)
@@ -230,7 +230,7 @@ func TestSelfHostedLifecycle(t *testing.T) {
 	// A relay never grants a member access to a volume or a host action.
 	change := func(data map[string]any) {
 		data["revision"] = s.store.Snapshot().Revision
-		data["password"] = testPW
+
 		lan.call(200, "POST", "/api/policy", data)
 	}
 	change(map[string]any{"action": "addUser", "name": "reader", "role": "member", "newPassword": testPW})
@@ -246,8 +246,8 @@ func TestSelfHostedLifecycle(t *testing.T) {
 		t.Fatal("member range mismatch")
 	}
 	member.call(403, "PUT", "/api/files?path=/local/read-only", "no")
-	secret := parse(t, member.call(200, "POST", "/api/account", map[string]string{"action": "prepareMFA", "password": testPW}))["secret"].(string)
-	member.call(200, "POST", "/api/account", map[string]string{"action": "enableMFA", "password": testPW, "otp": totpNow(secret)})
+	secret := parse(t, member.call(200, "POST", "/api/account", map[string]string{"action": "prepareMFA"}))["secret"].(string)
+	member.call(200, "POST", "/api/account", map[string]string{"action": "enableMFA", "otp": totpNow(secret)})
 	member2 := trustedBrowser(t, public.Addr().String(), remote.base, inner)
 	if parse(t, member2.call(200, "POST", "/api/login", login))["needOTP"] != true {
 		t.Fatal("missing relay OTP challenge")
@@ -279,7 +279,7 @@ func TestSelfHostedLifecycle(t *testing.T) {
 	waitFor(t, func() bool { return state()["state"] == "online" })
 	dav := trustedBrowser(t, public.Addr().String(), remote.base, inner)
 	dav.call(401, "GET", "/dav/large.bin", nil)
-	dav.dav = parse(t, lan.call(200, "POST", "/api/account", map[string]string{"action": "dav", "password": testPW, "root": "/local", "mode": "inherit"}))["token"].(string)
+	dav.dav = parse(t, lan.call(200, "POST", "/api/account", map[string]string{"action": "dav", "root": "/local", "mode": "inherit"}))["token"].(string)
 	dav.call(404, "GET", "/dav/local/large.bin", nil)
 	if got := dav.call(206, "GET", "/dav/large.bin", nil, "Range", "bytes=7-28"); string(got) != body[7:29] {
 		t.Fatal("remote DAV bytes")

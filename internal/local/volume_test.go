@@ -27,6 +27,9 @@ func TestGateFailsClosed(t *testing.T) {
 	if e = os.WriteFile(r.file("pool"), []byte(tag), 0600); e != nil {
 		t.Fatal(e)
 	}
+	if !r.HasMarker("pool") || r.HasMarker("missing") || r.HasMarker("../pool") || r.HasMarker("local") {
+		t.Fatal("bad publication marker")
+	}
 	if e = r.Verify("pool", data); e != nil {
 		t.Fatal(e)
 	}
@@ -43,5 +46,8 @@ func TestGateFailsClosed(t *testing.T) {
 	}
 	if r.Verify("pool", data) == nil {
 		t.Error("wrong mode")
+	}
+	if err := r.Revoke("pool"); err != nil || r.HasMarker("pool") {
+		t.Fatal("stale publication", err)
 	}
 }

@@ -15,13 +15,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AliceSync/go-nas/gnapp"
-	"github.com/AliceSync/go-nas/internal/local"
-	"github.com/AliceSync/go-nas/internal/model"
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/gnapp"
+	"github.com/AliceSync/zslm-nas/internal/local"
+	"github.com/AliceSync/zslm-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 const Socket = local.RuntimeDir + "/control.sock"
+
+var ErrUnavailable = errors.New("主机服务暂不可用，请稍后刷新并核对操作结果")
 
 type Client struct {
 	http   *http.Client
@@ -33,7 +35,10 @@ func NewClient(socket string) *Client { return &Client{http: local.Client(socket
 func (c *Client) submit(req *http.Request) (Reply, error) {
 	resp, e := c.http.Do(req)
 	if e != nil {
-		return Reply{}, fmt.Errorf("主机代理未响应：%w", e)
+		if ctxErr := req.Context().Err(); ctxErr != nil {
+			return Reply{}, ctxErr
+		}
+		return Reply{}, fmt.Errorf("%w: %w", ErrUnavailable, e)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
@@ -115,7 +120,7 @@ func Handler(api API, uid int) http.Handler {
 			var v Request
 			if err = secure.Decode(http.MaxBytesReader(w, r.Body, gnapp.MaxMessage+4096), &v); err == nil {
 				result, err = api.Do(r.Context(), v)
-				if v.Op != "market" && v.Op != "appliance" && v.Op != "health" && v.Op != "inventory" && v.Op != "services" && v.Op != "vms" && v.Action != "status" {
+				if v.Op != "display" && v.Op != "market" && v.Op != "appliance" && v.Op != "health" && v.Op != "inventory" && v.Op != "monitor" && v.Op != "services" && v.Op != "vms" && v.Action != "status" {
 					log.Printf("agent op=%q name=%q action=%q ok=%v", v.Op, v.Name, v.Action, err == nil)
 				}
 			}

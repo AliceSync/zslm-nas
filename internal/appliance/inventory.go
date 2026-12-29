@@ -13,7 +13,7 @@ import (
 
 // This file is a point-in-time reference, not a trust anchor. Never feed a
 // package name obtained here into the update or firmware installation path.
-const initialPackages = "/usr/share/doc/go-nas/DEBIAN-PACKAGES"
+const initialPackages = "/usr/share/doc/zslm-nas/DEBIAN-PACKAGES"
 
 type Inventory struct {
 	Kernel   string             `json:"kernel"`

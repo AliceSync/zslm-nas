@@ -2,33 +2,44 @@
 # Disposable local VMs only. Never pass a host disk to QEMU.
 set -euo pipefail
 umask 077
-fail() { echo "go-nas QEMU: $*" >&2; exit 1; }
+fail() { echo "zslm-nas QEMU: $*" >&2; exit 1; }
 usage='usage: qemu.sh install|usb NEW_VM_DIR checked.iso | raw NEW_VM_DIR checked.img | boot VM_DIR'
 [[ $EUID != 0 ]] || fail 'run unprivileged'
 [[ $# -ge 2 && $# -le 3 ]] || fail "$usage"
 mode=$1
 dir=$(realpath -m -- "$2")
 [[ $dir != /dev/* && $dir != /proc/* && $dir != /sys/* && $dir != *,* && ! -L $2 ]] || fail 'unsafe directory'
-firmware=${GONAS_VM_FIRMWARE:-bios}
-display=${GONAS_VM_DISPLAY:-gtk}
-port=${GONAS_VM_PORT:-19443}
+firmware=${ZSLMNAS_VM_FIRMWARE:-bios}
+display=${ZSLMNAS_VM_DISPLAY:-gtk}
+port=${ZSLMNAS_VM_PORT:-19443}
 [[ $display == gtk || $display == sdl || $display == none ]] || fail 'display must be gtk, sdl or none'
 [[ $port =~ ^[1-9][0-9]{3,4}$ ]] && ((port<=65535 && port>=1024)) || fail 'invalid port'
 [[ $firmware == bios || $firmware == uefi ]] || fail 'firmware must be bios or uefi'
 accel=(-accel tcg,thread=multi -cpu max)
-if [[ -w /dev/kvm && ${GONAS_VM_TCG:-0} != 1 ]]; then accel=(-accel kvm -cpu host); fi
-net="user,id=lan,restrict=on,hostfwd=tcp:127.0.0.1:$port-:9443"
-if [[ -n ${GONAS_VM_SSH:-} ]]; then
-    ssh=$GONAS_VM_SSH
+if [[ -w /dev/kvm && ${ZSLMNAS_VM_TCG:-0} != 1 ]]; then accel=(-accel kvm -cpu host); fi
+net="user,id=lan,restrict=on,hostfwd=tcp:127.0.0.1:$port-:443"
+if [[ -n ${ZSLMNAS_VM_SSH:-} ]]; then
+    ssh=$ZSLMNAS_VM_SSH
     [[ $ssh =~ ^[1-9][0-9]{3,4}$ && $ssh != "$port" ]] && ((ssh>=1024 && ssh<=65535)) || fail 'invalid SSH port'
     net+=",hostfwd=tcp:127.0.0.1:$ssh-:22"
+fi
+# Optional loopback-only lab ports for the HTTP redirect and HTTPS trial.
+http=${ZSLMNAS_VM_HTTP:-}
+alt=${ZSLMNAS_VM_ALT:-}
+if [[ -n $http ]]; then
+    [[ $http =~ ^[1-9][0-9]{3,4}$ && $http != "$port" && $http != "${ssh:-}" ]] && ((http>=1024 && http<=65535)) || fail 'invalid HTTP test port'
+    net+=",hostfwd=tcp:127.0.0.1:$http-:80"
+fi
+if [[ -n $alt ]]; then
+    [[ $alt =~ ^[1-9][0-9]{3,4}$ && $alt != "$port" && $alt != "${ssh:-}" && $alt != "$http" ]] && ((alt>=1024 && alt<=65535)) || fail 'invalid alternate test port'
+    net+=",hostfwd=tcp:127.0.0.1:$alt-:10443"
 fi
 share=/usr/share
 vga=VGA
 args=()
 # For a verified, locally extracted distribution package set only.
-if [[ -n ${GONAS_QEMU_PREFIX:-} ]]; then
-    prefix=$(realpath -e -- "$GONAS_QEMU_PREFIX")
+if [[ -n ${ZSLMNAS_QEMU_PREFIX:-} ]]; then
+    prefix=$(realpath -e -- "$ZSLMNAS_QEMU_PREFIX")
     [[ $prefix != *,* ]] || fail 'invalid QEMU path'
     share=$prefix/usr/share
     export PATH="$prefix/usr/bin:$PATH"
@@ -49,9 +60,9 @@ case "$mode" in
         else
             [[ $media == *.iso ]] || fail 'expected .iso'
         fi
-        bus=${GONAS_VM_BUS:-virtio}
-        count=${GONAS_VM_DATA:-0}
-        [[ $bus =~ ^(virtio|sata|nvme)$ && $count =~ ^[0-4]$ ]] || fail 'select virtio, sata or nvme and 0..4 data disks'
+        bus=${ZSLMNAS_VM_BUS:-virtio}
+        count=${ZSLMNAS_VM_DATA:-0}
+        [[ $bus =~ ^(virtio|scsi|sata|nvme)$ && $count =~ ^([0-9]|10)$ ]] || fail 'select virtio, scsi, sata or nvme and 0..10 data disks'
         mkdir -m700 -- "$dir"
         cd "$dir"
         printf '%s\n' "$firmware" >firmware
@@ -78,7 +89,7 @@ case "$mode" in
         firmware=$(cat firmware)
         regular storage || fail 'missing VM layout'
         read -r bus count <storage
-        [[ $count =~ ^[0-4]$ ]] || fail 'invalid VM layout'
+        [[ $count =~ ^([0-9]|10)$ ]] || fail 'invalid VM layout'
         ;;
     *) fail "$usage";;
 esac
@@ -101,8 +112,13 @@ case "$firmware" in
         ;;
     *) fail 'invalid firmware';;
 esac
+controller=()
 case "$bus" in
     virtio) osdev=virtio-blk-pci ;;
+    scsi)
+        controller=(-device virtio-scsi-pci,id=scsi0)
+        osdev=scsi-hd,bus=scsi0.0,channel=0,scsi-id=0,lun=0
+        ;;
     sata) osdev=ide-hd,bus=ide.0 ;;
     nvme) osdev=nvme ;;
     *) fail 'unknown VM disk type';;
@@ -110,15 +126,15 @@ esac
 for ((i=1;i<=count;i++)); do
     regular "data$i.img" || fail 'invalid data disk'
     args+=(-drive "if=none,id=d$i,file=data$i.img,format=raw,discard=unmap"
-           -device "virtio-blk-pci,drive=d$i,serial=GONAS-DATA-$i")
+           -device "virtio-blk-pci,drive=d$i,serial=ZSLMNAS-DATA-$i")
 done
 echo "VM $dir  ·  HTTPS https://127.0.0.1:$port  ·  monitor $dir/qmp.sock"
 # File paths for the monitor and writable disk stay relative to a private
 # directory. No public listeners, bridged adapters, host mounts or passthrough.
-exec qemu-system-x86_64 -nodefaults -no-reboot -name go-nas-test \
+exec qemu-system-x86_64 -nodefaults -no-reboot -name zslm-nas-test \
     -machine q35 "${accel[@]}" -smp 2 -m 4096 -rtc base=utc \
     -device "$vga" -display "$display" -device qemu-xhci -device usb-tablet \
     -netdev "$net" -device virtio-net-pci,netdev=lan,romfile=,mac=52:54:00:3a:00:01 \
     -drive if=none,id=os,file=disk.img,format=raw,discard=unmap \
-    -device "$osdev,drive=os,serial=GONAS-QEMU-01,bootindex=2" \
+    "${controller[@]}" -device "$osdev,drive=os,serial=ZSLMNAS-QEMU-01,bootindex=2" \
     -serial file:serial.log -qmp unix:qmp.sock,server=on,wait=off "${args[@]}"

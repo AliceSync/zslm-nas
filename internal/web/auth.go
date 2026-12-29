@@ -10,9 +10,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/AliceSync/go-nas/internal/appliance"
-	"github.com/AliceSync/go-nas/internal/model"
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/appliance"
+	"github.com/AliceSync/zslm-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/otpqr"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 const (
@@ -103,9 +104,9 @@ func ip(r *http.Request) string {
 
 func (s *Server) cookieName() string {
 	if s.demo {
-		return "gonas-demo"
+		return "zslmnas-demo"
 	}
-	return "__Host-gonas"
+	return "__Host-zslmnas"
 }
 func (s *Server) issue(w http.ResponseWriter, r *http.Request, name string, u model.Account) session {
 	now := time.Now()
@@ -163,6 +164,7 @@ func (s *Server) current(r *http.Request, touch bool) (session, bool) {
 }
 
 func (s *Server) sweep() {
+	s.codes.sweep()
 	s.auth.mu.Lock()
 	for k, c := range s.auth.throttle {
 		if time.Now().After(c.until) {
@@ -199,11 +201,16 @@ func (s *Server) identity(r *http.Request, a session) map[string]any {
 		}
 		if a.Admin && s.managed {
 			data["ssh"] = appliance.Login(a.User)
+			data["separateSSH"] = u.SeparateSSH
+			data["pendingSSH"] = u.PendingSSH
 		}
 		data["role"] = a.Role
+		data["ports"] = s.ports != nil && a.Admin && a.Scope == ""
 		data["downloads"] = u.CanDownload()
 		data["csrf"] = a.CSRF
-		data["mfa"] = u.MFA != ""
+		data["mfa"] = u.MFA != "" || u.EmailOTP
+		data["emailOTP"] = u.EmailOTP
+		data["avatar"] = s.hasAvatar(a.User)
 		now := time.Now()
 		data["dav"] = u.HasDAV(now)
 		devices := []map[string]any{}
@@ -216,6 +223,7 @@ func (s *Server) identity(r *http.Request, a session) map[string]any {
 }
 
 type credential struct {
+	Challenge      string `json:"challenge"`
 	SystemPassword string `json:"systemPassword"`
 	PublicKey      string `json:"publicKey"`
 	User           string `json:"user"`
@@ -240,8 +248,8 @@ func (s *Server) setup(in credential) error {
 		return errors.New("请使用有效的管理员名称，root 为保留名称")
 	}
 	if s.managed {
-		if secure.Same(in.Password, in.SystemPassword) {
-			return errors.New("网页密码与系统密码须不同")
+		if in.SystemPassword == "" {
+			in.SystemPassword = in.Password
 		}
 		if _, err := appliance.Credentials(in.SystemPassword, in.PublicKey); err != nil {
 			return err
@@ -255,7 +263,7 @@ func (s *Server) setup(in credential) error {
 		if len(d.Users) > 0 {
 			return model.ErrClaimed
 		}
-		d.Users[in.User] = model.Account{Password: pw, Role: "admin", Revision: 1}
+		d.Users[in.User] = model.Account{Password: pw, Role: "admin", Revision: 1, PendingSSH: s.managed}
 		return nil
 	})
 }
@@ -263,7 +271,7 @@ func (s *Server) setup(in credential) error {
 func (s *Server) verifyOTP(name, code string, revision uint64) error {
 	return s.store.Update(func(d *model.State) error {
 		u := d.Users[name]
-		if u.Disabled || u.MFA == "" || u.Revision != revision {
+		if u.Disabled || (u.MFA == "" && !u.EmailOTP) || u.Revision != revision {
 			return errAuth
 		}
 		if step, ok := secure.VerifyCode(u.MFA, code, u.LastStep, time.Now()); ok {
@@ -323,7 +331,19 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) (any, error) {
 		if !s.auth.check(h, in.Password) || !found || u.Disabled {
 			return nil, errAuth
 		}
-		if u.MFA != "" {
+		if u.EmailOTP {
+			key := mailBinding{in.User, remoteScope(r), "login", u.Revision}
+			if in.OTP == "" {
+				op = "等待邮箱验证"
+				id, err := s.challenge(r.Context(), key, s.inbox.Profile(in.User).Mail, "登录验证")
+				ok = err == nil
+				return map[string]any{"needOTP": true, "emailOTP": true, "challenge": id, "sent": ok}, nil
+			}
+			_, valid := s.codes.accept(key, in.Challenge, in.OTP)
+			if !valid && (len(in.OTP) != 20 || s.verifyOTP(in.User, in.OTP, u.Revision) != nil) {
+				return nil, errAuth
+			}
+		} else if u.MFA != "" {
 			if in.OTP == "" {
 				op = "等待动态口令"
 				ok = true
@@ -347,14 +367,30 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	ok = true
 	result := s.identity(r, sess)
-	if s.managed && r.URL.Path == "/api/setup" {
-		_, err := s.activate(sess, in.SystemPassword, in.PublicKey)
-		s.audit.record(sess.User, ip(r), "初始化系统账户", appliance.Login(sess.User), err == nil)
+	if s.managed && u.Role == "admin" && u.PendingSSH && !in.Demo {
+		secret, key, action := in.Password, "", "sync"
+		if r.URL.Path == "/api/setup" {
+			action = "activate"
+			key = in.PublicKey
+			if in.SystemPassword != "" {
+				secret = in.SystemPassword
+			}
+		}
+		_, err := s.activate(sess, action, secret, key, true)
+		s.audit.record(sess.User, ip(r), "开通管理员登录", appliance.Login(sess.User), err == nil)
+		result = s.identity(r, sess)
 		if err != nil {
-			result["systemError"] = "网页管理员已创建。系统登录尚未就绪，请在系统管理中重试。" + err.Error()
+			result["systemError"] = "网页已登录。SSH 账户未就绪，请在系统管理中重试。" + err.Error()
 		}
 	}
 	return result, nil
+}
+
+func (s *Server) alive(a session) error {
+	if _, ok := s.valid(a.ID, false); !ok {
+		return errExpired
+	}
+	return nil
 }
 
 func (s *Server) confirm(a session, password string) error {
@@ -380,27 +416,28 @@ func (s *Server) confirm(a session, password string) error {
 
 func (s *Server) account(w http.ResponseWriter, r *http.Request, a session) (any, error) {
 	var in struct {
+		Challenge   string `json:"challenge"`
 		Device      string `json:"device"`
 		Label       string `json:"label"`
 		Root        string `json:"root"`
 		Mode        string `json:"mode"`
 		Days        int    `json:"days"`
 		Action      string `json:"action"`
-		Password    string `json:"password"`
+		Shared      bool   `json:"shared"`
 		NewPassword string `json:"newPassword"`
 		OTP         string `json:"otp"`
 	}
 	if e := input(w, r, &in); e != nil {
 		return nil, e
 	}
-	if e := s.confirm(a, in.Password); e != nil {
+	if e := s.alive(a); e != nil {
 		return nil, e
 	}
 	if s.demo && a.User == demoUser && in.Action != "dav" && in.Action != "revokeDAV" {
 		return nil, errors.New("演示主账户不支持更改登录凭据，可创建测试账户体验")
 	}
 	if in.Action == "prepareMFA" {
-		if s.store.Snapshot().Users[a.User].MFA != "" {
+		if current := s.store.Snapshot().Users[a.User]; current.MFA != "" || current.EmailOTP {
 			return nil, errors.New("已设置动态口令")
 		}
 		a.PendingMFA = secure.NewSecret()
@@ -415,13 +452,37 @@ func (s *Server) account(w http.ResponseWriter, r *http.Request, a session) (any
 		current.PendingUntil = a.PendingUntil
 		s.auth.active[a.ID] = current
 		s.auth.mu.Unlock()
-		return map[string]any{"secret": a.PendingMFA}, nil
+		label := a.User + s.otpTag
+		return map[string]any{"secret": a.PendingMFA, "label": label, "qr": otpqr.NAS(label, a.PendingMFA)}, nil
+	}
+	if in.Action == "enableMail" || in.Action == "disableMFA" || in.Action == "enableMFA" {
+		s.systemMu.Lock()
+		defer s.systemMu.Unlock()
+		if err := s.alive(a); err != nil {
+			return nil, err
+		}
+		if !s.auth.allow("mfa-change:"+a.User, 10) {
+			return nil, errSlow
+		}
 	}
 	result := map[string]any{}
 	rotate := false
 	var updated model.Account
 	var nextPW secure.Password
+	shared := false
 	if in.Action == "password" {
+		s.systemMu.Lock()
+		defer s.systemMu.Unlock()
+		if err := s.alive(a); err != nil {
+			return nil, err
+		}
+		u := s.store.Snapshot().Users[a.User]
+		shared = a.Admin && s.managed && (!u.SeparateSSH || in.Shared)
+		if shared {
+			if _, err := appliance.Credentials(in.NewPassword, ""); err != nil {
+				return nil, err
+			}
+		}
 		pw, e := secure.NewPassword(in.NewPassword)
 		if e != nil {
 			return nil, e
@@ -473,14 +534,33 @@ func (s *Server) account(w http.ResponseWriter, r *http.Request, a session) (any
 				u.DAV = slices.Delete(u.DAV, index, index+1)
 			}
 		case "password":
+			if shared {
+				// Invalidate the old OS password before committing a new web
+				// hash. A failed restart can be retried at the next login.
+				if _, err := s.osCall(r.Context(), "suspend", a.User); err != nil {
+					return err
+				}
+				u.SeparateSSH = false
+				u.PendingSSH = true
+			}
 			u.Password = nextPW
 			u.DAV = nil
+			rotate = true
+		case "enableMail":
+			if u.EmailOTP || u.MFA != "" || !s.checkMail(a, "enable", in.Challenge, in.OTP) {
+				return errors.New("邮箱验证码不正确或已失效")
+			}
+			u.EmailOTP = true
+			u.DAV = nil
+			codes, hashes := recoveryCodes()
+			u.Recovery = hashes
+			result["recovery"] = codes
 			rotate = true
 		case "enableMFA":
 			s.auth.mu.Lock()
 			current, present := s.auth.active[a.ID]
 			s.auth.mu.Unlock()
-			if !present || u.MFA != "" || a.PendingMFA == "" || current.PendingMFA != a.PendingMFA || a.PendingUntil.Before(time.Now()) {
+			if !present || u.EmailOTP || u.MFA != "" || a.PendingMFA == "" || current.PendingMFA != a.PendingMFA || a.PendingUntil.Before(time.Now()) {
 				return errExpired
 			}
 			step, ok := secure.VerifyCode(a.PendingMFA, in.OTP, 0, time.Now())
@@ -490,21 +570,21 @@ func (s *Server) account(w http.ResponseWriter, r *http.Request, a session) (any
 			u.DAV = nil
 			u.MFA = a.PendingMFA
 			u.LastStep = step
-			u.Recovery = nil
-			codes := make([]string, 8)
-			for i := range codes {
-				codes[i] = secure.Random(10)
-				u.Recovery = append(u.Recovery, secure.Digest(codes[i]))
-			}
+			codes, hashes := recoveryCodes()
+			u.Recovery = hashes
 			result["recovery"] = codes
 			rotate = true
 		case "disableMFA":
 			_, ok := secure.VerifyCode(u.MFA, in.OTP, u.LastStep, time.Now())
+			if u.EmailOTP {
+				ok = s.checkMail(a, "disable", in.Challenge, in.OTP)
+			}
 			if !ok && !slices.Contains(u.Recovery, secure.Digest(in.OTP)) {
 				return errAuth
 			}
 			u.DAV = nil
 			u.MFA = ""
+			u.EmailOTP = false
 			u.LastStep = 0
 			u.Recovery = nil
 			rotate = true
@@ -527,6 +607,11 @@ func (s *Server) account(w http.ResponseWriter, r *http.Request, a session) (any
 	if rotate {
 		s.logout(w, a)
 		a = s.issue(w, r, a.User, updated)
+	}
+	if shared {
+		if _, err := s.applyIdentity(a, "sync", in.NewPassword, "", true); err != nil {
+			result["systemError"] = "网页密码已修改，旧 SSH 登录已停用。下次网页登录时将重试同步。"
+		}
 	}
 	result["session"] = s.identity(r, a)
 	return result, nil

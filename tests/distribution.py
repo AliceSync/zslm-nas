@@ -4,6 +4,7 @@ import hashlib
 import os
 import platform
 import re
+import runpy
 import shutil
 import subprocess
 import tarfile
@@ -13,10 +14,10 @@ from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = subprocess.check_output([ROOT / "scripts/version.sh"], text=True).strip()
-KIT = f"go-nas-{VERSION}-install-amd64.tar.gz"
-SOURCE = f"go-nas-{VERSION}-source.tar.gz"
+KIT = f"zslm-nas-{VERSION}-install-amd64.tar.gz"
+SOURCE = f"zslm-nas-{VERSION}-source.tar.gz"
 SETS = {"installer": [KIT], "source": [SOURCE], "full": [
-    KIT, f"go-nas-{VERSION}-install-amd64.iso", f"go-nas-{VERSION}-disk-amd64.img.xz"]}
+    KIT, f"zslm-nas-{VERSION}-install-amd64.iso", f"zslm-nas-{VERSION}-disk-amd64.img.xz"]}
 
 
 def call(*argv, ok=True, cwd=ROOT, env=None):
@@ -50,6 +51,29 @@ class DistributionTest(unittest.TestCase):
                 path = (page.parent / unquote(rel.split("#")[0])).resolve()
                 self.assertTrue(path.is_relative_to(ROOT) and path.exists(), (page, rel))
 
+    def test_guide_examples(self):
+        # Parse examples only. Never execute the privileged commands in a guide.
+        for page in [*ROOT.glob("*.md"), *(ROOT/"docs").rglob("*.md"),
+                     ROOT/"cloud/README.md", ROOT/"tools/README.md", ROOT/"website/README.md"]:
+            block = None
+            lines = []
+            for number, line in enumerate(page.read_text(encoding="utf-8").splitlines(), 1):
+                if not line.startswith("```"):
+                    if block is not None:
+                        lines.append(line)
+                    continue
+                if block is None:
+                    block = line[3:].strip()
+                    lines = []
+                    continue
+                self.assertEqual(line.strip(), "```", (page, number))
+                if block in ("sh", "bash", "shell"):
+                    result = subprocess.run(["bash", "-n"], input="\n".join(lines)+"\n",
+                                            text=True, capture_output=True)
+                    self.assertEqual(result.returncode, 0, (page, number, result.stderr))
+                block = None
+            self.assertIsNone(block, page)
+
     def test_server_kit_preflight(self):
         # Only the read-only branch. No privilege escalation, service
         # manager, accounts or real installation paths in this test.
@@ -58,9 +82,9 @@ class DistributionTest(unittest.TestCase):
             self.skipTest("installer checks Linux amd64 and arm64 only")
         stage = self.assets
         version = call("./cloud/scripts/version.sh").strip()
-        for f in ("install.sh", "uninstall.sh", "go-nas-server.service"):
+        for f in ("install.sh", "uninstall.sh", "zslm-nas-server.service"):
             shutil.copy2(ROOT/"cloud/packaging"/f, stage/f)
-        for f in ("GO-LICENSE", "LICENSE", "README.md", "go-nas-server"):
+        for f in ("GO-LICENSE", "LICENSE", "README.md", "zslm-nas-server"):
             (stage/f).write_text(f+"\n")
         (stage/"VERSION").write_text(version+" "+arch+"\n")
         def record():
@@ -69,7 +93,7 @@ class DistributionTest(unittest.TestCase):
             (stage/"SHA256SUMS").write_text(manifest)
         record()
         self.assertIn(version, call(stage/"install.sh", "--check"))
-        exe = stage/"go-nas-server"
+        exe = stage/"zslm-nas-server"
         exe.write_text("changed\n")
         call(stage/"install.sh", "--check", ok=False)
         exe.unlink()
@@ -81,6 +105,50 @@ class DistributionTest(unittest.TestCase):
         (stage/"VERSION").write_text(version+" "+("arm64" if arch=="amd64" else "amd64")+"\n")
         record()
         call(stage/"install.sh", "--check", ok=False)
+
+    def test_relay_smoke_archive(self):
+        # Never execute a fixture. Exercise only the reader that precedes startup.
+        smoke = runpy.run_path(str(ROOT/"tools/lab/smoke-server.py"))
+        version = call("./cloud/scripts/version.sh").strip()
+        name = f"zslm-nas-server-{version}-linux-amd64"
+        kit = self.path/(name+".tar.gz")
+        stage = self.assets/name
+        stage.mkdir()
+        for f in smoke["FILES"]:
+            (stage/f).write_text(f+"\n")
+        (stage/"VERSION").write_text(version+" amd64\n")
+        binary = stage/"zslm-nas-server"
+        binary.write_bytes(b"\x7fELF\x02\x01"+bytes(12)+b"\x3e\x00")
+
+        def record():
+            (stage/"SHA256SUMS").write_text("".join(
+                hashlib.sha256((stage/f).read_bytes()).hexdigest()+"  "+f+"\n" for f in smoke["FILES"]))
+
+        def pack():
+            with tarfile.open(kit, "w:gz") as archive:
+                archive.add(stage, arcname=name)
+            return hashlib.sha256(kit.read_bytes()).hexdigest()
+
+        def unpack(digest):
+            with tempfile.TemporaryDirectory(dir=self.path) as tmp:
+                return smoke["unpack"](kit, digest, Path(tmp), version)
+
+        record()
+        self.assertEqual(unpack(pack()), "amd64")
+        with self.assertRaises(SystemExit):
+            unpack("0"*64)
+        (stage/"LICENSE").write_text("wrong checksum")
+        with self.assertRaises(SystemExit):
+            unpack(pack())
+        record()
+        (stage/"foreign").symlink_to("LICENSE")
+        with self.assertRaises(SystemExit):
+            unpack(pack())
+        (stage/"foreign").unlink()
+        binary.write_bytes(b"\x7fELF\x02\x01"+bytes(12)+b"\xb7\x00")
+        record()
+        with self.assertRaises(SystemExit):
+            unpack(pack())
 
     def test_publish(self):
         # No credentials or GitHub access. The mock handles all three commands.
@@ -120,7 +188,7 @@ esac
 
         server_ver = call("./cloud/scripts/version.sh").strip()
         server_tag = "server-v" + server_ver
-        names = [f"go-nas-server-{server_ver}-linux-{arch}.tar.gz" for arch in ("amd64", "arm64")]
+        names = [f"zslm-nas-server-{server_ver}-linux-{arch}.tar.gz" for arch in ("amd64", "arm64")]
         for name in names:
             (self.assets / name).write_text(name)
         call("./scripts/check-assets.sh", "--create", "server", server_ver, self.assets)
@@ -141,6 +209,54 @@ esac
         (self.assets / names[0]).write_text("tampered")
         call(*cmd, "true", env=env, ok=False)
         self.assertFalse(output.exists())
+
+    def test_single_download(self):
+        verify = "./scripts/verify-download.sh"
+        for name in (*SETS["full"], SOURCE, f"zslm-nas-{VERSION}-website.tar.gz",
+                     "zslm-nas-server-1.1.0-linux-arm64.tar.gz", "zslm-nas-server-1.1.0-linux-amd64.tar.gz"):
+            file = self.assets/name
+            file.write_bytes(b"single local file")
+            digest = hashlib.sha256(file.read_bytes()).hexdigest()
+            self.assertEqual(call(verify, "--sha256", digest.upper(), file), name+": OK\n")
+            call(verify, "--sha256", "0"*64, file, ok=False)
+            call(verify, "--sha256", digest[:20], file, ok=False)
+        other = self.assets/"unrelated.sh"
+        other.write_bytes(file.read_bytes())
+        call(verify, "--sha256", digest, other, ok=False)
+        file.unlink()
+        file.symlink_to(other)
+        call(verify, "--sha256", digest, file, ok=False)
+
+    @unittest.skipUnless(shutil.which("ssh-keygen"), "OpenSSH required for optional signatures")
+    def test_signed_download(self):
+        key = self.path/"temporary-key"
+        call("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "test-only", "-f", key)
+        allowed = self.path/"allowed_signers"
+        allowed.write_text("zslm-nas "+key.with_suffix(".pub").read_text())
+        file = self.assets/SETS["full"][1]
+        file.write_bytes(b"local test")
+        sums = self.assets/"SHA256SUMS"
+        row = hashlib.sha256(file.read_bytes()).hexdigest()+"  "
+        check = ["./scripts/verify-download.sh", "--signers", allowed, file]
+
+        def sign(content):
+            sums.write_bytes(content)
+            sums.with_suffix(".sig").unlink(missing_ok=True)
+            call("ssh-keygen", "-Y", "sign", "-f", key, "-n", "zslm-nas.release.v1", sums)
+
+        valid = (row+file.name+"\n").encode()
+        others = (row+KIT+"\n").encode()
+        sign(valid+others)
+        self.assertIn(file.name+": OK", call(*check))
+        file.write_bytes(b"altered")
+        call(*check, ok=False)
+        file.write_bytes(b"local test")
+        sums.write_bytes(valid)
+        call(*check, ok=False)
+        for invalid in (valid+valid, others, valid+b"extra\n", valid[:-1]+b"\x00\n",
+                        valid+(row+"../local-file\n").encode()):
+            sign(invalid)
+            call(*check, ok=False)
 
     def test_bad_assets(self):
         self.create("full")
@@ -178,15 +294,21 @@ esac
         qemu.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >"$RECORDED"\n')
         qemu.chmod(0o700)
         env = dict(PATH=f"{self.path}:/usr/bin:/bin", RECORDED=str(args),
-                   GONAS_VM_DISPLAY="none", GONAS_VM_BUS="nvme", GONAS_VM_DATA="2",
-                   GONAS_VM_PORT="19443", GONAS_VM_SSH="12222", GONAS_VM_TCG="1")
+                   ZSLMNAS_VM_DISPLAY="none", ZSLMNAS_VM_BUS="nvme", ZSLMNAS_VM_DATA="2",
+                   ZSLMNAS_VM_PORT="19443", ZSLMNAS_VM_SSH="12222", ZSLMNAS_VM_TCG="1")
+        # The console path checks the outer digest before extracting a
+        # member or bringing up a test VM.
+        package = self.path / KIT
+        package.write_bytes(b"bad kit")
+        call("./tools/lab/smoke-debian.sh", package, "0"*64, self.assets, env=env, ok=False)
+        self.assertFalse(args.exists())
         iso = self.path / "checked.iso"
         iso.write_bytes(b"argument test only")
         vm = self.path / "vm"
         cmd = ["./scripts/qemu.sh", "install", vm, iso]
         call(*cmd, env=env)
         before = args.read_text()
-        self.assertIn("hostfwd=tcp:127.0.0.1:19443-:9443", before)
+        self.assertIn("hostfwd=tcp:127.0.0.1:19443-:443", before)
         self.assertIn("hostfwd=tcp:127.0.0.1:12222-:22", before)
         self.assertIn("restrict=on", before)
         self.assertIn(f"file={iso},format=raw,readonly=on", before)
@@ -205,6 +327,20 @@ esac
         (vm/"data1.img").symlink_to(iso)
         call(*boot, env=env, ok=False)
         self.assertEqual(iso.read_bytes(), b"argument test only")
+        many = self.path / "many"
+        multi = ["./scripts/qemu.sh", "install", many, iso]
+        for count in ("11", "-1", "08", "1+1"):
+            call(*multi, env=dict(env, ZSLMNAS_VM_DATA=count), ok=False)
+        call(*multi, env=dict(env, ZSLMNAS_VM_DATA="10"))
+        call("./scripts/qemu.sh", "boot", many, env=env)
+        self.assertIn("drive=d10,serial=ZSLMNAS-DATA-10", args.read_text())
+        second = self.path / "scsi"
+        call("./scripts/qemu.sh", "install", second, iso, env=dict(env, ZSLMNAS_VM_BUS="scsi"))
+        call("./scripts/qemu.sh", "boot", second, env=env)
+        bus = args.read_text()
+        self.assertLess(bus.index("virtio-scsi-pci,id=scsi0"), bus.index("scsi-hd,bus=scsi0.0"))
+        self.assertIn("lun=0,drive=os,serial=ZSLMNAS-QEMU-01", bus)
+        self.assertNotIn(str(iso), bus)
 
     def test_fork_website(self):
         site = self.path / "site"
@@ -213,8 +349,11 @@ esac
         call("./scripts/build-site.sh", self.path / "bad", 'owner/repo" onclick="1', ok=False)
         for page in ("index.html", "install.html", "cloud.html"):
             html = (site / page).read_text()
-            self.assertNotRegex(html, r"@[A-Z_]+@|AliceSync/go-nas")
+            self.assertNotRegex(html, r"@[A-Z_]+@|AliceSync/zslm-nas")
             self.assertIn("https://github.com/ExampleOrg/my-nas/releases", html)
+            for name in re.findall(r'data-img="([^"]+)"', html):
+                self.assertRegex(name, "^[a-z0-9-]+$")
+                self.assertTrue((site/"assets"/(name+".png")).is_file(), name)
             for path in re.findall(r'(?:src|href)="([^"]+)"', html):
                 if path.startswith(("https://", "#")):
                     continue
@@ -230,7 +369,7 @@ esac
         call("sha256sum", "--strict", "-c", "SHA256SUMS", cwd=upload)
         expected = {f"website/{file.relative_to(site)}": file.read_bytes()
                     for file in site.rglob("*") if file.is_file()}
-        with tarfile.open(upload / f"go-nas-{VERSION}-website.tar.gz") as archive:
+        with tarfile.open(upload / f"zslm-nas-{VERSION}-website.tar.gz") as archive:
             for item in archive:
                 if item.isdir():
                     self.assertIn(item.name, ("website", "website/assets"))
@@ -249,10 +388,10 @@ esac
         for folder in ("cmd", "internal/version", "gnapp", "examples", "docs", "scripts", "tools/lab", "cloud",
                        "tests", "installer/initramfs", ".github/workflows", "packaging", "website"):
             (source / folder).mkdir(parents=True, exist_ok=True)
-        for item in ("scripts/version.sh", "scripts/source.sh", "internal/version/version.go"):
+        for item in ("scripts/version.sh", "scripts/source.sh", "scripts/offline.sh", "internal/version/version.go"):
             shutil.copy2(ROOT / item, source / item)
         for item in (".gitignore", "go.mod", "README.md", "LICENSE", "CONTRIBUTING.md", "SECURITY.md",
-                     ".github/workflows/release.yml", ".github/workflows/cloud-release.yml", "installer/start", "installer/initramfs/gonas",
+                     ".github/workflows/release.yml", ".github/workflows/cloud-release.yml", "installer/start", "installer/initramfs/zslmnas",
                      "packaging/control", "packaging/preinst", "packaging/postinst", "packaging/prerm",
                      "packaging/postrm", "packaging/GO-LICENSE", "docs/user.md"):
             (source / item).touch()
@@ -265,6 +404,13 @@ esac
             paths = {entry.name.split("/", 1)[1] for entry in archive}
         registered = call("git", "ls-files", env=env, cwd=source).splitlines()
         self.assertEqual(paths, set(registered))
+        # A candidate build must use the exact same files as the source kit.
+        check = """. ./scripts/offline.sh
+release_tree "$1"
+test -f docs/user.md && ! test -e docs/local.md && ! test -e tests/scratch.mjs &&
+! test -e docs/personal.png && ! test -d .git
+"""
+        call("sh", "-eu", "-c", check, "snapshot", self.assets, cwd=source, env=env)
         (source / "docs/user.md").unlink()
         call("./scripts/source.sh", self.path / "bad-export", cwd=source, env=env, ok=False)
 
@@ -289,14 +435,19 @@ esac
                                  hashlib.sha256((ROOT / name).read_bytes()).digest(), name)
         for name in (".github/workflows/release.yml", ".github/workflows/cloud-release.yml",
                      "cloud/scripts/build.sh", "cloud/scripts/publish.sh", "cloud/scripts/version.sh",
-                     "cloud/packaging/install.sh", "cloud/packaging/uninstall.sh", "cloud/packaging/go-nas-server.service",
-                     "cloud/cmd/go-nas-server/main.go", "cloud/server/ui/admin.js", "cloud/server/ui/portal.html",
-                     "cloud/server/web_test.go", "cloud/cmd/go-nas-server/main_test.go", "cloud/protocol/protocol_test.go",
+                     "cloud/packaging/install.sh", "cloud/packaging/uninstall.sh", "cloud/packaging/zslm-nas-server.service",
+                     "cloud/cmd/zslm-nas-server/main.go", "cloud/server/ui/admin.js", "cloud/server/ui/portal.html",
+                     "cloud/server/web_test.go", "cloud/cmd/zslm-nas-server/main_test.go", "cloud/protocol/protocol_test.go",
                      "docs/CLOUD.md", "docs/NETWORK.md", "docs/images/cloud-server.png", "website/cloud.html",
                      "tests/relay.mjs", "tools/lab/relay/main.go", "tools/lab/cloudcheck/main.go", "tools/lab/smoke-cloud.py",
-                     "scripts/dist.sh", "website/index.html",
+                     "scripts/dist.sh", "scripts/verify-download.sh", "website/index.html",
                      "tools/debian-mirror.py", "tools/lab/monitor.py", "tools/lab/smoke-host.mjs",
-                     "tools/lab/smoke-iso.py", "tools/lab/verify-images.sh", "scripts/pack-site.sh", "installer/start",
+                     "tools/lab/smoke-iso.py", "tools/lab/smoke-storage.py", "tools/lab/signed_app.py",
+                     "tools/lab/account_lab.py", "tools/lab/smoke-server.py",
+                     "tests/totp.mjs", "tools/lab/check-otp.py", "tools/lab/otpcheck/main.go",
+                     "internal/otpqr/encode.go", "internal/otpqr/encode_test.go",
+                     "tools/lab/smoke-debian.sh", "tools/lab/guest-debian.sh",
+                     "tools/lab/verify-images.sh", "tools/lab/verify-rebuild.sh", "scripts/pack-site.sh", "installer/start",
                      "internal/version/version.go", "LICENSE", "tests/distribution.py"):
             self.assertIn(name, members)
 

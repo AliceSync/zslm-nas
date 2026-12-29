@@ -4,7 +4,8 @@
 import {strict as assert} from 'node:assert'
 import {spawn} from 'node:child_process'
 import {once} from 'node:events'
-import {createHmac,randomBytes} from 'node:crypto'
+import {randomBytes} from 'node:crypto'
+import {totp} from './totp.mjs'
 import {createInterface} from 'node:readline'
 import {mkdir,writeFile} from 'node:fs/promises'
 import {resolve,join} from 'node:path'
@@ -15,7 +16,7 @@ assert(Number.isInteger(driverPort)&&driverPort>0&&driverPort<=65535)
 const driver='http://127.0.0.1:'+driverPort
 const shots=process.env.RELAY_SHOTS
 const pass=()=>randomBytes(20).toString('hex')
-const adminPass=pass(),nasPass=pass(),osPass=pass()
+const adminPass=pass(),nasPass=pass()
 const child=spawn(resolve(process.argv[2]),[],{stdio:['pipe','pipe','inherit']})
 const finished=once(child,'exit')
 const stream=createInterface({input:child.stdout})[Symbol.asyncIterator]()
@@ -40,10 +41,20 @@ async function wait(test,name,ms=16500){
 }
 const has=(sel,s)=>wait(async()=>(await body(sel)).includes(s),'missing '+s)
 const show=sel=>wait(()=>visible(sel),'not visible '+sel)
-async function press(sel){
- await show(sel)
+async function elementID(sel){
  const ref=await send('element',{using:'css selector',value:sel})
- await send('element/'+ref['element-6066-11e4-a52e-4f735466cecf']+'/click',{})
+ return ref['element-6066-11e4-a52e-4f735466cecf']
+}
+async function press(sel){
+ // Device cards may be replaced by a background update. Retry only a
+ // read-only click rejected before dispatch. Never repeat a form post.
+ for(let i=0;;i++){
+   await show(sel)
+   try{return await send('element/'+await elementID(sel)+'/click',{})}
+   catch(err){
+     if(i!==0||!sel.match(/\[data-op=(refresh|detail)\]$/)||!err.message.startsWith('stale element reference'))throw err
+   }
+ }
 }
 async function fill(sel,value){
  await show(sel)
@@ -53,8 +64,8 @@ const dialog=key=>'dialog[open] [name="'+key+'"]'
 const action=key=>press('.app-remote [data-act='+key+']')
 const close=()=>wait(async()=>!await visible('dialog[open]'),'dialog did not close')
 const submit=()=>press('dialog[open] [type=submit]')
-async function secretSubmit(){
- await fill(dialog('password'),nasPass)
+async function submitNAS(){
+ assert.equal(await visible(dialog('password')),false,'unexpected NAS password prompt')
  await submit()
  await close()
 }
@@ -69,14 +80,6 @@ async function widthCheck(w){
  await size(w,850)
  await delay(140)
  assert(await js('return document.documentElement.scrollWidth<=innerWidth+1'),'horizontal overflow at '+w)
-}
-function totp(value){
- const bits=[...value].map(c=>'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c).toString(2).padStart(5,'0')).join('')
- const key=Buffer.from(bits.match(/.{8}/g).map(v=>parseInt(v,2)))
- const buf=Buffer.alloc(8)
- buf.writeBigUInt64BE(BigInt(Math.floor(Date.now()/30000)))
- const h=createHmac('sha1',key).update(buf).digest()
- return String((h.readUInt32BE(h[19]&15)&0x7fffffff)%1000000).padStart(6,'0')
 }
 async function start(pins){
  assert(pins.every(v=>/^[A-Za-z0-9+/]{43}=$/.test(v)))
@@ -94,11 +97,13 @@ async function test(){
  await go(f.admin)
  await show('.gate .box code')
  const secret=await body('.gate .box code')
+ assert(await js('const n=document.querySelector(".gate svg.otp-qr");return n?.getBoundingClientRect().width===212 && n.querySelector("path").getAttribute("d").length>1000 && getComputedStyle(n).stroke==="none"'),"missing local authenticator QR")
  await fill('[name=name]','alice')
  await fill('[name=password]',adminPass)
  await fill('[name=code]',totp(secret))
  await press('form [type=submit]')
  await has('.shell','设备管理')
+ assert(!await visible('svg.otp-qr'))
  async function create(title){
    await press('[data-op=create]')
    await fill(dialog('name'),title)
@@ -118,24 +123,26 @@ async function test(){
  await widthCheck(320)
  await size(1360,885)
  console.log('PASS  local first setup, mandatory TOTP, device and token issue')
+ const refreshID=await elementID('[data-op=refresh]')
  const panel=await send('window')
  const local=(await send('window/new',{type:'tab'})).handle
  await send('window',{handle:local})
  await go(f.nas)
  await has('#login','设置你的 NAS')
- for(const [n,v] of Object.entries({user:'alice',password:nasPass,repeat:nasPass,systemPassword:osPass,repeatSystem:osPass}))await fill('#login [name='+n+']',v)
+ for(const [n,v] of Object.entries({user:'alice',password:nasPass,repeat:nasPass}))await fill('#login [name='+n+']',v)
  await press('#login [type=submit]')
  await show('#dock [data-do=launch]')
  await press('#dock [data-do=launch]')
  await press('#popup [data-act=remote]')
  await action('bind')
  for(const [k,v] of Object.entries(pair))await fill(dialog(k),v)
- await secretSubmit()
+ await submitNAS()
  await has('.app-remote','等待管理员审批')
  const deviceKey=await js('return document.querySelector(\'.app-remote [title="复制设备公钥 SHA-256"]\').dataset.value')
  await send('window',{handle:panel})
  await press('[data-op=refresh]')
  await has('.device[data-id="'+pair.id+'"]','待审批')
+ assert.equal(await elementID('[data-op=refresh]'),refreshID,'background update replaced the toolbar')
  await press('.device[data-id="'+pair.id+'"] [data-op=detail]')
  await show('dialog [data-op=approve]')
  assert.equal(await body('dialog .warn code'),deviceKey)
@@ -146,7 +153,7 @@ async function test(){
  await has('.app-remote','核对并开放')
  await action('authorize')
  await press(dialog('approve'))
- await secretSubmit()
+ await submitNAS()
  await has('.app-remote','在线')
  await wait(async()=>!await visible('.toast'),'notice')
  console.log('PASS  real NAS login, fingerprint approval and local TLS authorization')
@@ -165,10 +172,10 @@ async function test(){
  await fill(dialog('hosts'),'dns.example.net 192.0.2.10\nproxy.example.net 192.0.2.11')
  await press(dialog('dohProxy'))
  await press(dialog('required'))
- await secretSubmit()
+ await submitNAS()
  await has('.app-system','保留设置')
  await press('.app-system [data-act=network-keep]')
- await secretSubmit()
+ await submitNAS()
  await has('.app-system','dns.example.net')
  await wait(async()=>!await visible('.toast'),'notice')
  await shot('network')

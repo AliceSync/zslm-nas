@@ -1,4 +1,4 @@
-import {$,api,icon,openApp,esc,fmt,bytes,date,ago,state,admin,demo,humanPath,action,empty,pill,view} from './core.js'
+import {$,api,icon,openApp,esc,fmt,bytes,date,ago,state,admin,demo,humanPath,action,empty,pill,tool,attempt,closePopup} from './core.js'
 
 const pad=n=>String(n).padStart(2,'0')
 const upTime=t=>`${Math.floor(t/86400)} 天 ${pad(Math.floor(t%86400/3600))} 小时 ${pad(Math.floor(t%3600/60))} 分`
@@ -45,7 +45,7 @@ function space(v,idx){
 
 export function labelEvent(action){
  const [k,v]=action.split(' · ')
- const labels={mkdir:'新建文件夹',copy:'复制',move:'移动或重命名',trash:'移入回收站',restore:'还原',purge:'永久删除',sha256:'校验文件',plan:'预览存储计划',commit:'创建阵列',mount:'挂载存储卷',service:'系统服务',vm:'虚拟机操作',addUser:'新建成员',addGroup:'新建用户组',removeGroup:'移除用户组',updateUser:'调整成员',rule:'设置权限',removeRule:'移除规则',resetPassword:'重置密码',clearMFA:'重置动态口令',revokeApps:'撤销 WebDAV 设备授权',complete:'已完成',failed:'失败',cancelled:'已取消',save:'保存授权',run:'运行',accept:'采纳新基线',start:'启用',stop:'停用',remove:'移除',password:'更改密码',dav:'生成 WebDAV 令牌',revokeDAV:'撤销 WebDAV 令牌',enableMFA:'启用动态口令',disableMFA:'关闭动态口令',signoutOthers:'撤销其他会话'}
+ const labels={mkdir:'新建文件夹',copy:'复制',move:'移动或重命名',trash:'移入回收站',restore:'还原',purge:'永久删除',sha256:'校验文件',plan:'预览存储计划',commit:'创建存储池',delete:'删除存储池',mount:'挂载存储卷',service:'系统服务',vm:'虚拟机操作',addUser:'新建用户',addGroup:'新建用户组',removeGroup:'移除用户组',updateUser:'调整用户',rule:'设置权限',removeRule:'移除规则',resetPassword:'重置密码',clearMFA:'重置二步验证',revokeApps:'撤销 WebDAV 设备授权',complete:'已完成',failed:'失败',cancelled:'已取消',save:'保存授权',run:'运行',accept:'采纳新基线',start:'启用',stop:'停用',remove:'移除',password:'更改密码',dav:'生成 WebDAV 令牌',revokeDAV:'撤销 WebDAV 令牌',enableMFA:'启用动态口令',disableMFA:'关闭动态口令',signoutOthers:'撤销其他会话'}
  return v&&labels[v]?k+' · '+labels[v]:action
 }
 function eventRow(e){
@@ -54,33 +54,87 @@ function eventRow(e){
   <span>${esc(labelEvent(e.action))}${e.ok?'':' · 失败'}<small>${esc(e.target||e.user)}</small></span>
   <time title="${esc(date(e.time))}">${ago(e.time)}</time></div>`
 }
+// A non-modal panel in the desktop layer. Keyboard focus returns to the
+// bell on Escape while a click elsewhere can go straight to that control.
+let closeNotices
 export function showAlerts(){
- const rows=state.overview?.alerts||[]
- if(!admin())return openApp('events')
- const list=rows.map((a,i)=>`<button type="button" class="health-row" data-idx="${i}"><span class="mini-icon ${a.level==='red'?'red':''}">${icon('warn',17)}</span><span><strong>${esc(a.title)}</strong><small>${esc(a.detail)}</small></span>${icon('right',16)}</button>`).join('')
- return view('系统通知',`<div class="notices">${list||empty('当前没有系统告警','shield','此处显示存储、系统维护、应用、共享与证书提醒。')}</div>${action('打开活动日志','events','log','flat')}`,{
-  ready(form,dlg){
-   form.addEventListener('click',e=>{
-    const b=e.target.closest('[data-idx],[data-act=events]')
-    if(!b)return
-    const id=b.dataset.act==='events'?'events':rows[Number(b.dataset.idx)]?.app
-    if(id){
-     dlg.close()
-     const old=state.windows.get(id)
-     openApp(id)
-     if(old?.refresh)Promise.resolve().then(()=>old.refresh()).catch(()=>{})
-    }
+ if(closeNotices){closeNotices();return}
+ closePopup()
+ const pane=document.createElement('aside')
+ pane.id='notice-center'
+ pane.setAttribute('aria-label','系统通知')
+ const control=new AbortController(),bell=$('.bell')
+ closeNotices=()=>{
+  control.abort()
+  pane.remove()
+  bell?.setAttribute('aria-expanded','false')
+  closeNotices=null
+ }
+ pane.addEventListener('click',e=>{
+  const b=e.target.closest('button')
+  if(!b)return
+  if(b.dataset.act==='read'){
+   const id=state.overview?.inbox?.[0]?.id
+   if(id)attempt(async()=>{
+    await api('notifications',{action:'read',id})
+    await sync(true)
    })
+   return
   }
+  const id=b.dataset.app
+  closeNotices()
+  if(id)openApp(id,id==='settings'?{tab:b.dataset.tab||'account'}:undefined)
  })
+ document.addEventListener('pointerdown',e=>{
+  if(!pane.contains(e.target)&&!e.target.closest('[data-do=notices],[data-act=notices]'))closeNotices?.()
+ },{capture:true,signal:control.signal})
+ document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'){closeNotices?.();bell?.focus()}
+ },{signal:control.signal})
+ document.body.append(pane)
+ bell?.setAttribute('aria-expanded','true')
+ drawNotices()
+}
+function drawNotices(){
+ const pane=$('#notice-center')
+ if(!pane)return
+ const {alerts=[],inbox=[],unread=0}=state.overview||{}
+ const signature=JSON.stringify([alerts,inbox,unread])
+ if(pane.signature===signature){
+  pane.querySelectorAll('time[data-time]').forEach(t=>{t.textContent=ago(t.dataset.time)})
+  return
+ }
+ const flow=pane.querySelector('.notice-flow')
+ const offset=flow?.scrollTop||0
+ pane.signature=signature
+ const symbols={file:'folder',download:'download',security:'shield',storage:'disk',service:'services',network:'network',update:'refresh',app:'plugins'}
+ const row=(a,recent=false,fresh=false)=>{
+  const app=a.app||'events',i=a.level==='red'||a.level==='orange'?'warn':app==='trash'?'trash':symbols[a.category]||'bell'
+  return `<button type="button" class="health-row ${fresh?'fresh':''}" data-app="${esc(app)}">
+   <span class="mini-icon ${a.level==='red'?'red':a.level==='orange'?'warm':''}">${icon(i,17)}</span>
+   <span><strong>${esc(a.title)}</strong><small>${esc(a.detail)}</small></span>
+   ${recent?`<time data-time="${esc(a.time)}" title="${esc(date(a.time))}">${ago(a.time)}</time>`:icon('right',15)}</button>`
+ }
+ const count=alerts.length+unread
+ pane.innerHTML=`<header class="line"><h2 class="grow">通知中心 ${count?`<small>${count}</small>`:''}</h2>
+  ${unread?action('全部已读','read','','compact flat'):''}${tool('close','关闭通知中心','close')}</header>
+  <div class="notice-flow">
+   ${alerts.length?`<h3>正在发生</h3>${alerts.map(a=>row(a)).join('')}`:''}
+   ${inbox.length?`<h3>最近通知</h3>${inbox.map((a,i)=>row(a,true,i<unread)).join('')}`:''}
+   ${!alerts.length&&!inbox.length?empty('暂无新通知','bell','系统和应用的消息会显示在这里。'):''}
+  </div>
+  <footer class="space-between"><button data-app="events" class="btn compact flat">${icon('log',15)}活动日志</button>
+  <button data-app="settings" data-tab="notifications" class="btn compact flat">${icon('settings',15)}推送设置</button></footer>`
+ if(offset)pane.querySelector('.notice-flow').scrollTop=offset
 }
 export function drawDashboard(){
+ drawNotices()
  const data=state.overview
  const w=state.windows.get('dashboard')
  const alerts=data?.alerts||[],bell=$('.bell')
  if(bell){
-  $('i',bell).hidden=!alerts.length
-  bell.title=admin()?'系统通知 · '+alerts.length+' 条告警':'活动日志'
+  $('i',bell).hidden=!alerts.length&&!data?.unread
+  bell.title='系统通知 · '+alerts.length+' 条告警，'+(data?.unread||0)+' 条未读'
   bell.setAttribute('aria-label',bell.title)
  }
  if(!data||!w||w.closed||w.el.hidden)return
@@ -90,14 +144,14 @@ export function drawDashboard(){
  const rows=data.history||[],now=rows.at(-1)
  const volumes=[...data.volumes].sort((a,b)=>(a.name==='local')-(b.name==='local'))
  const [rx,rxUnit]=rate(now?.rx),[tx,txUnit]=rate(now?.tx)
- const title=demo()?'晴海 NAS':data.host
+ const title=demo()?'作死Nas':data.host
  const hasMetrics=!!now
  const severity=alerts[0]?.level==='red'?'red':'orange'
  const status=alerts.length?`<button class="health-trigger" data-act="notices" title="${esc(alerts[0].title)}">${pill(alerts.length+' 条告警',severity)}</button>`:pill('已连接')
  w.html(`<div class="dash">
  <div class="hero"><img src="/device.svg" alt=""><div class="machine">
   <div><strong>${esc(title)}</strong>${status}</div>
-  <p>${hasMetrics?esc(data.system)+'<i></i>'+data.cores+' 核处理器':'Go NAS · 个人空间'}</p>
+  <p>${hasMetrics?esc(data.system)+'<i></i>'+data.cores+' 核处理器':'作死Nas · 个人空间'}</p>
   <small>${icon('clock',14)}${hasMetrics?'已运行 '+upTime(now.uptime):esc(state.me.user)}</small></div>
   ${hasMetrics?`<div class="gauges">${gauge('CPU',now.cpu,'#3288fa',now.cpu+'%')}${gauge('内存',now.used/now.ram*100,'#20c6ab',bytes(now.used)+' / '+bytes(now.ram))}</div>`:''}
  </div>

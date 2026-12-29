@@ -20,7 +20,7 @@ import (
 )
 
 func TestParallelVerifiedOrder(t *testing.T) {
-	data := bytes.Repeat([]byte("hello,晴海.\n"), 850013)
+	data := bytes.Repeat([]byte("hello,作死Nas.\n"), 850013)
 	var current, top atomic.Int32
 	both := make(chan struct{})
 	var once sync.Once

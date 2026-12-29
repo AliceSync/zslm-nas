@@ -17,6 +17,12 @@ func (a Array) WritableState() bool {
 	return false
 }
 
+// OnlineState describes an already mounted array only. A pending MD write
+// may briefly wait for metadata. It is not permission to start new mounts.
+func (a Array) OnlineState() bool {
+	return a.WritableState() || a.State == "write-pending"
+}
+
 var errIdentity = errors.New("阵列物理成员的序列号、WWN 或几何信息与记录不符，请停写并核对硬件与备份")
 
 // MemberStatus is an inventory snapshot in the order of Volume.Disks.
@@ -96,7 +102,7 @@ func resolveMembers(record, inventory []Disk) ([]Disk, []MemberStatus) {
 // current on-disk records. Never treat a failed inventory as an empty one.
 func reserveRecorded(volumes []Volume, inventory []Disk) error {
 	for _, v := range volumes {
-		if len(v.Disks) < 2 || len(v.Disks) > 16 {
+		if (len(v.Disks) < 2 && !(len(v.Disks) == 1 && (v.Level == "single" || v.Level == "zfs"))) || len(v.Disks) > 16 {
 			return errIdentity
 		}
 		for _, old := range v.Disks {

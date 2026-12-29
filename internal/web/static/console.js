@@ -238,7 +238,7 @@ export async function terminal(w){
   stop()
   w.html(`<div class="term-start"><div>${icon('terminal',42)}
    <h2>${demo()?'离线演示终端':'连接本机 SSH'}</h2>
-   <p>${demo()?'这里提供几个固定的演示命令。不会启动 Shell 或连接真实主机。':'通过本机 OpenSSH 登录你自己的系统账户。请在终端内输入独立系统密码，需要时可以执行 sudo -i。'}</p>
+   <p>${demo()?'这里提供几个固定的演示命令。不会启动 Shell 或连接真实主机。':'以当前管理员的系统身份登录，执行 sudo 时请使用系统密码。'}</p>
    ${action(demo()?'打开终端':'连接 SSH','connect','terminal','primary')}</div></div>`)
  }
  async function start(){
@@ -248,15 +248,13 @@ export async function terminal(w){
    const identity=await api('system?view=identity')
    if(!identity.activated){notice('请先激活自己的系统登录账户');openApp('system',{tab:'ssh'});return}
   }
-  const conn=await dialog(demo()?'演示终端':'连接本机 SSH',
-    demo()?hint('这是演示模式。输入 help 查看可用命令。'):
-    field('系统管理员','name',state.me.ssh,'text','readonly')+hint('下方确认的是 NAS 管理账户密码，SSH 认证请在终端中完成。'),
-    {pass:true,ok:'连接',submit:x=>api('console',{kind:'ssh',name:state.me.ssh||'',password:x.password,cols:88,rows:24})})
-  if(!conn||w.closed)return
-  const session=streamSession(conn.id);link=session
+  const conn=await api('console',{kind:'ssh',name:state.me.ssh||'',cols:88,rows:24})
+  const session=streamSession(conn.id)
+  if(w.closed){session.stop();return}
+  link=session
   const send=text=>attempt(()=>session.send(utf8.encode(text)))
   w.html(`<div class="terminal-body">
-   <div class="term-bar"><span class="live">${demo()?'演示 · guest@harumi':'SSH · 127.0.0.1'}</span><span class="spread"></span>
+   <div class="term-bar"><span class="live">${demo()?'演示 · guest@zslm':'SSH · 127.0.0.1'}</span><span class="spread"></span>
    ${action('Ctrl+C','interrupt','','compact')+action('Tab','tab','','compact')+action('Esc','esc','','compact')+action('断开','disconnect','','compact')}</div>
    <div class="terminal" role="log" aria-label="终端输出"></div>
    <textarea class="term-input" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="终端输入"></textarea>
@@ -324,7 +322,8 @@ export async function terminal(w){
  }
  w.refresh=()=>{if(!link)initial();else $('.term-input',w.body)?.focus()}
  w.clean.push(stop)
- initial()
+ w.html('<div class="term-start">正在连接终端…</div>')
+ start().then(()=>{if(!link&&!w.closed&&!screen)initial()}).catch(e=>{if(!w.closed){initial();notice(e.message,true)}})
 }
 
 // RFB 3.8, raw true-colour rectangles and DesktopSize. The NAS agent opens
@@ -420,7 +419,7 @@ export async function rfb(link,canvas,label,ready){
 
 export async function openVNC(name){
  const conn=await dialog('图形控制台 · '+name,hint('在画面内单击后可使用键盘和鼠标。关闭此窗口不影响虚拟机运行。'),{
-  ok:'连接',pass:true,submit:x=>api('console',{kind:'vnc',name,password:x.password})})
+  ok:'连接',submit:x=>api('console',{kind:'vnc',name})})
  if(!conn)return
  const link=streamSession(conn.id)
  try{

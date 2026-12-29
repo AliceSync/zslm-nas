@@ -5,8 +5,8 @@ import (
 	"os"
 	"strconv"
 
-	"github.com/AliceSync/go-nas/internal/model"
-	"github.com/AliceSync/go-nas/internal/vault"
+	"github.com/AliceSync/zslm-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/vault"
 )
 
 func (s *Server) uploadAPI(w http.ResponseWriter, r *http.Request, a session) (any, error) {

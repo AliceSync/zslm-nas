@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/AliceSync/go-nas/gnapp"
+	"github.com/AliceSync/zslm-nas/gnapp"
 )
 
 // watch retains only aggregate counters in the scheduler account's private

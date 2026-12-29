@@ -12,8 +12,8 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/AliceSync/go-nas/internal/model"
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 // Re-evaluate access whenever an immutable policy snapshot changes, even
@@ -249,7 +249,7 @@ func (fs *FS) CopyIf(ctx context.Context, who, p, to, tag string, authorize func
 			if e := ctx.Err(); e != nil {
 				return e
 			}
-			if strings.HasPrefix(name, ".gonas-") {
+			if strings.HasPrefix(name, ".zslmnas-") {
 				continue
 			}
 			remaining--

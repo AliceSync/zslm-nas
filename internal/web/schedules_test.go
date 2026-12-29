@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AliceSync/go-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/model"
 )
 
 func TestScheduledAppRespectsAccountAndACL(t *testing.T) {
@@ -14,7 +14,7 @@ func TestScheduledAppRespectsAccountAndACL(t *testing.T) {
 	member := makeBrowser(t, ts)
 	change := func(a map[string]any) {
 		a["revision"] = s.store.Snapshot().Revision
-		a["password"] = testPW
+
 		b.call(200, "POST", "/api/policy", a)
 	}
 	change(map[string]any{"action": "addUser", "name": "run", "role": "member", "newPassword": testPW})
@@ -37,13 +37,13 @@ func TestScheduledAppRespectsAccountAndACL(t *testing.T) {
 			digest = p.Digest
 		}
 	}
-	edit := storeChange{ID: id, Digest: digest, Action: "install", Password: testPW, Confirm: "INSTALL " + id}
+	edit := storeChange{ID: id, Digest: digest, Action: "install", Grant: model.AppGrant{Private: "write"}}
 	b.call(200, "POST", "/api/store", edit)
 	edit.Action = "grant"
 	edit.Revision = info(b).Revision
-	edit.Grant = model.AppGrant{RunAs: "tester", Every: 60, Source: "/local", Users: []string{"tester"}}
+	edit.Grant = model.AppGrant{Private: "write", RunAs: "tester", Every: 60, Source: "/local", Users: []string{"tester"}}
 	b.call(400, "POST", "/api/store", edit)
-	edit.Grant = model.AppGrant{RunAs: "run", Every: 1, Source: "/local", Users: []string{"run"}}
+	edit.Grant = model.AppGrant{Private: "write", RunAs: "run", Every: 1, Source: "/local", Users: []string{"run"}}
 	b.call(400, "POST", "/api/store", edit)
 	edit.Grant.Every = 15
 	b.call(200, "POST", "/api/store", edit)

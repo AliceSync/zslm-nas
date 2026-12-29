@@ -22,8 +22,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AliceSync/go-nas/cloud/protocol"
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/cloud/protocol"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 type object = map[string]any
@@ -79,7 +79,7 @@ func (c *client) request(path string, v object) *http.Response {
 	}
 	req, e := http.NewRequest(method, c.base+path, bytes.NewReader(data))
 	must(e)
-	req.Header.Set("X-Go-NAS", "1")
+	req.Header.Set("X-ZSLM-NAS", "1")
 	req.Header.Set("Origin", c.base)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-CSRF-Token", c.csrf)
@@ -120,7 +120,7 @@ func file(name string) string { b, e := os.ReadFile(name); must(e); return strin
 // Fetch only our inert fixture. APT keeps its real system proxy policy and
 // checks the temporary origin certificate and digest. No repo is added.
 func (f *fixture) checkDownloads(lan *client) {
-	dir, err := os.MkdirTemp("", "go-nas-apt-")
+	dir, err := os.MkdirTemp("", "zslm-nas-apt-")
 	must(err)
 	defer os.RemoveAll(dir)
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
@@ -166,9 +166,9 @@ func main() {
 	if err != nil {
 		serial, err = os.ReadFile("/sys/block/vda/device/serial")
 	}
-	require(err == nil && strings.TrimSpace(string(serial)) == "GONAS-QEMU-01", "not the disposable system disk")
+	require(err == nil && strings.TrimSpace(string(serial)) == "ZSLMNAS-QEMU-01", "not the disposable system disk")
 	if os.Args[1] == "prepare" {
-		c, k, e := protocol.SelfSigned(false, "dns.gonas.test", fileHost)
+		c, k, e := protocol.SelfSigned(false, "dns.zslmnas.test", fileHost)
 		must(e)
 		must(secure.CreateOnce("resolver.crt", c))
 		must(secure.CreateOnce("resolver.key", k))
@@ -177,7 +177,7 @@ func main() {
 	require(os.Args[1] == "verify", "unsupported test")
 	var cfg struct{ Account, Web, Public, Panel, NAS string }
 	must(secure.Decode(io.LimitReader(os.Stdin, 1024), &cfg))
-	lan := browser("127.0.0.1:9443", "127.0.0.1:9443", cfg.NAS)
+	lan := browser("127.0.0.1:443", "127.0.0.1:443", cfg.NAS)
 	admin := browser("localhost:9444", "127.0.0.1:9444", cfg.Panel)
 	login := object{"user": cfg.Account, "password": cfg.Web}
 	require(lan.call("/api/login", login, 200)["role"] == "admin", "missing local admin")
@@ -186,12 +186,12 @@ func main() {
 	original := file("/etc/resolv.conf")
 	state := lan.call("/api/system", nil, 200)
 	initial := state["settings"].(object)
-	policy := object{"dns": "doh", "resolvers": []string{"https://dns.gonas.test:19451/dns-query"},
-		"hosts": object{"dns.gonas.test": []string{"127.0.0.1"}, "proxy.gonas.test": []string{"127.0.0.1"}, "mapped.gonas.test": []string{"192.0.2.55"}},
+	policy := object{"dns": "doh", "resolvers": []string{"https://dns.zslmnas.test:19451/dns-query"},
+		"hosts": object{"dns.zslmnas.test": []string{"127.0.0.1"}, "proxy.zslmnas.test": []string{"127.0.0.1"}, "mapped.zslmnas.test": []string{"192.0.2.55"}},
 		"user":  "lab", "password": f.password, "required": true, "dohProxy": true}
-	settings := object{"proxy": "http://proxy.gonas.test:19452", "network": policy, "useSystem": true}
+	settings := object{"proxy": "http://proxy.zslmnas.test:19452", "network": policy, "useSystem": true}
 	network := func(action string, settings object, trial any) object {
-		v := object{"action": action, "password": cfg.Web}
+		v := object{"action": action}
 		if settings != nil {
 			v["settings"] = settings
 		}
@@ -204,26 +204,28 @@ func main() {
 	require(tx["trialId"] != nil && tx["hasPassword"] == true, "expected redacted network trial")
 	b, _ := json.Marshal(tx)
 	require(!bytes.Contains(b, []byte(f.password)), "profile leaked")
-	for _, path := range []string{"/etc/apt/apt.conf.d/90go-nas-proxy", "/etc/environment.d/90-go-nas-proxy.conf", "/etc/profile.d/go-nas-proxy.sh", "/etc/systemd/system.conf.d/90-go-nas-proxy.conf"} {
+	for _, path := range []string{"/etc/apt/apt.conf.d/90zslm-nas-proxy", "/etc/environment.d/90-zslm-nas-proxy.conf", "/etc/profile.d/zslm-nas-proxy.sh", "/etc/systemd/system.conf.d/90-zslm-nas-proxy.conf"} {
 		s := file(path)
 		require(!strings.Contains(s, f.password) && strings.Contains(s, "127.0.0.57:871"), "proxy adapter missing or public secret")
 	}
 	dump, err := exec.Command("/usr/bin/apt-config", "dump").Output()
 	must(err)
 	require(bytes.Contains(dump, []byte(`Acquire::https::Proxy "http://127.0.0.57:871/"`)) && !bytes.Contains(dump, []byte(f.password)), "APT did not load the loopback proxy")
-	for _, path := range []string{"/var/lib/go-nas-agent/netprofile.json", "/var/lib/go-nas-server/token.mac", "/var/lib/go-nas-server/server.json", "/var/lib/go-nas-link/device.key"} {
+	for _, path := range []string{"/var/lib/zslm-nas-agent/netprofile.json", "/var/lib/zslm-nas-server/token.mac", "/var/lib/zslm-nas-server/server.json", "/var/lib/zslm-nas-link/device.key"} {
 		_, err := os.ReadFile(path)
 		require(errors.Is(err, os.ErrPermission), "non-root login could reach private credentials")
 	}
 	require(strings.Contains(file("/etc/resolv.conf"), "127.0.0.57"), "resolver not switched")
-	for host, ip := range map[string]string{"mapped.gonas.test": "192.0.2.55", "probe.gonas.test": "192.0.2.44"} {
+	for host, ip := range map[string]string{"mapped.zslmnas.test": "192.0.2.55", "probe.zslmnas.test": "192.0.2.44"} {
 		out, e := exec.Command("/usr/bin/getent", "ahostsv4", host).Output()
 		require(e == nil && strings.HasPrefix(string(out), ip), "guest libc lookup failed for "+host)
 	}
 	require(f.doh.Load() > 0 && f.answers.Load() > 0, "DoH did not traverse authenticated proxy")
 	network("network-keep", nil, tx["trialId"])
 	fmt.Println("OK OS resolver, fixed records, HTTPS DNS via authenticated proxy, APT adapter and credentials")
+	f.subscribe(lan)
 	f.checkDownloads(lan)
+	f.awaitNotifications(lan)
 	password := secure.Random(24)
 	mgmt := func(payload object) object {
 		if payload != nil {
@@ -240,7 +242,7 @@ func main() {
 		if op == "" {
 			return lan.call("/api/remote", nil, 200)
 		}
-		args := object{"command": object{"action": op}, "password": cfg.Web}
+		args := object{"command": object{"action": op}}
 		for k, v := range extra {
 			args[k] = v
 		}
@@ -284,7 +286,7 @@ func main() {
 	user.call("/api/overview", nil, 200)
 	req, e := http.NewRequest("GET", user.base+"/api/content?path="+samplePath, nil)
 	must(e)
-	req.Header.Set("X-Go-NAS", "1")
+	req.Header.Set("X-ZSLM-NAS", "1")
 	req.Header.Set("Origin", user.base)
 	const boundary = 2 << 20
 	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", boundary-16, boundary+15))
@@ -299,6 +301,7 @@ func main() {
 	waitFor("blocked")
 	lan.call("/api/overview", nil, 200)
 	remote("forget", nil)
+	f.secondStep(lan, login, cfg.NAS)
 	fmt.Println("OK systemd link, single mTLS tunnel, portal, remote reauthentication and revocation")
 	tx = network("network", initial, nil)
 	require(file("/etc/resolv.conf") == original, "did not restore resolver")
@@ -306,18 +309,18 @@ func main() {
 	require(strings.Contains(file("/etc/resolv.conf"), "127.0.0.57"), "explicit rollback failed")
 	tx = network("network", initial, nil)
 	network("network-keep", nil, tx["trialId"])
-	require(file("/etc/resolv.conf") == original && !strings.Contains(file("/etc/hosts"), "mapped.gonas.test"), "cleanup of network overlay failed")
+	require(file("/etc/resolv.conf") == original && !strings.Contains(file("/etc/hosts"), "mapped.zslmnas.test"), "cleanup of network overlay failed")
 	fmt.Println("OK original resolver and mappings restored")
 	// Exercise the real watchdog, with no shortened timeout or wall-clock change.
 	// Let an unconfirmed, isolated mapping expire without administrator action.
-	pendingTrial := network("network", object{"useSystem": true, "network": object{"hosts": object{"trial.gonas.test": []string{"192.0.2.88"}}}}, nil)
-	require(pendingTrial["trialId"] != nil && strings.Contains(file("/etc/hosts"), "trial.gonas.test"), "missing unconfirmed mapping")
+	pendingTrial := network("network", object{"useSystem": true, "network": object{"hosts": object{"trial.zslmnas.test": []string{"192.0.2.88"}}}}, nil)
+	require(pendingTrial["trialId"] != nil && strings.Contains(file("/etc/hosts"), "trial.zslmnas.test"), "missing unconfirmed mapping")
 	fmt.Println("Waiting for 120-second network policy rollback")
 	stop := time.Now().Add(155 * time.Second)
-	for strings.Contains(file("/etc/hosts"), "trial.gonas.test") && time.Now().Before(stop) {
+	for strings.Contains(file("/etc/hosts"), "trial.zslmnas.test") && time.Now().Before(stop) {
 		time.Sleep(2 * time.Second)
 	}
 	state = lan.call("/api/system", nil, 200)
-	require(state["trialId"] == nil && file("/etc/resolv.conf") == original && !strings.Contains(file("/etc/hosts"), "trial.gonas.test"), "network watchdog failed to restore policy")
+	require(state["trialId"] == nil && file("/etc/resolv.conf") == original && !strings.Contains(file("/etc/hosts"), "trial.zslmnas.test"), "network watchdog failed to restore policy")
 	fmt.Println("OK real network timeout restored the previous settings")
 }

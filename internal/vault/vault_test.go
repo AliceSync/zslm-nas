@@ -13,8 +13,8 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/AliceSync/go-nas/internal/model"
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 func setup(t *testing.T) *FS {
@@ -127,7 +127,7 @@ func TestLinksAndACL(t *testing.T) {
 	ok(t, syscall.Mkfifo(filepath.Join(dir, "pipe"), 0600))
 	ok(t, os.Symlink("inside", filepath.Join(dir, "alias")))
 	ok(t, fs.Mkdir("admin", "/one/inside"))
-	for _, p := range []string{"symlink", "up/two/data/private", "hard", "pipe", "alias", "../data", "./inside", ".gonas-pending-x"} {
+	for _, p := range []string{"symlink", "up/two/data/private", "hard", "pipe", "alias", "../data", "./inside", ".zslmnas-pending-x"} {
 		if _, e := fs.Stat("bob", "/one/"+p); e == nil {
 			t.Error("unsafe", p)
 		}
@@ -223,7 +223,7 @@ func TestStagingRecovery(t *testing.T) {
 	if len(left) != 1 || left[0].Name() != "different" {
 		t.Fatal(left)
 	}
-	if _, e = fs.Stat("bob", "/one/.gonas-staging"); e == nil {
+	if _, e = fs.Stat("bob", "/one/.zslmnas-staging"); e == nil {
 		t.Error("stage visible")
 	}
 }

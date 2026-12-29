@@ -22,8 +22,8 @@ func TestPinAndPTY(t *testing.T) {
 	if e != nil || key != "127.0.0.1 ssh-ed25519 dGVzdA==\n" {
 		t.Fatal(key, e)
 	}
-	args := sshArgs("tester", "/pin")
-	for _, v := range []string{"-tt", "EscapeChar=none", "StrictHostKeyChecking=yes", "ClearAllForwardings=yes", "IdentityAgent=none", "127.0.0.1"} {
+	args := sshArgs("tester", "/pin", "/key")
+	for _, v := range []string{"-tt", "EscapeChar=none", "StrictHostKeyChecking=yes", "ClearAllForwardings=yes", "IdentityAgent=none", "BatchMode=yes", "IdentitiesOnly=yes", "PasswordAuthentication=no", "/key", "127.0.0.1"} {
 		if !slices.Contains(args, v) {
 			t.Fatal(v)
 		}
@@ -48,7 +48,7 @@ func TestPinAndPTY(t *testing.T) {
 	if e != nil || line != "hello\n" {
 		t.Fatal(line, e)
 	}
-	if _, e = SSH("root", dir, 100, 24); e == nil {
+	if _, e = SSH(t.Context(), "root", 100, 24, nil); e == nil {
 		t.Fatal("root login")
 	}
 }

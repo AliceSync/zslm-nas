@@ -11,7 +11,7 @@ shutdown() {
     set +e
     sync
     if mountpoint -q /stage; then umount /stage || result=1; fi
-    echo "GO-NAS-BUILDER-EXIT=$result"
+    echo "ZSLM-NAS-BUILDER-EXIT=$result"
     /bin/busybox poweroff -f
     while :; do sleep 60; done
 }
@@ -26,8 +26,8 @@ cp /usr/share/base-passwd/passwd.master /etc/passwd
 cp /usr/share/base-passwd/group.master /etc/group
 ln -sf mawk /usr/bin/awk
 [[ $(cat /sys/class/dmi/id/sys_vendor) == QEMU ]]
-[[ " $(cat /proc/cmdline) " == *' gonas_build=1 '* ]]
-hostname gonas-builder
+[[ " $(cat /proc/cmdline) " == *' zslmnas_build=1 '* ]]
+hostname zslmnas-builder
 if [[ -x /wifi-test ]]; then
     modprobe mac80211_hwsim radios=2
     /wifi-test -test.v -test.run '^TestVirtualWiFi$' -test.timeout 150s
@@ -37,7 +37,7 @@ for mod in virtio_pci virtio_blk ext4 loop 9pnet_virtio 9p vfat nls_cp437 nls_as
     modprobe "$mod"
 done
 for i in {1..40}; do [[ -b /dev/vda ]] && break; sleep .25; done
-[[ ! -e /dev/vdb && $(blkid -s LABEL -o value /dev/vda) == GONAS_BUILD ]]
+[[ ! -e /dev/vdb && $(blkid -s LABEL -o value /dev/vda) == ZSLMNAS_BUILD ]]
 mount -t ext4 /dev/vda /stage
 for path in archive inputs; do
     mount -t 9p -o trans=virtio,version=9p2000.L,ro,nodev,nosuid,noexec "$path" "/$path"
@@ -45,7 +45,7 @@ done
 [[ -f /inputs/build-images.sh && -d /archive/dists/trixie ]]
 cp -a /archive /stage/archive
 chmod -R a+rX /stage/archive
-export GONAS_DEBIAN_MIRROR=file:///stage/archive
-read -r GONAS_IMAGE_GIB GONAS_FIRMWARE </settings
-export GONAS_IMAGE_GIB GONAS_FIRMWARE
+export ZSLMNAS_DEBIAN_MIRROR=file:///stage/archive
+read -r ZSLMNAS_IMAGE_GIB ZSLMNAS_FIRMWARE </settings
+export ZSLMNAS_IMAGE_GIB ZSLMNAS_FIRMWARE
 /bin/bash /inputs/build-images.sh /stage/output

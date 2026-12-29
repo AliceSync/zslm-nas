@@ -21,8 +21,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/AliceSync/go-nas/internal/model"
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 const MaxISO int64 = 16 << 30
@@ -62,7 +62,7 @@ func (m *Machine) knownVM(ctx context.Context, name string) (VM, error) {
 	if v.Name != name || !uuid.MatchString(v.UUID) || validVM(v) != nil {
 		return VM{}, errors.New("虚拟机记录错误")
 	}
-	got, e := m.virsh(ctx, "domuuid", "gonas-"+v.Name)
+	got, e := m.virsh(ctx, "domuuid", "zslmnas-"+v.Name)
 	if e != nil || got != v.UUID {
 		return VM{}, errors.New("虚拟机身份不匹配")
 	}
@@ -84,7 +84,7 @@ func domainXML(v VM, dir string) (string, error) {
 		network = `<interface type="network"><source network="default"/><model type="virtio"/></interface>`
 	}
 	return fmt.Sprintf(`<domain type="%s">
- <name>gonas-%s</name><uuid>%s</uuid>
+ <name>zslmnas-%s</name><uuid>%s</uuid>
  <memory unit="MiB">%d</memory><vcpu>%d</vcpu>
  <os><type arch="x86_64" machine="q35">hvm</type><boot dev="hd"/><boot dev="cdrom"/><bootmenu enable="yes" timeout="3000"/></os>
  <features><acpi/><apic/></features><clock offset="utc"/>
@@ -205,7 +205,7 @@ func (m *Machine) Install(ctx context.Context, v VM, iso io.Reader) error {
 	if e != nil {
 		return e
 	}
-	if slices.Contains(strings.Fields(names), "gonas-"+v.Name) {
+	if slices.Contains(strings.Fields(names), "zslmnas-"+v.Name) {
 		return errors.New("同名虚拟机已存在")
 	}
 	if v.Network {

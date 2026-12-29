@@ -16,11 +16,11 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/AliceSync/go-nas/internal/model"
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
-const adminGroup = "go-nas-admin"
+const adminGroup = "zslm-nas-admin"
 const noLogin = "/usr/sbin/nologin"
 
 var errIdentity = errors.New("系统账户与登记信息不一致，请在本机控制台核对")
@@ -87,8 +87,8 @@ func (m *Engine) hostFingerprint() string {
 }
 
 func Credentials(password, key string) (string, error) {
-	if utf8.RuneCountInString(password) < 12 || len(password) > 128 || strings.TrimSpace(password) == "" || strings.ContainsAny(password, ":\x00\r\n") {
-		return "", errors.New("独立系统密码至少 12 个字符、最多 128 字节，不能包含冒号、换行或空字符")
+	if !utf8.ValidString(password) || utf8.RuneCountInString(password) < 8 || len(password) > 128 || strings.TrimSpace(password) == "" || strings.ContainsAny(password, ":\x00\r\n") {
+		return "", errors.New("系统密码至少 8 个字符、最多 128 字节，不能包含冒号、换行或空字符")
 	}
 	return validKey(strings.TrimSpace(key))
 }
@@ -106,7 +106,7 @@ func (m *Engine) localUser(name string) (int, string, error) {
 		if cols[0] != name {
 			continue
 		}
-		if len(cols) != 7 || uid != 0 || cols[5] != "/home/"+name || cols[4] != "GoNAS-"+name {
+		if len(cols) != 7 || uid != 0 || cols[5] != "/home/"+name || cols[4] != "ZslmNAS-"+name {
 			return 0, "", errIdentity
 		}
 		uid, e = strconv.Atoi(cols[2])
@@ -144,7 +144,7 @@ func (m *Engine) locked(ctx context.Context) bool {
 	// Test effective configuration, including per-user overrides, in addition
 	// to requiring the managed sshd file with no Include or Match directives.
 	raw, e := os.ReadFile(m.path("/etc/ssh/sshd_config"))
-	if e != nil || !strings.HasPrefix(string(raw), "# Go NAS managed sshd v1\n") {
+	if e != nil || !strings.HasPrefix(string(raw), "# ZSLM NAS managed sshd v1\n") {
 		return false
 	}
 	for _, line := range strings.Split(string(raw), "\n") {
@@ -169,7 +169,10 @@ func (m *Engine) disable(ctx context.Context, id identity) error {
 	}
 	// sshd uses the root-owned key directory exclusively. Removing a stale
 	// key can be retried after the password, group and expiry gates are closed.
-	if e := os.Remove(m.path("/etc/go-nas/keys/" + id.Name)); e != nil && !errors.Is(e, os.ErrNotExist) {
+	if e := os.Remove(m.path("/etc/zslm-nas/keys/" + id.Name)); e != nil && !errors.Is(e, os.ErrNotExist) {
+		return e
+	}
+	if e := os.Remove(m.consoleFile(id.Name)); e != nil && !errors.Is(e, os.ErrNotExist) {
 		return e
 	}
 	id.Enabled = false
@@ -202,6 +205,39 @@ func (m *Engine) identity(ctx context.Context, r Request) error {
 	if r.Action == "revoke" {
 		return m.disable(ctx, id)
 	}
+	switch r.Action {
+	case "suspend":
+		if id.UID == 0 {
+			return nil
+		}
+		if err := m.disable(ctx, id); err != nil {
+			return err
+		}
+		id.Enabled = false
+		return secure.Save(m.idFile(id.Name), id)
+	case "sync":
+		r.Key = id.Key
+		r.Action = "activate"
+	case "public-key":
+		if !id.Enabled || !m.locked(ctx) {
+			return os.ErrPermission
+		}
+		k, err := validKey(strings.TrimSpace(r.Key))
+		if err != nil {
+			return err
+		}
+		if err = m.setPublicKey(id.Name, k); err != nil {
+			return err
+		}
+		id.Key = k
+		if err = secure.Save(m.idFile(id.Name), id); err != nil {
+			_ = m.disable(ctx, id)
+			return err
+		}
+		return nil
+	case "console-key":
+		return m.consoleKey(ctx, id, r.Key)
+	}
 	if r.Action != "activate" {
 		return os.ErrPermission
 	}
@@ -217,7 +253,7 @@ func (m *Engine) identity(ctx context.Context, r Request) error {
 		if _, e = os.Lstat(m.path(home)); !errors.Is(e, os.ErrNotExist) {
 			return errIdentity
 		}
-		_, e = m.quick(ctx, "/usr/sbin/useradd", "--create-home", "--user-group", "--home-dir", home, "--shell", noLogin, "--comment", "GoNAS-"+id.Name, "--expiredate", "1970-01-02", "-K", "UMASK=077", id.Name)
+		_, e = m.quick(ctx, "/usr/sbin/useradd", "--create-home", "--user-group", "--home-dir", home, "--shell", noLogin, "--comment", "ZslmNAS-"+id.Name, "--expiredate", "1970-01-02", "-K", "UMASK=077", id.Name)
 		if e != nil {
 			return e
 		}
@@ -235,12 +271,8 @@ func (m *Engine) identity(ctx context.Context, r Request) error {
 	if _, e = m.run(ctx, 35*time.Second, strings.NewReader(id.Name+":"+r.Secret+"\n"), "/usr/sbin/chpasswd"); e != nil {
 		return e
 	}
-	path := m.path("/etc/go-nas/keys/" + id.Name)
-	if k != "" {
-		if e = publicFile(path, []byte(k+"\n")); e != nil {
-			return e
-		}
-	} else if e = os.Remove(path); e != nil && !errors.Is(e, os.ErrNotExist) {
+	if e = m.setPublicKey(id.Name, k); e != nil {
+		_ = m.disable(ctx, id)
 		return e
 	}
 	if _, e = m.quick(ctx, "/usr/sbin/usermod", "--expiredate", "", "--shell", "/bin/bash", "--groups", adminGroup, id.Name); e != nil {
@@ -258,6 +290,16 @@ func (m *Engine) identity(ctx context.Context, r Request) error {
 		return e
 	}
 	if err := secure.Replace(m.file("enrolled"), []byte("1\n")); err != nil {
+		return err
+	}
+	return nil
+}
+func (m *Engine) setPublicKey(name, k string) error {
+	path := m.path("/etc/zslm-nas/keys/" + name)
+	if k != "" {
+		return publicFile(path, []byte(k+"\n"))
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return nil

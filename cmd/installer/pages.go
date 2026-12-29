@@ -7,10 +7,10 @@ import (
 	"image"
 	"image/draw"
 
-	"github.com/AliceSync/go-nas/internal/version"
+	"github.com/AliceSync/zslm-nas/internal/version"
 )
 
-var stages = []string{"核对硬件与配置", "创建 GPT 分区与文件系统", "复制 Debian 与 Go NAS", "写入网络配置", "安装 BIOS 与 UEFI 引导", "检查文件系统"}
+var stages = []string{"核对硬件与配置", "创建 GPT 分区与文件系统", "复制 Debian 与 作死Nas", "写入网络配置", "安装 BIOS 与 UEFI 引导", "检查文件系统"}
 
 func (a *app) render() {
 	a.controls = a.controls[:0]
@@ -37,7 +37,7 @@ func (a *app) render() {
 		a.text(80, y+4, 20, white, title)
 	}
 	a.text(32, 726, 15, 0xcde5ff, "v"+version.Number+"    /    Debian 13    /    amd64")
-	a.text(348, 46, 17, blue, fmt.Sprintf("安装 Go NAS    /    %02d   —   05", step))
+	a.text(348, 46, 17, blue, fmt.Sprintf("安装 作死Nas    /    %02d   —   05", step))
 	a.text(746, 48, 15, mute, "Tab 切换    Enter 确认    Esc 返回")
 	switch a.page {
 	case adapters:
@@ -62,7 +62,7 @@ func (a *app) intro() {
 	a.logo(96, 98, false)
 	a.box(383, 100, 120, 34, 17, frost)
 	a.centered(383, 100, 120, 34, 15, blue, "v"+version.Number)
-	a.text(96, 190, 42, ink, "欢迎安装 Go NAS")
+	a.text(96, 190, 42, ink, "欢迎安装 作死Nas")
 	a.text(96, 256, 20, soft, "基于 Debian 13 的个人存储系统")
 	for i, line := range []struct{ title, detail string }{
 		{"准备系统盘", "至少 16 GiB，已备份盘上全部数据"},
@@ -220,10 +220,10 @@ func (a *app) confirmPage() {
 
 func (a *app) resultPage() {
 	if a.page == success {
-		a.heading("安装完成", "系统盘已通过检查。关机后移除安装介质，再启动这台设备。")
+		a.heading("安装完成", "系统盘已通过检查。请移除安装介质，选择重启或关机。")
 		a.box(348, 216, 630, 264, 18, white)
 		for i, str := range []string{
-			"从新系统盘启动，查看控制台上的 HTTPS 地址。",
+			"从系统盘启动，在登录提示上方查看 HTTPS 地址。",
 			"用浏览器打开该地址，核对证书指纹。",
 			"立即创建首位管理员，再开放其他设备的访问。",
 		} {
@@ -233,6 +233,9 @@ func (a *app) resultPage() {
 			a.text(433, y+11, 17, ink, str)
 		}
 		a.text(348, 521, 17, danger, "首个成功提交的人将成为管理员，请在可信网络内初始化。")
+		a.button("exit", "关机", 624, 675, 144, 50, white, a.off)
+		a.button("restart", "立即重启", 784, 675, 194, 50, blue, a.restart)
+		return
 	} else if a.page == failure {
 		a.heading("安装未完成", "请记录失败步骤，关机后检查设备和安装介质。")
 		a.box(348, 233, 630, 165, 17, warm)
@@ -242,7 +245,7 @@ func (a *app) resultPage() {
 			a.text(348, 455, 17, soft, "所选磁盘可能已被修改，重试前请重新核对目标。")
 		}
 	} else {
-		a.heading("正在安装 Go NAS", "安装期间请勿断电、移除安装介质或插拔磁盘。")
+		a.heading("正在安装 作死Nas", "安装期间请勿断电、移除安装介质或插拔磁盘。")
 		a.box(348, 226, 630, 12, 6, stroke)
 		a.box(348, 226, (a.stage+1)*90, 12, 6, blue)
 		for i, s := range stages {

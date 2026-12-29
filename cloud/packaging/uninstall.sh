@@ -3,7 +3,7 @@ set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 [[ $EUID == 0 && $# == 1 && $1 == --keep-state && -d /run/systemd/system ]] ||
     { echo '用法  sudo ./uninstall.sh --keep-state' >&2; exit 1; }
-svc=go-nas-server
+svc=zslm-nas-server
 exec 9>"/run/$svc-install.lock"
 flock -n 9
 [[ -f /etc/systemd/system/$svc.service && ! -L /etc/systemd/system/$svc.service ]]

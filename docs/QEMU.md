@@ -11,7 +11,7 @@ sudo apt-get install --no-install-recommends qemu-system-x86 qemu-system-common 
   qemu-system-gui seabios ovmf util-linux python3 openssh-client
 mkdir -p lab
 v=$(./scripts/version.sh)
-iso="$PWD/dist/full/go-nas-$v-install-amd64.iso"
+iso="$PWD/dist/full/zslm-nas-$v-install-amd64.iso"
 (cd dist/full && sha256sum --ignore-missing -c SHA256SUMS)
 ```
 
@@ -24,7 +24,7 @@ iso="$PWD/dist/full/go-nas-$v-install-amd64.iso"
 ```
 
 1. 默认使用 BIOS、2 核、4 GiB 内存、24 GiB 稀疏系统盘、VirtIO 网卡和 GTK 窗口。能访问 `/dev/kvm` 时自动使用 KVM，否则走 TCG。软件模拟启动较慢。
-2. 在安装器里使用默认有线 DHCP。确认唯一的系统盘序列号为 `GONAS-QEMU-01`。输入设备名、确认清空，只操作此测试实例。等待「安装完成」，在安装器里关机。
+2. 在安装器里使用默认有线 DHCP。确认唯一的系统盘序列号为 `ZSLMNAS-QEMU-01`。输入设备名、确认清空，只操作此测试实例。等待「安装完成」，选择「立即重启」或「关机」。测试脚本以 `-no-reboot` 启动，这两种操作在宿主上都会退出 QEMU。
 3. 等待 QEMU 退出，再执行下方命令。`boot` 读取实例中保存的固件和磁盘类型，不再加载 ISO。
 
 ```sh
@@ -40,27 +40,27 @@ iso="$PWD/dist/full/go-nas-$v-install-amd64.iso"
 
 ```sh
 # 把同一个 ISO 当作 U 盘，测试 UEFI、NVMe 和两块空白数据盘
-GONAS_VM_FIRMWARE=uefi GONAS_VM_BUS=nvme GONAS_VM_DATA=2 \
+ZSLMNAS_VM_FIRMWARE=uefi ZSLMNAS_VM_BUS=nvme ZSLMNAS_VM_DATA=2 \
   ./scripts/qemu.sh usb lab/efi "$iso"
 # 完成安装并关机后，开放本机 SSH 转发
-GONAS_VM_PORT=19444 GONAS_VM_SSH=12222 ./scripts/qemu.sh boot lab/efi
+ZSLMNAS_VM_PORT=19444 ZSLMNAS_VM_SSH=12222 ./scripts/qemu.sh boot lab/efi
 
 # 另建实例，测试 SATA 控制器
-GONAS_VM_BUS=sata ./scripts/qemu.sh install lab/sata "$iso"
+ZSLMNAS_VM_BUS=sata ./scripts/qemu.sh install lab/sata "$iso"
 
 # 原始系统盘免安装，先从已验证附件解压，脚本复制到新目录再启动
-xz -dk "dist/full/go-nas-$v-disk-amd64.img.xz"
-./scripts/qemu.sh raw lab/raw "dist/full/go-nas-$v-disk-amd64.img"
+xz -dk "dist/full/zslm-nas-$v-disk-amd64.img.xz"
+./scripts/qemu.sh raw lab/raw "dist/full/zslm-nas-$v-disk-amd64.img"
 ```
 
-- `GONAS_VM_BUS` 可选 `virtio`、`sata` 或 `nvme`。`GONAS_VM_DATA=0..4` 追加 20 GiB 空白盘，序列号从 `GONAS-DATA-1` 开始。它们用于选盘和 RAID 测试。只在可丢弃的测试环境中操作。
-- `GONAS_VM_FIRMWARE=uefi` 使用 OVMF 4M 固件和实例专属变量副本。默认 `bios`。从既有实例启动时不用再次指定。
-- `GONAS_VM_DISPLAY=gtk|sdl|none` 选择窗口或无头模式。`GONAS_VM_TCG=1` 禁用硬件加速。显示模式和转发端口每次启动都可指定。同时运行多个实例时使用不同的端口。
+- `ZSLMNAS_VM_BUS` 可选 `virtio`（VirtIO Block）、`scsi`（VirtIO SCSI）、`sata` 或 `nvme`。`ZSLMNAS_VM_DATA=0..10` 追加 20 GiB 空白盘，序列号从 `ZSLMNAS-DATA-1` 开始。它们用于选盘和 RAID 测试。只在可丢弃的测试环境中操作。
+- `ZSLMNAS_VM_FIRMWARE=uefi` 使用 OVMF 4M 固件和实例专属变量副本。默认 `bios`。从既有实例启动时不用再次指定。
+- `ZSLMNAS_VM_DISPLAY=gtk|sdl|none` 选择窗口或无头模式。`ZSLMNAS_VM_TCG=1` 禁用硬件加速。显示模式和转发端口每次启动都可指定。同时运行多个实例时使用不同的端口。
 - 开启 SSH 转发后，首次连接前核对网页「管理员 SSH」中的主机密钥指纹。示例为 `ssh -p 12222 gna-alice@127.0.0.1`，用户名以页面为准。
 
 ## 无头控制
 
-在第一个终端用 `GONAS_VM_DISPLAY=none ./scripts/qemu.sh install lab/headless "$iso"` 启动。在第二个终端按屏幕状态操作。截图名必须是未使用的 PNG 文件名，文件写在实例目录中。
+在第一个终端用 `ZSLMNAS_VM_DISPLAY=none ./scripts/qemu.sh install lab/headless "$iso"` 启动。在第二个终端按屏幕状态操作。截图名必须是未使用的 PNG 文件名，文件写在实例目录中。
 
 ```sh
 python3 tools/lab/monitor.py lab/headless status
@@ -70,18 +70,18 @@ python3 tools/lab/monitor.py lab/headless shot network.png
 python3 tools/lab/monitor.py lab/headless click 860 700
 ```
 
-`key` 使用 QEMU 键名，如 `tab`、`shift-tab`、`spc`、`ret`、`esc`。`click` 按安装器 1024 × 768 的逻辑坐标定位，自动换算显示器留边。请核对截图后再进行下一步，不要在命令行传密码。安装器中用「关机」退出。进入正式系统后可以用 `python3 tools/lab/monitor.py lab/headless powerdown` 请求 ACPI 正常关机。
+`key` 使用 QEMU 键名，如 `tab`、`shift-tab`、`spc`、`ret`、`esc`。`click` 按安装器 1024 × 768 的逻辑坐标定位，自动换算显示器留边。请核对截图后再进行下一步，不要在命令行传密码。安装器完成页默认选中「立即重启」，按左键可选「关机」。进入正式系统后可以用 `python3 tools/lab/monitor.py lab/headless powerdown` 请求 ACPI 正常关机。
 
 ## 可丢弃实例的注册测试
 
-这会在**尚未初始化的专用测试实例**中真实注册管理员，并丢弃随机口令和密钥。不要用于还需继续登录的实例。在 `boot` 时设置 `GONAS_VM_SSH=12222`，从该虚拟机的显示器读取并核对证书摘要后执行。
+这会在**尚未初始化的专用测试实例**中真实注册管理员，并丢弃随机口令和密钥。不要用于还需继续登录的实例。在 `boot` 时设置 `ZSLMNAS_VM_SSH=12222`，从该虚拟机的显示器读取并核对证书摘要后执行。
 
 ```sh
 python3 tools/lab/check-setup.py lab/headless '控制台显示的完整 SHA-256' \
   --port 19443 --ssh-port 12222 --consume-vm
 ```
 
-检查四个并发请求是否只创建一个管理员、重复注册是否返回 409、网页登录、非 root SSH、sudo、root 远程登录策略和服务状态。不传 `--ssh-port` 时跳过 SSH 相关检查。
+检查四个并发请求是否只创建一个管理员、重复注册是否返回 409、网页登录、非 root SSH、与网页共用密码的 sudo、root 远程登录策略和服务状态。不传 `--ssh-port` 时跳过 SSH 相关检查。
 
 ## 自动试装、RAID 与虚拟机
 
@@ -89,16 +89,17 @@ python3 tools/lab/check-setup.py lab/headless '控制台显示的完整 SHA-256'
 
 ```sh
 v=$(./scripts/version.sh)
-iso=dist/full/go-nas-$v-install-amd64.iso
-image=dist/full/go-nas-$v-disk-amd64.img.xz
+iso=dist/full/zslm-nas-$v-install-amd64.iso
+image=dist/full/zslm-nas-$v-disk-amd64.img.xz
 ./tools/lab/verify-images.sh dist/full
 ISO_SHA256=$(sha256sum "$iso" | cut -d' ' -f1)
 IMAGE_SHA256=$(sha256sum "$image" | cut -d' ' -f1)
-python3 -I -u tools/lab/smoke-iso.py "$iso" "$ISO_SHA256" --bus sata --screenshots lab/bios
-python3 -I -u tools/lab/smoke-iso.py "$iso" "$ISO_SHA256" --uefi-usb --bus nvme --screenshots lab/usb
+python3 -I -u tools/lab/smoke-iso.py "$iso" "$ISO_SHA256" --bus sata --finish reboot --screenshots lab/bios
+python3 -I -u tools/lab/smoke-iso.py "$iso" "$ISO_SHA256" --uefi-cd --bus scsi --finish reboot --screenshots lab/scsi
+python3 -I -u tools/lab/smoke-iso.py "$iso" "$ISO_SHA256" --uefi-usb --bus nvme --finish off --screenshots lab/usb
 ```
 
-第一步只读核对 ISO、整盘和 Debian 包中的程序、服务、引导文件及未注册状态。两次试装分别检查欢迎页、网卡、选盘、清空确认、安装完成及移除介质后的 HTTPS 首启。
+第一步只读核对 ISO、整盘和 Debian 包中的程序、服务、引导文件及未注册状态。三次试装分别检查欢迎页、网卡、选盘、清空确认、安装完成及移除介质后的 HTTPS 首启。QMP 事件分别核对 `guest-reset` 和 `guest-shutdown`。
 
 按[贡献指南](../CONTRIBUTING.md)启动专用 ChromeDriver，用 Node.js 22 或以上版本依次执行。路径和端口按需调整，测试后停止驱动。
 
@@ -109,8 +110,96 @@ node tools/lab/smoke-host.mjs --vm "$image" "$IMAGE_SHA256" lab/vm "$ISO_SHA256"
 ```
 
 - `--raid1` 需至少 45 GiB 空闲空间。使用两块新的 20 GiB 虚拟数据盘，网页创建 MD RAID 1，等待同步，写入并回读文件，重启后比对成员、阵列、文件系统标识和内容。
-- `--vm` 需至少 12 GiB。通过个人 Web SSH 登录，在来宾中用已核验 ISO 的 GRUB 文件生成测试光盘，验证无网络的嵌套虚拟机、关机保护和图形控制台键盘。未安装第三方来宾系统。
-- 两项测试均校验 16 GiB 压缩整盘，完成后只保留测试截图。先审核截图再分享。
+- `--vm` 需至少 12 GiB。先在两个浏览器标签页测试网页入口试用、取消、确认 10443 及恢复 443。通过个人 Web SSH 登录，在来宾中用已核验 ISO 的 GRUB 文件生成测试光盘，验证无网络的嵌套虚拟机、关机保护和图形控制台键盘。未安装第三方来宾系统。
+- 两项测试均校验 16 GiB 压缩整盘，完成后只保留测试截图。对照 `login.png`、`login-enter.png` 与双盘用例的 `reboot-login.png`，确认空回车和重启后仍显示地址和指纹。先审核截图再分享。
+
+## 单独测试 Debian 安装包
+
+使用普通账户、[制镜工具和已验证的本地缓存](BUILD.md#缓存与离线重建)，为稀疏磁盘、引导环境和临时文件预留 30 GiB。安装包和工作树应来自同一版本。先通过可信渠道核对压缩包的 SHA-256 并设置 `KIT_SHA256`。
+
+```sh
+kit=dist/installer/zslm-nas-$(./scripts/version.sh)-install-amd64.tar.gz
+./tools/lab/smoke-debian.sh "$kit" "$KIT_SHA256" "$HOME/zslm-nas-archive"
+```
+
+第一次启动用 Debian 签名缓存准备全新系统并预装依赖。第二次从快照启动 systemd，在虚拟串口执行安装包内的 `install.sh --dedicated`。先检查错误摘要不会替换 SSH 与 APT 文件，再按 `START.txt` 中的摘要安装。检查备份、服务、定时器、root 策略、登录提示和 HTTPS 首次注册状态。两次启动都没有网卡，不测试公网下载缺失依赖。不要在宿主机单独执行 `guest-debian.sh`。
+
+## 存储池和保护测试
+
+沿用上面的 `image`、`IMAGE_SHA256`，使用本机 OpenSSH 客户端和至少 72 GiB 空闲空间。只接受已校验的整盘镜像，脚本创建新实例、三块 20 GiB 空白盘和仅回环可见的管理端口。每轮结束都销毁虚拟盘。禁止在多人共用的宿主执行。
+
+```sh
+python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_SHA256"
+```
+
+- 验证并发注册、个人 SSH、sudo、登录提示、HTTP 跳转、HTTPS 端口试用和 systemd 维护计划。手动试验可设置 `ZSLMNAS_VM_HTTP`、`ZSLMNAS_VM_ALT` 两个不同的空闲宿主端口，分别映射来宾 80 和 10443。使用 NAT 时自行打开映射后的 HTTPS 地址。
+- 检查 SMART 调度与采样流程。QEMU 虚拟盘没有真实硬件健康数据。验证单盘建池、应用启停、私有数据双向迁移，检查应用依赖、文件和回收站能否阻止删除。
+- 仅在脚本创建的虚拟机里核对两块盘的序列号和阵列 UUID，再让一块镜像成员模拟故障。检查写入拒绝、撤销发布、只读挂载和告警。重新加入成员并等候重建，关机再启动，确认保护记录和写入限制一直保留至管理员手动核验。
+
+### 本地候选包与其他 RAID 等级
+
+`--candidate-deb` 用于测试本仓库构建的可信软件包。先核对构建结果，将 SHA-256 写入 `DEB_SHA256`。脚本在来宾中以 root 再次核对摘要和包名，再用 dpkg 安装，随后用原证书和账户登录。校验和只能验证文件一致，自行核对来源和构建环境。
+
+```sh
+./scripts/build.sh dist/candidate
+deb=dist/candidate/zslm-nas_$(./scripts/version.sh)_amd64.deb
+python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_SHA256" --candidate-deb "$deb" "$DEB_SHA256"
+python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_SHA256" --candidate-deb "$deb" "$DEB_SHA256" --lifecycle
+python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_SHA256" --initial-sync 5
+```
+
+`--lifecycle` 只用一块系统盘，至少预留 12 GiB。检查运行时升级、手动停服后升级、移除软件包和重新安装，核对 SSH、原管理员、证书、文件、登录提示和维护定时器。每步都针对脚本启动的一次性来宾。
+
+`--initial-sync` 只测试一种阵列的初次同步、读写和空池删除，可与候选包组合。分别选择 `1`、`5`、`6`、`10`。按需创建 2、3、4、4 块空盘，分别至少预留 52、72、92、92 GiB。关闭其他磁盘密集型任务，等待内核完成同步。脚本不会降低冗余要求或跳过同步。
+
+### 管理员授权与回收
+
+使用 12 GiB 临时空间。脚本创建一名普通用户，检查管理接口和终端访问限制、TOTP 绑定标签、动态口令和恢复码只能使用一次，再提升为管理员。使用独立生成的临时密钥和当前密码验证 SSH、sudo、个人主目录与一键 Web SSH。
+
+```sh
+python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_SHA256" --accounts
+```
+
+保持终端打开时降级该账户，核对旧网页会话、系统登录会话、长期和临时公钥均被撤销。重新提升后，再检查重置密码、重新登录及禁用。测试不操作宿主账户，也不尝试 root 登录。
+
+### 签名应用和隔离
+
+使用与构建 NAS 相同的 Go 工具链和 12 GiB 临时空间。仅编译仓库内的字数统计示例。临时私钥留在构建机的临时目录中，打包后即删除。
+
+```sh
+python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_SHA256" --signed-app
+```
+
+在新来宾中核对发行者指纹、未授权拒绝、安装路径、systemd 运行限制与停用。用两名用户验证只读输入、新建导出、权限交集、独立配置和完成通知。最后隔离发行者、卸载并撤销信任。
+
+### 软件包安装和可选 OpenZFS 实验
+
+另准备一个独立的受信 Debian 缓存。第一条命令访问官方源，核验发行版签名和摘要。已有同选项的缓存可加 `--verify-only` 进行离线核对。使用非默认密钥环时，两条命令均加 `--keyring 路径`。索引过期时更新缓存，不要关闭校验。
+
+```sh
+python3 -I tools/debian-mirror.py --zfs-lab lab/zfs-debian
+python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_SHA256" --package-mirror lab/zfs-debian
+python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_SHA256" --zfs-mirror lab/zfs-debian
+```
+
+两个测试分别创建新来宾，APT 从本地归档再次校验发行签名。临时文件源不会加入正式镜像。
+
+- `--package-mirror` 需项目指定的 Go 工具链和 12 GiB 临时空间。用 `aptlab` 标记编译维护引擎的独立测试，保持生产代码的源配置校验，仅为本次测试将 APT 传输切换到本地受信归档。实际预览、安装 `make`，核对会话绑定、dpkg 版本和网页包清单。
+- `--zfs-mirror` 使用同一 Go 工具链和维护引擎预览并安装 OpenZFS、DKMS 和内核头文件，核对全部变更的版本、模块状态和系统自动导入保护。软件模拟编译模块耗时较长。测试双盘镜像、按 GUID 导入、健康池冷启动后自动挂载、临时离线一块镜像成员、降级保护、重新上线后重启仍保持保护、手动恢复、数据读回及快照保护，再检查单盘池、RAIDZ1、RAIDZ2 与空池删除。四组共用十块不同的稀疏盘，临时目录需要 212 GiB 可用空间。
+
+## 中继包独立测试
+
+用普通用户在 Linux 上运行，需要 Python 3.11 以上和来自可信渠道的发行包 SHA-256。脚本检查包内清单、版本和 ELF 架构，在随机回环端口验证首次配置、重复初始化拒绝、文件权限、两套证书、TLS 1.3 及访问入口隔离。不会安装服务或更改主机配置。
+
+```sh
+s=$(./cloud/scripts/version.sh)
+python3 -I -u tools/lab/smoke-server.py \
+  "dist/server/zslm-nas-server-$s-linux-amd64.tar.gz" "$AMD64_SHA256"
+# 在 AMD64 上用已验证的本机 QEMU 用户模式测试 ARM64。原生 ARM64 去掉 --emulator 参数。
+python3 -I -u tools/lab/smoke-server.py \
+  "dist/server/zslm-nas-server-$s-linux-arm64.tar.gz" "$ARM64_SHA256" \
+  --emulator /usr/bin/qemu-aarch64
+```
 
 ## 完整中继与网络测试
 
@@ -119,15 +208,15 @@ node tools/lab/smoke-host.mjs --vm "$image" "$IMAGE_SHA256" lab/vm "$ISO_SHA256"
 ```sh
 v=$(./scripts/version.sh)
 s=$(./cloud/scripts/version.sh)
-image=dist/full/go-nas-$v-disk-amd64.img.xz
-kit=dist/server/go-nas-server-$s-linux-amd64.tar.gz
+image=dist/full/zslm-nas-$v-disk-amd64.img.xz
+kit=dist/server/zslm-nas-server-$s-linux-amd64.tar.gz
 # 将下面两个变量设为已经独立核对的完整 SHA-256
 python3 -I -u tools/lab/smoke-cloud.py "$image" "$IMAGE_SHA256" "$kit" "$KIT_SHA256"
 ```
 
 建议为 `TMPDIR` 保留至少 12 GiB。脚本仅将 Web 和 SSH 转发到随机回环端口，QEMU 使用 `restrict=on`。它固定本次校验镜像的首次 HTTPS 证书，并通过该连接取得 SSH 指纹，随后用临时账户在**虚拟机内**执行 sudo 安装中继。勿在多人共享的构建机运行首次注册测试。
 
-验收包含并发首次注册、系统身份、禁止 root 远程登录、中继安装与重装、独立设备审批、DoH 引导、认证代理、系统解析器、网页证书与登录、吊销、手动还原、真实等待 120 秒的自动回滚和离线备份。试验代理只支持本机两个固定目标。临时解析器证书仅交给来宾中的测试服务。测试结束后销毁虚拟机。无真实网络或公网证书签发。
+验收包含并发首次注册、系统身份、禁止 root 远程登录、中继安装与重装、独立设备审批、DoH 引导、认证代理、系统解析器、网页证书与登录、吊销、手动还原、真实等待 120 秒的自动回滚和离线备份。试验代理只允许中继、解析、下载与通知的固定回环目标。临时证书仅交给来宾中的测试服务。网页验证邮箱后开启二步验证，检查登录、注销其他会话以及验证码防重放。分段下载完成后，核对测试 SMTP、Bark、ntfy 和 Gotify 四个独立接收端与投递记录。测试结束后销毁虚拟机。无真实网络或公网证书签发。
 
 ## 无线测试
 
@@ -138,7 +227,7 @@ python3 -I -u tools/lab/smoke-cloud.py "$image" "$IMAGE_SHA256" "$kit" "$KIT_SHA
 | 现象 | 检查 |
 | --- | --- |
 | 窗口打不开 | 安装 `qemu-system-gui`，或改用无头模式 |
-| 端口已占用 | 更改 `GONAS_VM_PORT` 或 `GONAS_VM_SSH`，用新端口访问 |
+| 端口已占用 | 更改 `ZSLMNAS_VM_PORT` 或 `ZSLMNAS_VM_SSH`，用新端口访问 |
 | 找不到 EFI 固件 | 检查 `/usr/share/OVMF/OVMF_CODE_4M.fd` 和 `OVMF_VARS_4M.fd` |
 | 看不到安装界面 | 等待介质校验，检查 `serial.log` 与屏幕截图，尝试 GRUB 的兼容显示选项 |
 | 已有同名实例 | 用 `boot` 启动已有实例，或选择新目录重装。脚本拒绝覆盖原盘 |

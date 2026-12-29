@@ -1,11 +1,12 @@
 //go:build linux && amd64
 
-// Command installer is the local, framebuffer-only Go NAS installation UI.
+// Command installer is the local, framebuffer-only 作死Nas installation UI.
 // It accepts no target disk arguments. Preview renders fixtures without I/O
 // to block devices, network adapters or the real framebuffer.
 package main
 
 import (
+	"errors"
 	"fmt"
 	"image/png"
 	"os"
@@ -81,10 +82,16 @@ func main() {
 		os.Exit(2)
 	}
 	if err := interactive(); err != nil {
+		if errors.Is(err, errRestart) {
+			os.Exit(42)
+		}
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
+
+// PID 1 handles the actual reboot after the framebuffer has been closed.
+var errRestart = errors.New("reboot installed system")
 
 func interactive() error {
 	src, err := liveSource()
@@ -126,6 +133,9 @@ func interactive() error {
 				break wait
 			}
 		}
+	}
+	if a.reboot && a.page == success {
+		return errRestart
 	}
 	return nil
 }

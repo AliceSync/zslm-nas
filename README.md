@@ -1,22 +1,23 @@
-# Go NAS · 晴海
+# 作死Nas
 
-基于 Debian 13 amd64 的开源 NAS 系统。用浏览器管理磁盘、共享目录、用户、应用和虚拟机。Go 服务和应用 SDK 只依赖标准库，桌面资源随程序分发。
+作死Nas（`zslm-nas`）是非盈利组织[作死联萌](https://zslm.org/)基于 Debian 13 amd64 构建的开源 NAS 系统。用浏览器管理磁盘、共享目录、用户、应用和虚拟机。Go 服务和应用 SDK 只依赖标准库，桌面资源随程序分发。
 
-[下载安装](https://github.com/AliceSync/go-nas/releases) · [安装指南](docs/INSTALL.md) · [用户手册](docs/USER-GUIDE.md) · [自建中继](cloud/README.md) · [代理与 DNS](docs/NETWORK.md) · [本地构建](docs/BUILD.md) · [QEMU 测试](docs/QEMU.md) · [手动发行](docs/RELEASE.md)
+[下载安装](https://github.com/AliceSync/zslm-nas/releases) · [安装指南](docs/INSTALL.md) · [用户手册](docs/USER-GUIDE.md) · [自建中继](cloud/README.md) · [代理与 DNS](docs/NETWORK.md) · [本地构建](docs/BUILD.md) · [QEMU 测试](docs/QEMU.md) · [手动发行](docs/RELEASE.md)
 
-![晴海桌面与程序坞](docs/images/desktop.png)
+![作死Nas 桌面与程序坞](docs/images/desktop.png)
 
 ## 选择安装方式
 
 | 已有环境 | 选择的发行附件 | 操作 |
 | --- | --- | --- |
 | 准备一台新 NAS | `*-install-amd64.iso` | 写入 U 盘，从 BIOS 或 UEFI 启动图形安装器，配置网络并选择系统盘 |
+| Proxmox VE | `*-install-amd64.iso` | [在独立虚拟机中试装](docs/INSTALL.md#proxmox-ve-虚拟机)，数据盘需有稳定标识 |
 | 全新、专用的 Debian 13 | `*-install-amd64.tar.gz` | 解压、校验，在本机控制台执行 `START.txt` 中的安装命令 |
 | 直接部署整盘 | `*-disk-amd64.img.xz` | 仅限熟悉整盘写入的用户，跳过安装向导，首启使用有线 DHCP |
-| 独立公网服务器 | `server-v*` 下的 `go-nas-server-*-linux-{amd64,arm64}.tar.gz` | 安装[自建中继](cloud/README.md)，使用 NAS 内置的远程访问客户端 |
+| 独立公网服务器 | `server-v*` 下的 `zslm-nas-server-*-linux-{amd64,arm64}.tar.gz` | 安装[自建中继](cloud/README.md)，使用 NAS 内置的远程访问客户端 |
 | 开发或 fork | `*-source.tar.gz` 或 Git 工作树 | 源码内包含制镜、测试、发行和官网构建工具 |
 
-**安装前备份并断开数据盘。** 图形安装会清空所选系统盘。专用安装接管 APT、系统维护和 SSH。首次开机核对屏幕上的 HTTPS 地址与证书指纹，立即在可信网络创建管理员。第一个成功提交的人取得管理权，无访问码或来源 IP 限制。管理员可以通过个人系统账户使用 sudo，禁止远程 root 登录。
+**安装前备份并断开数据盘。** 图形安装会清空所选系统盘。专用安装接管 APT、系统维护和 SSH。首次开机核对屏幕上的 HTTPS 地址与证书指纹，立即在可信网络创建管理员。第一个成功提交的人取得管理权，无访问码或来源 IP 限制。默认 HTTPS 443，HTTP 80 跳转。设置一个至少 8 个字符的管理员密码即可登录网页、SSH 和使用 sudo。可改用独立系统密码。禁止远程 root 登录。
 
 当前版本适合隔离试部署。真机兼容性、断电恢复和安全边界需自行验收，详见[验证范围](docs/VALIDATION.md)和[安全策略](SECURITY.md)。
 
@@ -26,15 +27,15 @@
 
 ```sh
 export GOENV=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off GOWORK=off CGO_ENABLED=0
-go build -mod=readonly -trimpath -buildvcs=false -o go-nas ./cmd/go-nas
-./go-nas demo
+go build -mod=readonly -trimpath -buildvcs=false -o zslm-nas ./cmd/zslm-nas
+./zslm-nas demo
 ```
 
 打开 [本机演示](http://127.0.0.1:9080/)，选择「进入本机演示」。演示直接授予本机管理员权限，只适合单人测试机。文件、账户、授权和内置应用使用临时数据。磁盘、系统维护、系统服务、终端和虚拟机是模拟环境。下载只使用本机样本。不要转发端口或输入真实密钥。按 Ctrl+C 正常退出会清理数据。
 
 ## 远程访问
 
-在自己的 Linux 服务器安装 [Go NAS Server](cloud/README.md)，可同时接入多台 NAS。公开页只接收访问 ID。设备登录、成员权限和文件访问由各自的 NAS 处理。路由器无需向公网映射 NAS 端口。
+在自己的 Linux 服务器安装 [作死Nas Server](cloud/README.md)，可同时接入多台 NAS。公开页只接收访问 ID。设备登录、用户权限和文件访问由各自的 NAS 处理。路由器无需向公网映射 NAS 端口。
 
 ![中继管理页的两台设备与独立授权](docs/images/cloud-server.png)
 
@@ -61,17 +62,45 @@ go build -mod=readonly -trimpath -buildvcs=false -o go-nas ./cmd/go-nas
 
 | 应用 | 能做什么 | 主要限制 |
 | --- | --- | --- |
-| 概览与日志 | CPU、内存、网络、卷空间、维护提示、账户活动 | 成员仅看自己的活动和已授权的卷 |
-| 存储管理 | 磁盘识别、SMART、创建 RAID 1、5、6、10，挂载 ext4 | 等容量、等扇区、无签名整盘。提交前复核身份并再次验密。不会自动清空旧盘 |
+| 概览与日志 | CPU、内存、网络、卷空间、维护提示、账户活动 | 用户仅看自己的活动和已授权的卷 |
+| 存储管理 | 单盘 ext4、MD RAID 1/5/6/10、可选 OpenZFS、定期 SMART 和降级保护 | 仅在合格空盘创建。创建、删除须确认身份并验密。仅支持移除受管空池 |
 | 文件管理 | 搜索、多选、拖放上传、分块续传、编辑、预览、连续播放、校验、移动、回收站和 ZIP | 链接、跨挂载访问与特殊设备受限。播放格式取决于浏览器，未提供转码 |
-| 用户与权限 | 管理员、成员、观察员，组与路径 ACL，可查询每个权限的来源 | 浏览、读取、新建、修改、删除分别授权。拒绝优先 |
+| 用户与权限 | 管理员与用户，组与路径 ACL，可查询权限来源 | 浏览、读取、新建、修改、删除分别授权。拒绝优先 |
 | 文件共享 | 按设备签发限目录的 WebDAV 令牌，授权局域网播放器访问 DLNA | DLNA 默认关闭，明文、只读、限定 IPv4 接口和客户端。未实现 SMB 和 NFS |
 | 应用商店 | 安装内置应用、导入签名 `.gnapp`、更新、授权、定时服务、隔离发行者和卸载 | 本机离线目录，每个应用与用户分开运行。无任意安装脚本、外网或直接磁盘访问 |
 | 存储工具 | 文件索引、重复检测、完整性基线和报告 | 三项独立服务，输入、输出和拒绝规则分开设置 |
-| 下载中心 | 1 至 8 路分段下载、代理、取消、进度和 SHA-256 校验 | 仅公网 HTTPS 直链。成员需额外授权。校验通过后才发布文件 |
-| 系统管理 | Debian 更新策略、初装与当前软件包对比、内核和固件、代理、SSH、重启与关机 | 固定发行版和官方 HTTPS 软件源，新增固件需明确选择。不会自动重启 |
+| 下载中心 | 1 至 8 路分段下载、代理、取消、进度和 SHA-256 校验 | 仅公网 HTTPS 直链。用户需额外授权。校验通过后才发布文件 |
+| 系统管理 | Debian 软件包安装与更新、维护日程、固件、Web SSH、GitHub 版本检查 | 固定发行版和官方 HTTPS 软件源，新增固件需明确选择。不会自动重启 |
 | 系统服务 | 查看白名单中的服务、日志、开机状态，按策略启停 | 仅支持明确列出的操作 |
 | 虚拟机 | 校验 ISO，创建 QEMU 或 KVM 来宾，图形控制台、键鼠、光驱和电源操作 | x86-64、Q35、VirtIO、BIOS，默认不接入网络 |
+
+## 账户和通知
+
+「设置」可修改头像，配置自己的 SMTP 服务器，验证收件地址后选择邮箱验证码或 TOTP。右上角铃铛打开通知中心。按事件订阅邮件、Bark、ntfy 或 Gotify，可向多个设备同时推送。[配置步骤](docs/USER-GUIDE.md)
+
+| 存储池和 SMART | 应用商店 |
+| --- | --- |
+| ![存储池与定期健康扫描](docs/images/storage.png) | ![本机安装目录](docs/images/store.png) |
+| 账户安全 | 通知中心 |
+| ![个人头像、SSH 和二步验证](docs/images/profile.png) | ![桌面右侧浮动通知面板](docs/images/notifications.png) |
+
+<details>
+<summary>安装完成、首次启动与管理入口</summary>
+
+![选择立即重启或关机](docs/images/install-finish.png)
+![本机登录提示、管理地址和测试机证书指纹](docs/images/console-login.png)
+![首次设置管理员](docs/images/first-run.png)
+
+</details>
+
+<details>
+<summary>Web SSH、系统更新与虚拟机</summary>
+
+![个人系统账户的 Web SSH](docs/images/web-ssh.png)
+![维护时间、Debian 包与作死Nas 版本](docs/images/system.png)
+![嵌套虚拟机引导画面](docs/images/linux-guest.png)
+
+</details>
 
 ## 项目目录
 

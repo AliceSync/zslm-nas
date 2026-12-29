@@ -6,8 +6,8 @@ umask 022
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH LC_ALL=C DEBIAN_FRONTEND=noninteractive
 unset APT_CONFIG LD_PRELOAD LD_LIBRARY_PATH
-fail() { printf 'go-nas install: %s\n' "$*" >&2; exit 1; }
-[ "$#" = 3 ] || fail "usage: ./install.sh --dedicated /path/to/go-nas.deb TRUSTED_SHA256"
+fail() { printf 'zslm-nas install: %s\n' "$*" >&2; exit 1; }
+[ "$#" = 3 ] || fail "usage: ./install.sh --dedicated /path/to/zslm-nas.deb TRUSTED_SHA256"
 mode=$1
 case "$mode" in
     --dedicated)
@@ -26,14 +26,14 @@ case "$mode" in
         printf '%s\n' "$console" | grep -Eq '^/dev/(tty(S|AMA)?|hvc)[0-9]+$' ||
             fail 'use a system console, for example Ctrl+Alt+F2'
         printf '%s\n' 'Dedicated Debian 13 only. This replaces APT sources and SSH access.' \
-            'Remote root is disabled. Only Go NAS administrators can use SSH.' \
+            'Remote root is disabled. Only 作死Nas administrators can use SSH.' \
             'Existing Debian credentials still work at the local console.' \
-            'Type INSTALL GO NAS to continue.'
+            'Type INSTALL ZSLM NAS to continue.'
         read -r answer
-        [ "$answer" = "INSTALL GO NAS" ] || fail 'cancelled'
+        [ "$answer" = "INSTALL ZSLM NAS" ] || fail 'cancelled'
         ;;
     --image-root)
-        [ -f /run/go-nas-building ] && [ ! -d /run/systemd/system ] || fail 'image builder context required'
+        [ -f /run/zslm-nas-building ] && [ ! -d /run/systemd/system ] || fail 'image builder context required'
         ;;
     *) fail 'dedicated mode must be selected explicitly' ;;
 esac
@@ -41,20 +41,52 @@ esac
 [ "$(dpkg --print-architecture)" = amd64 ] || fail 'amd64 required'
 [ -f /etc/debian_version ] && grep -q '^13\.' /etc/debian_version &&
     grep -qx 'ID=debian' /etc/os-release || fail 'requires Debian 13'
-[ ! -e /etc/go-nas/appliance ] && [ ! -e /var/lib/go-nas/policy.json ] &&
-    [ ! -e /usr/bin/go-nas ] || fail 'not a fresh installation, use the upgrade procedure'
+[ ! -e /etc/zslm-nas/appliance ] && [ ! -e /var/lib/zslm-nas/policy.json ] &&
+    [ ! -e /usr/bin/zslm-nas ] || fail 'not a fresh installation, use the upgrade procedure'
 [ -s /usr/share/keyrings/debian-archive-keyring.gpg ] &&
     [ -s /etc/ssl/certs/ca-certificates.crt ] || fail 'Debian archive keyring and CA certificates are required'
-for entry in /etc/systemd/system-generators/systemd-ssh-generator /etc/sudoers.d/go-nas-admin /etc/systemd/system/ssh.service.d/go-nas.conf; do
+# A previous NAS release may have a different package name but still own
+# gnapp. Refuse the fresh-install path before changing APT, SSH or logins.
+for entry in /usr/bin/gnapp /etc/systemd/system-generators/systemd-ssh-generator \
+    /etc/sudoers.d/zslm-nas-admin /etc/systemd/system/ssh.service.d/zslm-nas.conf \
+    /etc/systemd/system/getty@tty1.service.d/zslm-nas.conf; do
     [ ! -L "$entry" ] && [ ! -e "$entry" ] || fail "unexpected local policy $entry"
 done
-if getent group go-nas-admin >/dev/null || getent passwd | grep -q '^gna-'; then
+# Replacing ZFS boot-time discovery would make a host already depending
+# on those imports unsafe to convert. Check before touching SSH or APT.
+if grep -q ' - zfs ' /proc/self/mountinfo || [ -s /etc/zfs/zpool.cache ]; then
+    fail 'this system already uses ZFS; install on a fresh dedicated host'
+fi
+if [ -d /sys/module/zfs ] && [ -x /usr/sbin/zpool ]; then
+    imported=$(zpool list -H -o name) || fail 'cannot check existing ZFS pools'
+    [ -z "$imported" ] || fail 'existing ZFS pools must be backed up and exported first'
+fi
+for unit in zfs-import-cache zfs-import-scan zfs-mount zfs-mount@ zfs-share; do
+    folder=/etc/systemd/system/$unit.service.d
+    [ ! -L "$folder" ] || fail "check existing ZFS configuration directory $folder"
+    if [ -e "$folder" ]; then
+        [ -d "$folder" ] && [ "$(stat -c '%u:%g:%a' "$folder")" = 0:0:755 ] ||
+            fail "check ownership and mode of $folder"
+        for file in "$folder"/*.conf; do
+            [ ! -e "$file" ] && [ ! -L "$file" ] || fail "check existing ZFS policy $file"
+        done
+    fi
+done
+generators=/etc/systemd/system-generators
+[ ! -L "$generators" ] || fail "unexpected symlink $generators"
+if [ -e "$generators" ]; then
+    [ -d "$generators" ] && [ "$(stat -c '%u:%g:%a' "$generators")" = 0:0:755 ] ||
+        fail "check ownership and mode of $generators"
+fi
+generator=$generators/zfs-mount-generator
+[ ! -L "$generator" ] && [ ! -e "$generator" ] || fail "check existing ZFS generator $generator"
+if getent group zslm-nas-admin >/dev/null || getent passwd | grep -q '^gna-'; then
     fail 'reserved administrator identity already exists'
 fi
 [ -f "$2" ] && [ ! -L "$2" ] || fail 'local regular .deb required'
 [ "${#3}" = 64 ] || fail 'expected 64 hexadecimal characters'
 case "$3" in *[!a-f0-9]*) fail 'invalid SHA-256' ;; esac
-temp=$(mktemp -d /var/tmp/go-nas-install.XXXXXXXX)
+temp=$(mktemp -d /var/tmp/zslm-nas-install.XXXXXXXX)
 guard=
 aptwork=
 cleanup() {
@@ -67,32 +99,32 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 # Copy before hashing so a change to the input cannot swap the verified file.
-cp -- "$2" "$temp/go-nas.deb"
+cp -- "$2" "$temp/zslm-nas.deb"
 cd "$temp"
-printf '%s  go-nas.deb\n' "$3" | sha256sum --check - || fail 'package digest mismatch'
-[ "$(dpkg-deb -f go-nas.deb Package)" = go-nas ] &&
-    [ "$(dpkg-deb -f go-nas.deb Architecture)" = amd64 ] || fail 'wrong Debian package'
-backup=/var/backups/go-nas-before-install
+printf '%s  zslm-nas.deb\n' "$3" | sha256sum --check - || fail 'package digest mismatch'
+[ "$(dpkg-deb -f zslm-nas.deb Package)" = zslm-nas ] &&
+    [ "$(dpkg-deb -f zslm-nas.deb Architecture)" = amd64 ] || fail 'wrong Debian package'
+backup=/var/backups/zslm-nas-before-install
 [ ! -e "$backup" ] && [ ! -L "$backup" ] || fail "inspect previous backup $backup before trying again"
-for entry in /etc/apt/apt.conf.d/90go-nas-verified /etc/apt/apt.conf.d/91go-nas-config /etc/go-nas; do
+for entry in /etc/apt/apt.conf.d/90zslm-nas-verified /etc/apt/apt.conf.d/91zslm-nas-config /etc/zslm-nas; do
     [ ! -L "$entry" ] && [ ! -e "$entry" ] || fail "unexpected existing policy $entry"
 done
 # Keep APT's network and package staging completely separate from the old
 # active sources. A failed refresh or download must be safe to retry.
-aptwork=$(mktemp -d /var/lib/apt/go-nas-staging.XXXXXXXX)
+aptwork=$(mktemp -d /var/lib/apt/zslm-nas-staging.XXXXXXXX)
 chmod 0755 "$aptwork"
 mkdir -m 0755 "$aptwork/lists" "$aptwork/archives"
-cat > "$aptwork/go-nas.sources" <<'SOURCES'
+cat > "$aptwork/zslm-nas.sources" <<'SOURCES'
 Types: deb
 URIs: https://deb.debian.org/debian
 Suites: trixie trixie-updates
-Components: main non-free-firmware
+Components: main contrib non-free-firmware
 Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
 
 Types: deb
 URIs: https://security.debian.org/debian-security
 Suites: trixie-security
-Components: main non-free-firmware
+Components: main contrib non-free-firmware
 Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
 SOURCES
 cat > "$aptwork/verified.conf" <<'APT'
@@ -120,7 +152,7 @@ if [ -n "$missing" ]; then
     [ "$mode" != --image-root ] || fail "missing image dependencies $missing"
     staged_apt() {
         apt-get -c "$aptwork/verified.conf" \
-            -o "Dir::Etc::sourcelist=$aptwork/go-nas.sources" -o Dir::Etc::sourceparts=- \
+            -o "Dir::Etc::sourcelist=$aptwork/zslm-nas.sources" -o Dir::Etc::sourceparts=- \
             -o "Dir::State::lists=$aptwork/lists" -o "Dir::Cache::archives=$aptwork/archives" \
             -o Acquire::Retries=2 -o Acquire::https::Timeout=45 -o Acquire::Languages=none \
             -o APT::Get::AllowUnauthenticated=false -o Acquire::AllowInsecureRepositories=false \
@@ -146,20 +178,21 @@ if [ -n "$missing" ]; then
         guard=
     fi
 fi
-printf '%%go-nas-admin ALL=(ALL:ALL) ALL\n' > go-nas-admin
-chmod 0440 go-nas-admin
-visudo -csf go-nas-admin
+printf '%%zslm-nas-admin ALL=(ALL:ALL) ALL\n' > zslm-nas-admin
+chmod 0440 zslm-nas-admin
+visudo -csf zslm-nas-admin
 visudo -cs
 install -d -m 0755 /run/sshd
 cat >sshd_config <<'SSH'
-# Go NAS managed sshd v1
+# ZSLM NAS managed sshd v1
 Port 22
 PermitRootLogin no
 DenyUsers root
-AllowGroups go-nas-admin
-AuthorizedKeysFile /etc/go-nas/keys/%u
+AllowGroups zslm-nas-admin
+AuthorizedKeysFile /etc/zslm-nas/keys/%u /run/zslm-nas-agent/console/%u
 StrictModes yes
 UsePAM yes
+PrintMotd no
 PubkeyAuthentication yes
 PasswordAuthentication yes
 PermitEmptyPasswords no
@@ -182,50 +215,46 @@ ssh-keygen -A
 /usr/sbin/sshd -t -f "$temp/sshd_config"
 /usr/sbin/sshd -T -C user=root,host=localhost,addr=127.0.0.1 -f "$temp/sshd_config" > ssh-effective
 grep -qx 'permitrootlogin no' ssh-effective && grep -qx 'denyusers root' ssh-effective &&
-    grep -qx 'allowgroups go-nas-admin' ssh-effective || fail 'sshd policy failed'
+    grep -qx 'allowgroups zslm-nas-admin' ssh-effective || fail 'sshd policy failed'
 # Switch the persistent policy only after successful dependency installation
 # and validation of both the new login policy and the local sudoers file.
-getent group go-nas-admin >/dev/null && fail 'reserved group already exists'
-install -d -m 0755 /etc/go-nas /etc/go-nas/keys /etc/apt/sources.list.d
+getent group zslm-nas-admin >/dev/null && fail 'reserved group already exists'
+install -d -m 0755 /etc/zslm-nas /etc/zslm-nas/keys /etc/apt/sources.list.d
 install -d -m 0700 "$backup" "$backup/sources.list.d"
 if [ -f /etc/ssh/sshd_config ]; then cp -p /etc/ssh/sshd_config "$backup/"; fi
 if [ -e /etc/apt/sources.list ]; then mv /etc/apt/sources.list "$backup/"; fi
 for list in /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
     if [ -e "$list" ] || [ -L "$list" ]; then mv "$list" "$backup/sources.list.d/"; fi
 done
-install -m 0644 "$aptwork/go-nas.sources" /etc/apt/sources.list.d/go-nas.sources
-install -m 0644 "$aptwork/verified.conf" /etc/apt/apt.conf.d/90go-nas-verified
-groupadd --system go-nas-admin
-install -m 0440 go-nas-admin /etc/sudoers.d/go-nas-admin
+install -m 0644 "$aptwork/zslm-nas.sources" /etc/apt/sources.list.d/zslm-nas.sources
+install -m 0644 "$aptwork/verified.conf" /etc/apt/apt.conf.d/90zslm-nas-verified
+groupadd --system zslm-nas-admin
+install -m 0440 zslm-nas-admin /etc/sudoers.d/zslm-nas-admin
 visudo -cs
 install -m 0644 sshd_config /etc/ssh/sshd_config
 # Keep the existing SSH policy across ordinary Debian upgrades.
-printf '%s\n' 'DPkg::Options { "--force-confdef"; "--force-confold"; };' > /etc/apt/apt.conf.d/91go-nas-config
+printf '%s\n' 'DPkg::Options { "--force-confdef"; "--force-confold"; };' > /etc/apt/apt.conf.d/91zslm-nas-config
 # Disable optional automatically generated SSH listeners, including VSOCK.
 install -d -m 0755 /etc/systemd/system-generators
 ln -s /dev/null /etc/systemd/system-generators/systemd-ssh-generator
-printf 'debian-13-v1\n' >/etc/go-nas/appliance
-dpkg -i ./go-nas.deb
-units='go-nas-hostkeys.service ssh.service go-nas-agent.service go-nas.service go-nas-link.service go-nas-maintain.timer go-nas-welcome@tty1.service'
+printf 'debian-13-v1\n' >/etc/zslm-nas/appliance
+dpkg -i ./zslm-nas.deb
+units='zslm-nas-hostkeys.service ssh.service zslm-nas-agent.service zslm-nas.service zslm-nas-link.service zslm-nas-maintain.timer'
 if [ "$mode" = --dedicated ]; then
     # Baseline only. This list is never used as input to apt-get.
     dpkg-query -W -f='${binary:Package}\t${db:Status-Status}\t${Version}\n' > package-list
     awk -F '\t' '$2=="installed"{print $1 "\t" $3}' package-list > installed-packages
     test -s installed-packages
-    install -m 0644 installed-packages /usr/share/doc/go-nas/DEBIAN-PACKAGES
+    install -m 0644 installed-packages /usr/share/doc/zslm-nas/DEBIAN-PACKAGES
     systemctl daemon-reload
     systemctl disable --now apt-daily.timer apt-daily-upgrade.timer
     systemctl disable --now ssh.socket
     systemctl enable $units
     systemctl restart ssh.service
     systemctl start $units
-    case "$console" in
-        /dev/tty1) ;;
-        *) systemctl start "go-nas-welcome@$(basename "$console").service" ;;
-    esac
 else
     systemctl --root=/ disable apt-daily.timer apt-daily-upgrade.timer ssh.socket
     systemctl --root=/ enable $units
 fi
-printf '%s\n' 'Go NAS installed. Verify the fingerprint and open the HTTPS address shown on the console.' \
+printf '%s\n' '作死Nas installed. Verify the fingerprint and open the HTTPS address shown on the console.' \
     "Original system configuration backup: $backup"

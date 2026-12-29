@@ -1,7 +1,7 @@
 import {$,$$,state,demo,api,hostInfo,hostAction,icon,tile,esc,action,tool,badge,pill,hint,empty,field,select,check,dialog,view,pre,bytes,date,fmt,ago,openApp,notice,attempt,copyText,defaultDir,join,parent,paths,localDownload} from './core.js'
-import {sync,volumeUsage} from './overview.js'
+import {sync} from './overview.js'
 import {pathField,bindPaths,picker} from './files.js'
-import {memberInfo} from './storage-members.js'
+export {storage} from './storage.js'
 import {openVNC} from './console.js'
 
 const pair=arr=>`<div class="metric-pair">${arr.map(([k,v])=>`<div><small>${esc(k)}</small><b>${esc(v)}</b></div>`).join('')}</div>`
@@ -10,97 +10,6 @@ const starting=()=>paths().find(v=>v.name==='local')?.path||defaultDir()
 const warningDemo=text=>demo()?hint(text||'本机演示使用模拟状态，操作不会改变真实系统。'):''
 const keyValues=rows=>`<dl class="kv">${rows.map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`
 
-const raidLevels={'1':'RAID 1 · 双盘镜像','5':'RAID 5 · 单校验','6':'RAID 6 · 双校验','10':'RAID 10 · 镜像与条带'}
-async function createArray(disks,reload){
- const pick=disks.filter(d=>!d.blocked)
- if(pick.length<2)return view('可用磁盘不足',hint('需要至少两块未占用的空白整盘。请勿为了通过检查而直接清除签名。','warning'))
- const plan=await dialog('新建 RAID 存储卷',`<div class="form-grid">${field('卷名','name','','text','placeholder="例如 archive" required pattern="[a-z][a-z0-9_]{0,14}"')}${select('阵列级别','level',raidLevels,'1')}</div>
- <div class="stack compact"><strong>选择成员磁盘</strong>
- <div class="checklist">${pick.map(d=>check(`${d.name} · ${bytes(d.size)} · ${d.serial||d.wwn}`,'disks',false,d.name)).join('')}</div></div>
- <p class="raid-label"></p>${hint('要求容量、逻辑扇区一致。系统会再次检查签名、占用和设备身份。预览不会写入磁盘。')}`,{
-  wide:true,ok:'检查并预览',progress:'检查设备…',ready(form){
-   const update=()=>{
-    const values=new FormData(form),n=values.getAll('disks').length,level=values.get('level')
-    const tips={'1':'仅 2 盘，允许 1 盘故障','5':'至少 3 盘，允许 1 盘故障','6':'至少 4 盘，允许 2 盘故障','10':'至少 4 盘且为偶数，容错取决于镜像组'}
-    $('.raid-label',form).textContent=`已选 ${n} 块  ·  ${tips[level]}`
-   }
-   form.onchange=update;update()
-  },submit:async(x,fd)=>{
-   const res=await hostAction({op:'plan',level:x.level,name:x.name,disks:fd.getAll('disks')})
-   return res.plan
-  }
- })
- if(!plan)return
- const result=await dialog(demo()?'确认创建演示卷':'确认清除磁盘并创建阵列',
-  warningDemo('本页只修改模拟磁盘与临时文件夹。')+
-  hint('此操作会在所选整盘上创建阵列和 ext4 文件系统。抽样无数据不能证明整盘为空。请逐一对照设备序列号并确认独立备份可恢复。','danger')+
-  pair([['卷名',plan.name],['阵列','RAID '+plan.level],['理论容量',bytes(plan.capacity)]])+
-  `<div class="stack compact">${plan.disks.map(v=>`<div class="card inset selectable"><strong>${esc(v.name)}${v.model?" · "+esc(v.model):""}</strong><p>SN ${esc(v.serial||'—')} · WWN ${esc(v.wwn||'—')} · ${bytes(v.size)}</p></div>`).join('')}</div>
-   <p>请在两分钟内输入 <strong class="mono selectable">${esc(plan.phrase)}</strong>。提交后请勿断电。</p>`+
-  field('确认短语','confirm','','text','required spellcheck="false"')+
-  check('已核对全部成员及备份，理解 RAID 无法代替备份。','accept',false,'yes','required'),
-  {wide:true,danger:true,pass:true,ok:demo()?'创建演示卷':'清除并创建',progress:'正在创建…',submit:async x=>{
-   if(x.confirm!==plan.phrase)throw Error('确认短语不匹配')
-   if(Date.now()>Date.parse(plan.expires))throw Error('预览已过期，请关闭窗口重新预览')
-   return hostAction({op:'commit',confirm:x.confirm,token:plan.token},x.password)
-  }})
- if(result){notice('已创建存储卷');await sync();await reload()}
-}
-function poolCard(v,inventory={}){
- const {array:a,rows,summary,warning,canMount}=memberInfo(v,inventory?.arrays,inventory?.members)
- const vol=paths().find(x=>x.name===v.name)
- const usage=vol?volumeUsage(vol):null, local=v.name==='local'
- const syncing=a?.sync&&a.sync!=='idle'&&a.sync!=='frozen'
- const health=local?'已连接':a?.degraded>0?'降级':v.identityIssue||v.mounted&&warning?'身份不符':!v.mounted?'离线':!a||a.degraded<0?'状态未知':syncing?'同步中':'已挂载'
- return `<article class="card stack" data-pool="${esc(v.name)}">
- <div class="line">${tile(local?'files':'storage',39)}<div class="stack-info grow"><strong>${local?'本地存储':esc(v.name)}</strong><small>${local?'/local · 系统数据目录':'RAID '+esc(v.level)+' · ext4 · '+esc(a?.device||v.stage)}</small></div>${pill(health,!v.mounted||v.identityIssue||!local&&warning||a?.degraded>0?'red':local||health==='已挂载'?'green':'orange')}</div>
- ${v.identityIssue?hint(v.identityIssue,'danger'):!local&&warning?hint(warning,'warning'):usage?`<div><div class="space-between"><small>已用 ${usage.used} / ${usage.total}</small><b>${usage.percent}%</b></div><div class="meter ${local?'violet':''}"><i style="width:${usage.percent}%"></i></div></div>`:hint('状态 '+v.stage+'。未验证阵列和文件系统身份时不会自动挂载。','warning')}
- <div class="space-between"><small>${local?'独立于托管阵列':esc(summary)}</small>${v.mounted&&vol?action('打开','folder','folder','compact','data-volume="'+esc(v.name)+'"'):action('挂载','mount','disk','compact','data-volume="'+esc(v.name)+'"'+(canMount?'':' disabled'))}</div>
- ${a?.degraded>0?hint('有 '+a.degraded+' 个成员异常。请优先检查独立备份与原始成员序列号。','danger'):''}
- ${syncing?hint(a.sync+' · '+a.progress):''}
- ${local?'':`<details><summary>卷身份与状态</summary>${keyValues([['MD UUID',v.uuid||'待确认'],['ext4 UUID',v.fsid||'待确认'],['状态',a?.state||v.stage],...rows.map((r,i)=>['原盘 '+(i+1),r.identity+' · '+r.state]),['MD 当前成员',a?.disks?.join(' · ')||'暂未组装'],['创建时间',date(v.created)]])}</details>`}
- </article>`
-}
-
-export async function storage(w){
- let inventory
- const load=async()=>{
-  inventory=await hostInfo('inventory')
-  const {features,disks=[],arrays=[],volumes=[]}=inventory
-  const free=disks.filter(d=>!d.blocked).length
-  const pools=volumes.map(v=>poolCard(v,inventory)).join('')
-  const other=arrays.filter(a=>!a.uuid||!volumes.some(v=>v.uuid===a.uuid)).map(a=>`<article class="card stack"><div class="space-between"><h3>${esc(a.device)} · ${esc(a.level)}</h3>${badge('非托管','gray')}</div><p>${esc(a.state)} · ${bytes(a.size)} · ${esc(a.disks?.join(' + '))}</p></article>`).join('')
-  const sys=paths().find(v=>v.name==='local')
-  w.html(`<div class="page">
-   ${title('存储卷与磁盘',`${disks.length} 块物理磁盘 · ${free} 块候选盘 · ${arrays.length} 个阵列`,action('新建 RAID','create','plus','primary',features?.raid?'':'disabled'))}
-   ${!features?.raid?hint('主机未检测到完整的 mdadm、util-linux 或 ext4 工具。创建功能已关闭。','warning'):warningDemo('当前展示模拟磁盘。可用 sdc 和 sdd 体验 RAID 1 创建流程。')}
-   <div class="grid2">${pools}${other}${sys?poolCard({...sys,mounted:true}):''}</div>
-   <h2>物理磁盘</h2>
-   ${disks.length?`<div class="table-wrap adapt"><table><thead><tr><th>设备</th><th>容量</th><th>接口</th><th>状态 / 保护原因</th><th></th></tr></thead><tbody>${disks.map((v,i)=>`<tr data-i="${i}"><td><div class="line">${icon('disk',22)}<div class="stack-info"><strong>${esc(v.name)}${v.model?" · "+esc(v.model):""}</strong><small>${esc(v.serial||v.wwn||'无稳定标识')}</small></div></div></td>
-    <td data-label="容量">${bytes(v.size)}</td><td data-label="接口">${esc(v.bus?.toUpperCase()||'—')}</td><td data-label="状态">${v.blocked?badge(v.blocked,'gray'):badge('可检查','green')}</td>
-    <td class="actions"><div class="toolbar">${action('详情','diskInfo','info','compact')}${features?.smart?tool('activity','SMART 健康报告','smart'):''}</div></td></tr>`).join('')}</tbody></table></div>`:empty('未找到整盘','disk')}
-   <small>容量按 1024 进位显示。只允许使用身份可验证的空白整盘。RAID 无法替代独立备份。</small></div>`)
- }
- w.act=async(act,b)=>{
-  if(act==='create')return createArray(inventory.disks||[],load)
-  if(act==='folder')return openApp('files',{path:'/'+b.dataset.volume})
-  if(act==='mount'){
-   const ok=await dialog('挂载存储卷',hint('仅挂载原始成员身份、MD 和 ext4 UUID 均与记录匹配的阵列。'),{pass:true,ok:'挂载',submit:x=>hostAction({op:'mount',name:b.dataset.volume},x.password)})
-   if(ok){await sync();await load()}
-   return
-  }
-  const d=inventory.disks[Number(b.closest('tr').dataset.i)]
-  if(act==='diskInfo')return view('磁盘详情 · '+d.name,keyValues([['型号',d.model],['序列号',d.serial],['WWN',d.wwn],['容量',d.size+' 字节'],['逻辑扇区',d.sector+' 字节'],['设备号',d.device],['设备代次',d.sequence],['挂载点',d.mounts?.join(' · ')||'无'],['文件系统',d.fstype||'未识别'],['保护原因',d.blocked||'未发现，仍需预检']]))
-  if(act==='smart'){
-   b.disabled=true
-   try{const info=await hostInfo('smart',d.name);await view('SMART · '+d.name,pre(info.text),{wide:true})}
-   finally{b.disabled=false}
-  }
- }
- w.refresh=load
- await load()
-}
-
 const serviceNames={'ssh.service':'SSH 远程登录','smbd.service':'SMB 文件共享','nmbd.service':'NetBIOS 名称服务','nfs-server.service':'NFS 共享','cron.service':'定时任务','libvirtd.service':'虚拟机管理','smartmontools.service':'SMART 硬盘监测','systemd-timesyncd.service':'系统时间同步'}
 const verbs={start:'启动',stop:'停止',enable:'开机启动',disable:'取消自启',restart:'重启',shutdown:'关机',reboot:'重启',destroy:'强制关机',eject:'弹出镜像',delete:'删除'}
 export async function services(w){
@@ -108,7 +17,7 @@ export async function services(w){
  const load=async()=>{
   units=(await hostInfo('services')).services||[]
   w.html(`<div class="page">${title('系统服务','仅显示主机代理允许管理的单元。')}
-   ${warningDemo()}${hint('系统 SMB / NFS 服务有独立的安全策略。Go NAS 应用权限仅适用于文件管理、WebDAV 和插件接口。')}
+   ${warningDemo()}${hint('系统 SMB / NFS 服务有独立的安全策略。作死Nas 应用权限仅适用于文件管理、WebDAV 和插件接口。')}
    <div class="table-wrap adapt"><table><thead><tr><th>服务</th><th>运行状态</th><th>开机策略</th><th>控制</th></tr></thead><tbody>
    ${units.map((u,i)=>{
     const running=u.active==='active',present=u.load==='loaded',auto=u.enabled==='enabled'
@@ -123,7 +32,7 @@ export async function services(w){
   if(act==='logs'){const r=await hostInfo('logs',unit.name);return view(unit.name+' · 最近日志',pre(r.text||'暂无日志'),{wide:true})}
   const warning=['stop','restart','disable'].includes(act)
   const ok=await dialog(verbs[act]+'服务',`<strong>${esc(serviceNames[unit.name]||unit.name)} · ${esc(unit.name)}</strong>`+hint(warning?'该操作可能中断依赖此服务的连接或影响下次开机。':'请确认该服务已有合适的访问控制。','warning'),{
-   ok:verbs[act],pass:true,danger:warning,submit:x=>hostAction({op:'service',name:unit.name,action:act},x.password)
+   ok:verbs[act],danger:warning,submit:x=>hostAction({op:'service',name:unit.name,action:act})
   })
   if(ok){notice('服务操作已完成');await load()}
  }
@@ -177,7 +86,7 @@ async function report(id,reload){
     if(accept)accept.onclick=()=>attempt(async()=>{
       const ok=await dialog('确认变更可信',hint('核对备份后再采纳。本次扫描可读取的 '+rep.count+' 个文件将替换原基线。缺失文件与已排除的文件会从基线中移除。','danger')+
        check('已核对报告中的 '+rep.alerts+' 项变化，确认全部符合预期。','review',false,'yes','required'),{
-         pass:true,danger:true,ok:'采纳新基线',submit:x=>api('plugins',{id,action:'accept',password:x.password,scan:rep.scan})})
+         danger:true,ok:'采纳新基线',submit:x=>api('plugins',{id,action:'accept',scan:rep.scan})})
       if(ok){dlg.close();notice('已更新完整性基线');await reload();await sync()}
     })
    }
@@ -212,7 +121,7 @@ export async function plugins(w){
   if(act==='rules')return openApp('policy',{tab:'rules'})
   const p=list[Number(b.closest('article').dataset.num)]
   const [name,,,permission]=pluginInfo[p.id],g=p.grant
-  const change=(password='',grant)=>api('plugins',{action:act,id:p.id,grant,password})
+  const change=grant=>api('plugins',{action:act,id:p.id,grant})
   let ok
   if(act==='report')return report(p.id,load)
   if(act==='run'){ok=await change()}
@@ -225,11 +134,11 @@ export async function plugins(w){
     '<small>0 表示启动时扫描一次，之后手动触发。定时扫描间隔为 5 至 10080 分钟。每次最多 5000 项，内容读取最多 64 GiB。</small>'+
     check('保存后启用服务','enabled',true)+
     (p.installed?hint('修改配置会替换上一次报告和校验基线，已写入存储卷的报告不受影响。','warning'):''),
-    {pass:true,ok:'保存授权',ready:bindPaths,submit:x=>change(x.password,{source:x.source,output:x.output,enabled:!!x.enabled,interval:Number(x.interval)})})
+    {ok:'保存授权',ready:bindPaths,submit:x=>change({source:x.source,output:x.output,enabled:!!x.enabled,interval:Number(x.interval)})})
   }else{
    const remove=act==='remove'
    ok=await dialog((remove?'移除':act==='start'?'启用':'停用')+' · '+name,hint(remove?'将撤销授权并移除控制台报告，已写入文件夹的报告会保留。':'输入范围 '+g.source,remove?'warning':'info'),
-    {pass:true,danger:remove,ok:'确认',submit:x=>change(x.password)})
+    {danger:remove,ok:'确认',submit:x=>change()})
   }
   if(ok){notice(act==='run'?'任务已提交':'配置已生效');await load()}
  }
@@ -331,7 +240,7 @@ export async function virtual(w,params={}){
    `<div class="form-grid">${field('vCPU 数量','cpus',2,'number','min="1" max="16" required')}${field('内存 MiB','memory',2048,'number','min="512" max="32768" required')}
    ${field('虚拟磁盘 GiB','disk',32,'number','min="4" max="512" required')}${select('网络','net',{none:'隔离 · 无网卡',nat:'默认 NAT'},'none')}</div>`+
    hint('使用 x86-64、Q35 和 VirtIO 磁盘。创建时将校验镜像并预留磁盘空间，虚拟机目录需能容纳磁盘、ISO 副本和 4 GiB 余量。仅使用来自可信发布方的镜像。','warning'),
-   {wide:true,pass:true,ok:'创建并启动',progress:'校验并安装…',ready:bindPaths,submit:x=>api('install',{password:x.password,path:x.path,vm:{name:x.name,cpus:Number(x.cpus),memory:Number(x.memory),disk:Number(x.disk),network:x.net==='nat',sha256:x.sha256}})})
+   {wide:true,ok:'创建并启动',progress:'校验并安装…',ready:bindPaths,submit:x=>api('install',{path:x.path,vm:{name:x.name,cpus:Number(x.cpus),memory:Number(x.memory),disk:Number(x.disk),network:x.net==='nat',sha256:x.sha256}})})
   if(done){notice('虚拟机已启动');await load()}
  }
  w.act=async(act,b)=>{
@@ -343,7 +252,7 @@ export async function virtual(w,params={}){
   const result=await dialog(verbs[act]+' · '+v.name,
    (del?hint('将永久删除虚拟机定义、系统盘和 ISO 副本，输入 DELETE '+v.name+' 确认。','danger')+field('确认短语','confirm','','text','required'):
    hint(danger?'强制断电可能损坏系统和文件。':'确认要对 '+v.name+' 执行“'+verbs[act]+'”吗？',danger?'warning':'info')),
-   {pass:true,danger,ok:verbs[act],submit:x=>hostAction({op:'vm',name:v.name,action:act,confirm:x.confirm},x.password)})
+   {danger,ok:verbs[act],submit:x=>hostAction({op:'vm',name:v.name,action:act,confirm:x.confirm})})
   if(result){notice('请求已提交');await load()}
  }
  w.refresh=load;w.navigate=({path})=>create(path)

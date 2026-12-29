@@ -9,8 +9,8 @@
   <link rel="stylesheet" href="site.css">
   <script defer src="site.js"></script>
   <script defer src="releases.js"></script>
-  <meta name="description" content="从 GitHub Releases 下载 Go NAS 图形安装 ISO、Debian 安装包或源码，完成磁盘选择、网络配置和网页初始化。">
-  <title>下载与安装 · Go NAS 晴海</title>
+  <meta name="description" content="从 GitHub Releases 下载 作死Nas 图形安装 ISO、Debian 安装包或源码，完成磁盘选择、网络配置和网页初始化。">
+  <title>下载与安装 · 作死Nas</title>
 </head>
 <body class="guide">
 <a class="skip" href="#main">跳至正文</a>
@@ -18,7 +18,7 @@
 <main id="main">
   <div class="page-title">
     <div class="wrap">
-      <p class="eyebrow"><span class="sun"></span> Go NAS <span class="slash">/</span> 晴海</p>
+      <p class="eyebrow"><span class="sun"></span> 作死联萌 <span class="slash">/</span> 作死Nas</p>
       <h1>下载与安装</h1>
       <p>准备一台 x86-64 电脑，接好显示器和键盘。完成系统安装后，用浏览器管理你的 NAS。</p>
     </div>
@@ -32,14 +32,14 @@
     <div class="downloads">
       <article class="primary-download" data-kind="iso">
         <span class="filetype">ISO</span><h3>全新安装</h3>
-        <p>制作启动 U 盘，图形化安装 Debian 13 与 Go NAS。</p>
+        <p>制作启动 U 盘，图形化安装 Debian 13 与 作死Nas。</p>
         <p class="release-info">需要可清空的系统盘</p>
         <a class="button download-link" href="https://github.com/@REPO@/releases">在 GitHub 查找 ISO ↗</a>
         <div class="related"><a href="#iso">安装步骤 ↓</a></div>
       </article>
       <article data-kind="installer">
         <span class="filetype">TAR.GZ</span><h3>已有 Debian 13</h3>
-        <p>在全新、专用的 Debian 13 上运行 Go NAS 安装程序。</p>
+        <p>在全新、专用的 Debian 13 上运行 作死Nas 安装程序。</p>
         <p class="release-info">需要本机控制台和网络</p>
         <a class="button secondary download-link" href="https://github.com/@REPO@/releases">在 GitHub 查找安装包 ↗</a>
         <div class="related"><a href="#debian">安装步骤 ↓</a></div>
@@ -102,7 +102,9 @@
           <li><h3>确认系统盘</h3><p>核对型号、容量、序列号和设备名。输入设备名并勾选备份确认，选择「清空并安装」。此操作会清除目标盘所有分区。</p>
             <figure><img src="assets/install-disk.png" alt="图形安装器中的磁盘选择" width="1024" height="768" loading="lazy"></figure>
           </li>
-          <li><h3>移除安装介质</h3><p>等待检查完成，在安装器中关机，拔掉 U 盘。重新开机，从系统盘启动，然后<a href="#setup">创建管理员</a>。</p></li>
+          <li><h3>移除安装介质</h3><p>检查完成后移除 U 盘，选择「立即重启」或「关机」。从系统盘启动，然后<a href="#setup">创建管理员</a>。</p>
+            <details><summary>查看完成页</summary><figure><img src="assets/install-finish.png" alt="安装检查通过，可选择立即重启或关机" width="1024" height="768" loading="lazy"></figure></details>
+          </li>
         </ol>
       </section>
       <section id="debian">
@@ -112,24 +114,26 @@
           <li><h3>解压已核验的安装包</h3>
             <p>在下载目录执行。将第一行的版本号换成安装包的实际版本。</p>
             <div class="terminal"><span>Debian 13</span><pre><code>v=<span data-version>@VERSION@</span>
-kit="go-nas-$v-install-amd64"
+kit="zslm-nas-$v-install-amd64"
 tar -xzf "$kit.tar.gz"
 cd "$kit"
 sha256sum -c SHA256SUMS
 cat START.txt</code></pre></div>
           </li>
-          <li><h3>运行 START.txt 中的安装命令</h3><p>检查脚本、软件包名称及摘要。使用文件中带完整摘要的 <code>sudo ./install.sh --dedicated …</code> 命令。阅读提示后输入 <code>INSTALL GO NAS</code>。若当前已是 root，去掉 sudo。</p></li>
+          <li><h3>运行 START.txt 中的安装命令</h3><p>检查脚本、软件包名称及摘要。使用文件中带完整摘要的 <code>sudo ./install.sh --dedicated …</code> 命令。阅读提示后输入 <code>INSTALL ZSLM NAS</code>。若当前已是 root，去掉 sudo。</p></li>
         </ol>
       </section>
       <section id="setup">
         <h2>创建管理员</h2>
         <ol class="steps">
-          <li><h3>查看设备屏幕</h3><p>找到 <b>GO NAS | First boot</b> 下的 HTTPS 地址和证书指纹。用同一可信网络中的浏览器打开屏幕所示地址，默认端口 <code>9443</code>。</p></li>
-          <li><h3>核对证书</h3><p>在浏览器证书详情中核对 SHA-256 与设备屏幕完全一致。无法核实或指纹不符时停止输入。</p></li>
-          <li><h3>完成首次注册</h3><p>填写管理员名称，设置两个不同的密码，分别用于网页和系统登录。可添加 Ed25519 SSH 公钥。第一位管理员注册成功后，初始化入口关闭。</p>
-            <figure><img src="assets/first-run.png" alt="首次设置管理员和系统密码的网页" loading="lazy"></figure>
+          <li><h3>查看设备屏幕</h3><p>在本机登录提示上方找到 <b>ZSLM</b> 字符画、HTTPS 地址和证书指纹。用同一可信网络中的浏览器打开屏幕所示地址，默认 HTTPS 端口 <code>443</code>，访问 <code>80</code> 会跳转。</p>
+            <details><summary>查看本机登录示例</summary><figure><img src="assets/console-login.png" alt="测试机的 ZSLM 字符画、管理地址、SHA-256 证书指纹与登录提示" loading="lazy"><figcaption>请按自己设备的地址和指纹核对。</figcaption></figure></details>
           </li>
-          <li><h3>开始使用</h3><p>在「用户与权限」添加成员。关机接回数据盘后，在存储管理中逐一核对并挂载。已有数据的磁盘不要重新创建阵列。</p></li>
+          <li><h3>核对证书</h3><p>在浏览器证书详情中核对 SHA-256 与设备屏幕完全一致。无法核实或指纹不符时停止输入。</p></li>
+          <li><h3>完成首次注册</h3><p>填写管理员名称，设置至少 8 个字符的密码。默认同时用于网页、SSH 和 sudo，登录后可单独设置系统密码。可添加 Ed25519 SSH 公钥。第一位管理员注册成功后，初始化入口关闭。</p>
+            <figure><img src="assets/first-run.png" alt="首次设置管理员和可选 SSH 公钥的网页" loading="lazy"></figure>
+          </li>
+          <li><h3>开始使用</h3><p>在「设置」配置自己的 SMTP 发信服务器并验证收件邮箱。启用邮箱验证码或 TOTP 二步验证，离线保存恢复码。在「用户与权限」添加用户。关机接回数据盘后，在存储管理中核对每块盘的身份。只用空白盘创建存储池，已有数据的磁盘请先备份。</p></li>
         </ol>
       </section>
       <section id="network">
@@ -143,6 +147,7 @@ cat START.txt</code></pre></div>
         <details><summary>安装界面黑屏或看不到网卡怎么办？</summary><p>黑屏时重启，尝试启动菜单中的兼容显示模式。无线设备需要内核驱动和对应固件。未识别时，先使用受支持的有线网卡与 DHCP。</p></details>
         <details><summary>系统盘无法选择怎么办？</summary><p>安装介质、USB 和可移动设备、只读盘、容量不足、正在使用或识别为阵列及存储池成员的磁盘均不可选。关机检查接线、容量和控制器设置。</p></details>
         <details><summary>还没有注册，页面却要求登录？</summary><p>立即隔离机器，检查是否打开了正确设备。如设备已被陌生人注册，请将其视为可能已被接管，使用可信介质重装并更换相关凭据。</p></details>
+        <details><summary>如何安装在 Proxmox VE？</summary><p>新建独立 QEMU 虚拟机，建议 Q35、2 核、4 GiB 内存、32 GiB 系统盘和 VirtIO 网卡。挂载安装 ISO 完成图形安装，关机移除 ISO，再从系统盘启动。为数据盘设置唯一序列号。不要在 PVE 宿主机执行专用安装脚本。详见<a href="https://github.com/@REPO@/blob/HEAD/docs/INSTALL.md#proxmox-ve-虚拟机">虚拟机安装说明</a>。</p></details>
         <details><summary>怎样先在虚拟机试装？</summary><p>仓库提供 BIOS 与 UEFI 两套 QEMU 启动方式。按<a href="https://github.com/@REPO@/blob/HEAD/docs/QEMU.md">本地测试指南</a>创建独立虚拟盘，完成安装后从虚拟盘启动。</p></details>
       </section>
     </div>

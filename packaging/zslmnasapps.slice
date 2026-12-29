@@ -1,0 +1,6 @@
+[Unit]
+Description=ZSLM NAS aggregate application limits
+[Slice]
+MemoryMax=768M
+TasksMax=512
+CPUQuota=150%

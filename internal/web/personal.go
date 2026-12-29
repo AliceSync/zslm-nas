@@ -4,8 +4,8 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/AliceSync/go-nas/gnapp"
-	"github.com/AliceSync/go-nas/internal/market"
+	"github.com/AliceSync/zslm-nas/gnapp"
+	"github.com/AliceSync/zslm-nas/internal/market"
 )
 
 // Application data is private even in the admin UI. There is no user selector.
@@ -17,7 +17,6 @@ func (s *Server) personalAPI(w http.ResponseWriter, r *http.Request, a session) 
 			Action   string `json:"action"`
 			ID       string `json:"id"`
 			Revision string `json:"revision"`
-			Password string `json:"password"`
 			Confirm  string `json:"confirm"`
 		}
 		if e := input(w, r, &in); e != nil {
@@ -29,7 +28,7 @@ func (s *Server) personalAPI(w http.ResponseWriter, r *http.Request, a session) 
 		if in.Action == "clearData" && in.Confirm != "ERASE "+in.ID {
 			return nil, os.ErrPermission
 		}
-		if e := s.confirm(a, in.Password); e != nil {
+		if e := s.alive(a); e != nil {
 			return nil, e
 		}
 		req.Action, req.ID, req.Digest, req.Confirm = in.Action, in.ID, in.Revision, in.Confirm

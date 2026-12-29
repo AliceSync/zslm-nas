@@ -1,6 +1,24 @@
 import {$,$$,state,admin,demo,api,icon,tile,esc,action,tool,badge,pill,hint,field,select,date,check,dialog,view,empty,register,openApp,notice,join,bytes,pathURL,localDownload} from './core.js'
 import {pathField,bindPaths,picker,mediaType,playFromListing} from './files.js'
 
+const rootDir='/var/lib/zslm-nas-agent/apps'
+const accessModes={none:'禁止访问个人数据',read:'只读',write:'读取和写入'}
+const privateAccess=mode=>select('每位用户的应用数据','private',accessModes,mode||'none')
+const appLocation=v=>{
+ const l=v.location||{}
+ return (l.volume?'/srv/zslm-nas/'+l.volume+'/app-data':rootDir+'/data')+'/'+v.id+'/'+(l.folder||'default')+'/'+(l.generation||'initial')
+}
+const storageInfo=v=>mono('程序 · 固定在系统盘',rootDir+'/programs/'+v.id)+mono('配置 · 按用户隔离',rootDir+'/config/'+v.id)+mono('个人数据',appLocation(v))
+async function moveData(v,revision){
+ const loc=v.location||{},targets={'':'系统盘'}
+ for(const p of state.overview?.volumes||[])if(p.name!=='local')targets[p.name]=p.name
+ if(loc.volume&&!targets[loc.volume])throw Error('当前数据卷未就绪，请先检查挂载和磁盘健康')
+ return dialog('迁移个人数据 · '+v.name,storageInfo(v)+
+  select('目标存储池','volume',targets,loc.volume||'')+
+  field('数据子目录（可选）','folder',loc.folder||'','text','pattern="[a-z][a-z0-9_\\-]{0,30}" placeholder="default"')+
+  hint('请先停用应用并备份。只移动本应用的个人数据，校验完成后再切换目录。目标目录由主机创建并独占，程序和配置仍留在系统盘。','warning'),
+  {wide:true,ok:'迁移数据',submit:x=>cmd('move-data',{id:v.id,digest:v.installed.digest,revision,location:{volume:x.volume,folder:x.folder,generation:loc.generation}})})
+}
 const permissions={list:'列出文件',read:'读取选中文本',create:'新建报告',background:'定时服务'}
 const intervals={0:'关闭',15:'每 15 分钟',60:'每小时',360:'每 6 小时',1440:'每 24 小时'}
 const labels=p=>p.permissions?.length?p.permissions.map(x=>badge(permissions[x]||x,'gray')).join(''):badge('无磁盘权限','green')
@@ -139,11 +157,11 @@ async function packImport(info){
  if(!info.keys?.[fp]){
   const ok=await dialog('核实发行者',details(p)+mono('Ed25519 公钥指纹 · SHA-256',fp)+
    hint('签名只验证包与密钥的关系。请先从独立可信渠道核对完整指纹。信任后，此密钥可以向本机商店提交其他应用，新程序仍需手动安装。','warning')+
-   guard('TRUST '+fp),{pass:true,wide:true,ok:'信任发行者',submit:x=>cmd('trust',{key:p.key,confirm:x.confirm,password:x.password})})
+   guard('TRUST '+fp),{wide:true,ok:'信任发行者',submit:x=>cmd('trust',{key:p.key,confirm:x.confirm})})
   if(!ok)return
  }
  await dialog('添加到本机商店',details(p)+mono('应用包 SHA-256',selected.digest)+hint(selected.checked?'签名和预期摘要均匹配。导入后仍需手动安装和启用。':'签名已验证。请先从独立可信渠道核对包摘要，再导入。'),{
-  wide:true,pass:true,ok:'导入',submit:x=>cmd('import',{path:selected.path,digest:selected.digest,password:x.password})
+  wide:true,ok:'导入',submit:x=>cmd('import',{path:selected.path,digest:selected.digest})
  })
 }
 
@@ -152,18 +170,18 @@ async function authorize(p,g,revision){
  const supports=k=>p.permissions?.includes(k)
  const users=policy.users.filter(u=>u.role!=='admin')
  const accounts={'':'未选择',...Object.fromEntries(users.filter(u=>u.role==='member'&&!u.disabled).map(u=>[u.name,u.name]))}
- const schedule=supports('background')?select('定时服务','every',intervals,String(g.every||0))+select('以普通成员身份运行','runAs',accounts,g.runAs||'')+hint('必须在上方单独勾选运行成员。应用启用后首次任务会在约 30 秒内开始。定时服务最多获取当前层 256 项文件信息，不会收到文件内容或写入文件夹。结果保存在运行成员的应用数据中。'):''
- const root=`<div class="stack compact"><strong>允许使用的成员</strong><div class="os-options">${users.map(u=>check(u.name+(u.disabled?' · 已停用':''),'user',g.users?.includes(u.name),u.name)).join('')||'<small>暂无成员</small>'}</div>
+ const schedule=supports('background')?select('定时服务','every',intervals,String(g.every||0))+select('以普通用户身份运行','runAs',accounts,g.runAs||'')+hint('必须在上方单独勾选运行用户。应用启用后首次任务会在约 30 秒内开始。定时服务最多获取当前层 256 项文件信息，不会收到文件内容或写入文件夹。结果保存在运行用户的应用数据中。'):''
+ const root=`<div class="stack compact"><strong>允许使用的用户</strong><div class="os-options">${users.map(u=>check(u.name+(u.disabled?' · 已停用':''),'user',g.users?.includes(u.name),u.name)).join('')||'<small>暂无用户</small>'}</div>
  <strong>允许使用的用户组</strong><div class="os-options">${(policy.groups||[]).map(t=>check(t,'group',g.groups?.includes(t),t)).join('')||'<small>暂无用户组</small>'}</div></div>`
  const perms=(supports('list')?pathField('列表范围（留空禁止访问）','source',g.source,'dir',false):'')+
   (supports('read')?check('允许用户手动选择范围内的单个小文件交给应用','read',g.read):'')+
   (supports('create')?pathField('导出目录（仅可新建 .txt，留空禁止）','output',g.output,'dir',false):'')
- return dialog('使用授权 · '+p.name,root+perms+schedule+hint('管理员可以使用本机应用。每次访问仍需通过当前用户的目录权限检查。保存后应用进程会重建，个人数据保留。'),{
-  wide:true,pass:true,ready:bindPaths,ok:'保存授权',submit:(x,all)=>cmd('grant',{id:p.id,digest:p.digest,revision,password:x.password,grant:{every:Number(x.every)||0,runAs:Number(x.every)?x.runAs||'':'',users:all.getAll('user'),groups:all.getAll('group'),source:x.source||'',read:!!x.read,output:x.output||''}})
+ return dialog('使用授权 · '+p.name,root+privateAccess(g.private)+perms+schedule+hint('管理员可以使用本机应用。每次访问仍需通过当前用户的目录权限检查。保存后应用进程会重建，个人数据保留。'),{
+  wide:true,ready:bindPaths,ok:'保存授权',submit:(x,all)=>cmd('grant',{id:p.id,digest:p.digest,revision,grant:{private:x.private,every:Number(x.every)||0,runAs:Number(x.every)?x.runAs||'':'',users:all.getAll('user'),groups:all.getAll('group'),source:x.source||'',read:!!x.read,output:x.output||''}})
  })
 }
 const intro=`<div class="store-banner">
- <div><span>GO NAS &nbsp; / &nbsp; APPS</span><h2>晴海应用商店</h2><p>让每个应用都有自己的空间</p></div>
+ <div><span>ZSLM NAS &nbsp; / &nbsp; APPS</span><h2>作死Nas 应用商店</h2><p>让每个应用都有自己的空间</p></div>
  <svg viewBox="0 0 290 140" aria-hidden="true">
  <g fill="#f5ffff"><path d="M7 60q1-16 17-14c2-23 37-24 42 0q19-2 20 14Z"/><path d="M205 34q1-12 14-11c5-19 34-16 35 4q12-1 14 7Z"/></g>
  <path d="M0 139Q64 86 148 116Q239 78 300 114v32H0Z" fill="#83ccbf"/>
@@ -196,7 +214,7 @@ export async function market(w){
   const plan=p&&g?.every?`<div class="stack compact"><small>${esc(g.runAs)} · ${intervals[g.every]} · ${v.enabled?'已开启':'随服务暂停'}</small>
    ${run?`<small>${run.result==='ok'?'已完成':run.result==='error'?'未完成，请核对授权及目录':'运行中'} · ${date(run.last)}</small>`:''}
    ${admin()&&v.enabled?`<div>${action('立即执行','tick','refresh','compact')}</div>`:''}</div>`:''
-  const options=v.suspended?tool('trash',p?'卸载并保留数据':'从商店移除',p?'uninstall':'forget'):admin()?`${p?action('授权','grant','shield','compact')+action(v.enabled?'停用':'启用',v.enabled?'stop':'start',v.enabled?'stop':'play','compact')+tool('trash','卸载并保留数据','uninstall'):!v.builtin?tool('trash','从商店移除','forget'):''}
+  const options=v.suspended?tool('trash',p?'卸载并保留数据':'从商店移除',p?'uninstall':'forget'):admin()?`${p?tool('settings','权限设置','grant')+(!v.enabled?tool('disk','迁移个人数据','move-data'):'')+action(v.enabled?'停用':'启用',v.enabled?'stop':'start',v.enabled?'stop':'play','compact')+tool('trash','卸载并保留数据','uninstall'):!v.builtin?tool('trash','从商店移除','forget'):''}
    ${!p||v.update?action(p?'更新':'安装','install','',p?'compact':'primary compact'):''}`:''
   return `<article class="card store-card" data-id="${esc(v.id)}">
    <div class="line">${tile('gn-'+v.id,47)}<div class="grow stack-info"><strong>${esc(v.name)}</strong><small>${esc(v.publisher)} · ${esc(p?.version||v.version)}</small></div>${tool('info','应用详情','details')}</div>
@@ -230,6 +248,17 @@ export async function market(w){
    }).join('')||empty('暂无个人数据','shield','使用应用保存内容后可以在这里管理。')}
    </div>`
  }
+ function retainedData(){
+  if(!admin()||!info.retained?.length)return ''
+  return `<div class="card stack">
+   <h3>已卸载应用的数据目录</h3>
+   <small>以下目录仍占用数据盘。可迁回系统盘，不会重新安装应用或更改发行者信任。</small>
+   ${info.retained.map(v=>`<div class="line wrap">
+    <div class="grow stack-info"><strong>${esc(v.id)}</strong><small>存储池 · ${esc(v.location.volume)}</small></div>
+    ${action('迁回系统盘','return-data','disk','compact','data-retained="'+esc(v.id)+'"')}
+   </div>`).join('')}
+  </div>`
+ }
  function draw(){
   const can=admin(),labels=can?{all:'本机商店',installed:'已安装',keys:'发行者',personal:'我的数据'}:{installed:'我的应用',personal:'我的数据'}
   const apps=info.apps.filter(p=>tab==='all'||p.installed)
@@ -237,6 +266,7 @@ export async function market(w){
   w.html(`<div class="page store-page"><div class="space-between wrap"><div class="tabs">${Object.entries(labels).map(([k,v])=>`<button data-act="tab" data-tab="${k}" class="${k===tab?'active':''}">${v}</button>`).join('')}</div>
     ${can?`<div class="toolbar">${action('存储工具','tools','plugins','compact')}${action('导入应用包','import','plus','primary compact')}</div>`:''}</div>
    ${tab==='all'?intro:''}
+   ${tab==='installed'?retainedData():''}
    ${tab==='personal'?myData():tab==='keys'?`${hint('这里只列出本机额外信任的签名公钥。随系统提供的应用和主程序一起构建。')}
     ${keys.map(publisher).join('')||empty('没有额外信任的发行者','shield','导入应用包时请先独立核对公钥指纹。')}`:
     apps.length?`<div class="store-cards">${apps.map(card).join('')}</div>`:empty('暂无可用应用','grid',can?'从本机商店安装并启用应用。':'请联系管理员为此账户授予使用权限。')}
@@ -254,7 +284,7 @@ export async function market(w){
      mono('本账户记录',bytes(entry.bytes)+' · '+date(entry.modified))+
      (clear?hint('这将关闭本账户的应用实例并删除当前记录，不能从回收站恢复。仍启用的定时服务以后可以再次写入。','warning')+guard('ERASE '+id):
        hint('导出应用保存的原始二进制数据。内容可能涉及隐私，请妥善保管，不要直接运行。')),
-     {pass:true,danger:clear,ok:clear?'清除':'导出',submit:x=>api('app-data',{id,revision:entry.revision,action:act,confirm:x.confirm,password:x.password})})
+     {danger:clear,ok:clear?'清除':'导出',submit:x=>api('app-data',{id,revision:entry.revision,action:act,confirm:x.confirm})})
    if(ok){
     if(clear){
      state.windows.get('gn-'+id)?.close()
@@ -267,6 +297,17 @@ export async function market(w){
    }
    return
   }
+  if(act==='return-data'){
+   const v=info.retained?.find(x=>x.id===b.dataset.retained)
+   if(!v)return
+   const done=await dialog('迁回系统盘 · '+v.id,
+     mono('原数据目录',appLocation(v))+mono('系统盘',rootDir+'/data/'+v.id+'/default')+
+     hint('请先确认原存储池健康、已挂载且已有备份。迁移将校验每个用户的数据，成功后清理原副本。','warning'),{
+       wide:true,ok:'迁回系统盘',submit:()=>cmd('return-data',{id:v.id,revision:info.revision,location:{generation:v.location.generation}})
+     })
+   if(done){notice('数据已迁回系统盘');await load()}
+   return
+  }
   if(act==='tools')return openApp('plugins')
   if(act==='import'){try{await packImport(info)}finally{tab='all';await load()}return}
   if(act==='suspend'||act==='restore'){
@@ -276,7 +317,7 @@ export async function market(w){
    const verb=stop?'隔离发行者':'解除隔离'
    const notes=stop?'等待已开始的请求结束，停用全部相关应用与后台计划，并禁止导入、更新和启动。保留个人数据和授权配置。已发送的内容无法撤回。':'仅在独立确认签名密钥和应用安全后操作。解除后可以再次导入和安装，已有应用仍需逐个核对权限和启用。'
    const ok=await dialog(verb,hint(notes,'warning')+(list?`<p>涉及 ${list}</p>`:'')+mono('SHA-256',fp)+guard(act.toUpperCase()+' '+fp),{
-    pass:true,danger:true,ok:verb,submit:x=>cmd(act,{key,confirm:x.confirm,password:x.password})
+    danger:true,ok:verb,submit:x=>cmd(act,{key,confirm:x.confirm})
    })
    if(ok&&stop)for(const v of targets)state.windows.get('gn-'+v.id)?.close()
    await load()
@@ -284,16 +325,17 @@ export async function market(w){
   }
   if(act==='untrust'){
    const fp=b.dataset.fp
-   const ok=await dialog('撤销发行者信任',hint('需要先卸载该发行者的应用。未安装的应用包会从本机商店移除。','warning')+mono('SHA-256',fp)+guard('UNTRUST '+fp),{pass:true,danger:true,ok:'撤销',submit:x=>cmd('untrust',{confirm:x.confirm,key:info.keys[fp],password:x.password})})
+   const ok=await dialog('撤销发行者信任',hint('需要先卸载该发行者的应用。未安装的应用包会从本机商店移除。','warning')+mono('SHA-256',fp)+guard('UNTRUST '+fp),{danger:true,ok:'撤销',submit:x=>cmd('untrust',{confirm:x.confirm,key:info.keys[fp]})})
    if(ok)await load()
    return
   }
   const id=b.closest('[data-id]')?.dataset.id,v=info.apps.find(x=>x.id===id)
   if(!v)return
   if(act==='launch')return openApp('gn-'+id)
-  if(act==='details')return view('应用详情',details(v)+mono('本机标识',v.digest)+(v.key?mono('签名公钥',v.key):'')+hint('单用户隔离运行，无外部网络，不直接挂载 NAS 磁盘。每个账户拥有独立的 128 KiB 应用数据空间。'))
+  if(act==='move-data'){if(await moveData(v,info.revision)){notice('个人数据目录已更新');await load()}return}
+  if(act==='details')return view('应用详情',details(v)+(admin()?storageInfo(v):'')+mono('本机标识',v.digest)+(v.key?mono('签名公钥',v.key):'')+hint('单用户隔离运行，无外部网络，不直接挂载 NAS 磁盘。每个账户拥有独立的 128 KiB 应用数据空间。'))
   if(act==='tick'){
-   const ok=await dialog('运行定时服务',hint('将以 '+info.grants[id].runAs+' 的权限在后台执行一次，重新计算下次执行时间。'),{pass:true,ok:'立即执行',submit:x=>cmd('tick',{id,digest:v.installed.digest,password:x.password})})
+   const ok=await dialog('运行定时服务',hint('将以 '+info.grants[id].runAs+' 的权限在后台执行一次，重新计算下次执行时间。'),{ok:'立即执行',submit:x=>cmd('tick',{id,digest:v.installed.digest})})
    if(ok){notice('定时服务已完成');await load()}
    return
   }
@@ -303,16 +345,16 @@ export async function market(w){
   }
   const verb={start:'启用',stop:'停用',install:v.installed?'更新':'安装',uninstall:'卸载',forget:'从商店移除'}[act]
   if(!verb)return
-  const risk=['uninstall','forget'].includes(act),phrase={install:'INSTALL ',uninstall:'REMOVE ',forget:'FORGET '}[act]
+  const risk=['uninstall','forget'].includes(act),phrase={uninstall:'REMOVE ',forget:'FORGET '}[act]
   const desc={
    start:'将验证可执行文件并进行启动检查。应用按账户隔离运行，在首次打开时启动，空闲后可自动休眠。',
    stop:'结束所有用户的应用进程。个人数据不会删除。',
-   install:'安装后默认停用。更新会重置原有授权，个人数据保留。第三方应用仅应来自经过核实的发行者。',
-   uninstall:'结束进程并清除应用的授权。个人数据与离线安装包保留。',
+   install:'安装后默认停用。可在权限设置中配置读写范围。应用始终可保存自己的隔离配置。更新会重置目录授权。',
+   uninstall:'结束进程并清除应用的授权。个人数据与离线安装包保留。'+(v.location?.volume?'卸载后仍可在「已安装」中把数据迁回系统盘。':''),
    forget:'移除商店里的离线包。个人数据、历史版本与发行者绑定保留。'
   }[act]
-  const ok=await dialog(verb+' · '+v.name,(act==='install'?details(v):'')+hint(desc,risk?'warning':'info')+(phrase?guard(phrase+id):''),{
-   pass:true,ok:verb,danger:risk,submit:x=>cmd(act,{id,digest:['install','forget'].includes(act)?v.digest:v.installed.digest,password:x.password,confirm:x.confirm})
+  const ok=await dialog(verb+' · '+v.name,(act==='install'?details(v)+storageInfo(v)+privateAccess(v.builtin&&['gn-notes','gn-tasks','gn-watch'].includes(v.id)?'write':'none'):'')+hint(desc,risk?'warning':'info')+(phrase?guard(phrase+id):''),{
+   ok:verb,wide:act==='install',danger:risk,submit:x=>cmd(act,{id,grant:act==='install'?{private:x.private}:undefined,digest:['install','forget'].includes(act)?v.digest:v.installed.digest,confirm:x.confirm})
   })
   if(ok){notice('已'+verb+' '+v.name);await load()}
  }

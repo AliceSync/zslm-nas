@@ -3,6 +3,7 @@ const find=(s,root=document)=>root.querySelector(s)
 const main=find('#app'),modal=find('#modal'),notice=find('#notice')
 let data={},page='devices',seq=0,flashTimer
 const esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;')
+const authQR=path=>path?`<svg class="otp-qr" viewBox="0 0 53 53" role="img" aria-label="身份验证器绑定二维码"><rect width="53" height="53" fill="white"/><path fill="black" d="${esc(path)}"/></svg>`:''
 const paths={
  devices:'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM8 7v10M12 7v10m5-10v1m0 8v1',
  security:'M12 2 3.5 5.5V12c0 4 4 8 8.5 10 4.5-2 8.5-6 8.5-10V5.5L12 2ZM8 12l3 3 5-6',
@@ -14,7 +15,7 @@ const paths={
  logout:'M10 4H4v16h6M10 12h11m-5-5 5 5-5 5'
 }
 const icon=k=>`<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${paths[k]}"/></svg>`
-const brand=`<div class="brand"><img src="/logo.svg" width="41" height="41" alt=""><div>Go NAS<span> 晴海 · SERVER</span></div></div>`
+const brand=`<div class="brand"><img src="/logo.svg" width="41" height="41" alt=""><div>作死Nas<span> ZSLM · SERVER</span></div></div>`
 const btn=(op,title,style='',key='',args='')=>`<button type="button" class="${style}" data-op="${op}" ${args}>${key?icon(key):''}${title}</button>`
 const copy=v=>btn('copy','','iconbtn','copy',`aria-label="复制" data-value="${esc(v)}"`)
 const field=(label,name,value='',type='text',attr='')=>`<label>${label}<input type="${type}" name="${name}" value="${esc(value)}" ${attr}></label>`
@@ -30,7 +31,7 @@ function flash(text){
  flashTimer=setTimeout(()=>{notice.hidden=true},3500)
 }
 async function request(payload,background=false){
- const headers={'X-Go-NAS':'1'}
+ const headers={'X-ZSLM-NAS':'1'}
  if(data.csrf)headers['X-CSRF-Token']=data.csrf
  if(background)headers['X-Background']='1'
  if(payload)headers['Content-Type']='application/json'
@@ -58,9 +59,9 @@ function login(){
  const setup=!!data.setup
  document.body.className='sky'
  main.innerHTML=`<section class="gate">${brand}<h1>${setup?'设置中继管理员':'登录中继后台'}</h1>
- <p>${setup?'将下方密钥添加到身份验证器，再填写动态口令。':'管理设备授权、连接和安全设置。'}</p>
+ <p>${setup?'用身份验证器扫码或手动输入密钥，再填写动态口令。请勿分享二维码或密钥。':'管理设备授权、连接和安全设置。'}</p>
  <form>
- ${setup?box('身份验证器密钥',data.secret):''}
+ ${setup?authQR(data.qr)+box('身份验证器密钥',data.secret):''}
  ${field('管理员账号','name','','text','required autocomplete="username" maxlength="64"')}
  ${setup?field('设置密码','password','','password','required minlength="12" maxlength="256" autocomplete="new-password" placeholder="至少 12 个字符"'):pass}
  ${otp()}
@@ -87,13 +88,30 @@ function draw(){
  const header=`<header class="heading row between"><div><h1>${pages[page]}</h1><p>${esc(data.server)} · Server ${esc(data.version)}</p></div>
   <div class="row">${btn('refresh','刷新','','reload')}${page==='devices'?btn('create','添加设备','primary','add'):''}</div></header>`
  const view=find('.shell main',main)
- const content=header+(data.stopped?'<p class="error">授权库异常，转发已停用。请在服务器检查存储。</p>':'')+({devices,security,audit})[page]()
- if(view.dataset.section!==page||view.markup!==content){view.innerHTML=content;view.dataset.section=page;view.markup=content}
+ // Keep the toolbar and keyboard focus stable as device traffic changes.
+ if(view.toolbar!==header){
+   view.innerHTML=header+'<div class="page-content"></div>'
+   view.toolbar=header
+   view.markup=null
+ }
+ const content=(data.stopped?'<p class="error">授权库异常，转发已停用。请在服务器检查存储。</p>':'')+({devices,security,audit})[page]()
+ if(view.markup!==content){
+   const region=find('.page-content',view)
+   const focused=region.contains(document.activeElement)?document.activeElement:null
+   const row=focused?.closest('[data-id]')?.dataset.id
+   const op=focused?.dataset.op
+   region.innerHTML=content
+   view.markup=content
+   if(op){
+     const target=[...region.querySelectorAll('button[data-op]')].find(b=>b.dataset.op===op&&b.closest('[data-id]')?.dataset.id===row)
+     target?.focus({preventScroll:true})
+   }
+ }
 }
 function devices(){
  const list=data.devices,up=list.filter(d=>d.online)
  const stats=[['在线设备',up.length+' / '+list.length],['活动连接',up.reduce((n,d)=>n+d.active,0)],['本次转发',size(up.reduce((n,d)=>n+d.rx+d.tx,0))]]
- return `<section class="hero"><h2>${icon('cloud')} 晴海中继</h2>
+ return `<section class="hero"><h2>${icon('cloud')} 作死Nas中继</h2>
  <div class="stats">${stats.map(([k,v])=>`<div class="stat"><small>${k}</small><strong>${v}</strong></div>`).join('')}</div>
  <p>TLS 1.3 · X25519MLKEM768 · HTTP/2</p></section>
  <div class="row between section-head"><h2>我的设备</h2>${btn('pin','服务端指纹','flat','security')}</div>
@@ -171,7 +189,7 @@ function mutate(op,d,extra={}){
  if(['issue','create'].includes(op))fields+=field('有效天数，0 表示长期','days',90,'number','required min="0" max="3650"')
  if(op==='limits')fields=field('设备名称','name',d.name,'text','required maxlength="48"')+field('并发连接上限','streams',d.streams,'number','required min="1" max="32"')+field('双向总速率上限（KiB/s）','rate',d.rate,'number','required min="0" max="1048576"')
  if(op==='account')fields=field('管理账号','name',data.account,'text','required maxlength="64"')+field('新密码（留空不修改）','newPassword','','password','minlength="12" maxlength="256" autocomplete="new-password"')+`<label>允许来源，每行一个 CIDR 网段<textarea name="allow" placeholder="192.168.1.0/24">${esc((data.allow||[]).join('\n'))}</textarea></label>`
- if(op==='mfa-set')fields=box('新身份验证器密钥',extra.secret)+otp('newCode','新动态口令')
+ if(op==='mfa-set')fields=authQR(extra.qr)+box('新身份验证器密钥',extra.secret)+otp('newCode','新动态口令')
  const verify=['account','mfa-start'].includes(op)||Date.now()/1000>=data.mfaUntil-5
  const heading=events[op]||'更换身份验证器'
  popup(heading,`<form>${d?`<div class="box">${esc(d.name)} ${extra.token?`· ${esc(extra.token)}`:''}</div>`:''}

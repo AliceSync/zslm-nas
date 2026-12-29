@@ -1,8 +1,8 @@
 /dist/
 /bin/
-/go-nas
-/go-nas-server
-/go-nas-server-*.tar.gz
+/zslm-nas
+/zslm-nas-server
+/zslm-nas-server-*.tar.gz
 /.cache/
 /.local/
 /demo-data/
@@ -32,8 +32,8 @@
 *.fs
 *.iso.sha256
 *.gnapp.sha256
-/go-nas-*.tar.gz
-/go-nas-*.tar.gz.sha256
+/zslm-nas-*.tar.gz
+/zslm-nas-*.tar.gz.sha256
 /SHA256SUMS
 /SHA256SUMS.sig
-.go-nas-dist.*/
+.zslm-nas-dist.*/

@@ -10,7 +10,7 @@ sha256sum --strict -c SHA256SUMS
 (cd installer && sha256sum --strict -c SHA256SUMS)
 v=$(cat installer/VERSION)
 [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-deb=go-nas_${v}_amd64.deb
+deb=zslm-nas_${v}_amd64.deb
 hash=$(sha256sum "$deb" | cut -d' ' -f1)
 mkdir -m755 "$out"
 trap 'chown --reference="$out/.." -- "$out"' EXIT

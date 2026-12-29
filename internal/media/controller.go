@@ -15,9 +15,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/AliceSync/go-nas/internal/model"
-	"github.com/AliceSync/go-nas/internal/secure"
-	"github.com/AliceSync/go-nas/internal/vault"
+	"github.com/AliceSync/zslm-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/vault"
 )
 
 const Port = "8200"
@@ -125,7 +125,7 @@ func (c *Controller) Configure(g *model.MediaGrant, revision uint64) error {
 		if g != nil {
 			u, ok := d.Users[g.User]
 			if !ok || u.Disabled || u.Role == "admin" || !d.Can(g.User, g.Root, model.Browse) {
-				return errors.New("需要可浏览该目录的成员或观察员账户")
+				return errors.New("需要可浏览该目录的用户账户")
 			}
 		}
 		d.Media = g

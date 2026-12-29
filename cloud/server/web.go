@@ -11,9 +11,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/AliceSync/go-nas/cloud/protocol"
-	"github.com/AliceSync/go-nas/internal/secure"
-	"github.com/AliceSync/go-nas/internal/web/static"
+	"github.com/AliceSync/zslm-nas/cloud/protocol"
+	"github.com/AliceSync/zslm-nas/internal/otpqr"
+	"github.com/AliceSync/zslm-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/web/static"
 )
 
 //go:embed ui/*
@@ -93,7 +94,7 @@ func sameOrigin(r *http.Request, host string) bool {
 	if r.Method == "GET" || r.Method == "HEAD" {
 		return true
 	}
-	return r.Method == "POST" && r.Header.Get("Origin") == protocol.URL(host) && r.Header.Get("Content-Type") == "application/json" && r.Header.Get("X-Go-NAS") == "1"
+	return r.Method == "POST" && r.Header.Get("Origin") == protocol.URL(host) && r.Header.Get("Content-Type") == "application/json" && r.Header.Get("X-ZSLM-NAS") == "1"
 }
 
 func (a *App) portal(w http.ResponseWriter, r *http.Request) {
@@ -223,7 +224,7 @@ func permitted(ip string, list []string) bool {
 	return false
 }
 
-const cookieName = "__Host-gonas-cloud"
+const cookieName = "__Host-zslmnas-cloud"
 
 func cookie(w http.ResponseWriter, token string, age int) {
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: token, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: age})
@@ -307,6 +308,7 @@ func (p *panel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				p.setupUntil = now.Add(10 * time.Minute)
 			}
 			out["secret"] = p.setupSecret
+			out["qr"] = otpqr.Server(p.cfg.Name, p.setupSecret)
 		}
 		respond(w, 200, out)
 		return
@@ -407,7 +409,7 @@ func (p *panel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.rotateSecret = secure.NewSecret()
 		p.rotateUntil = now.Add(5 * time.Minute)
 		p.rotateFor = s.key
-		respond(w, 200, map[string]string{"secret": p.rotateSecret})
+		respond(w, 200, map[string]string{"secret": p.rotateSecret, "qr": otpqr.Server(p.cfg.Name, p.rotateSecret)})
 		return
 	case "account", "mfa-set":
 		if v.Action == "account" {

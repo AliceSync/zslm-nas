@@ -153,7 +153,7 @@ func (n network) write(root string) error {
 	} else {
 		conf += "DHCP=ipv4\n"
 	}
-	if e := os.WriteFile(root+"/etc/systemd/network/20-go-nas.network", []byte(conf), 0644); e != nil {
+	if e := os.WriteFile(root+"/etc/systemd/network/20-zslm-nas.network", []byte(conf), 0644); e != nil {
 		return e
 	}
 	if !n.Card.Wireless {
@@ -162,7 +162,7 @@ func (n network) write(root string) error {
 	// The cold boot may assign a different wlp* or wlan* name. Match the
 	// selected MAC before 99-default.link and use the same name in the unit.
 	link := "[Match]\nMACAddress=" + n.Card.MAC + "\n\n[Link]\nName=gnwifi0\n"
-	if err := os.WriteFile(root+"/etc/systemd/network/10-go-nas-wifi.link", []byte(link), 0644); err != nil {
+	if err := os.WriteFile(root+"/etc/systemd/network/10-zslm-nas-wifi.link", []byte(link), 0644); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(root+"/etc/wpa_supplicant", 0755); err != nil {

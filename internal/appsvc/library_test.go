@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/AliceSync/go-nas/gnapp"
+	"github.com/AliceSync/zslm-nas/gnapp"
 )
 
 func TestMetadataOnlyMediaAndUsage(t *testing.T) {

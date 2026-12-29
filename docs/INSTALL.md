@@ -1,19 +1,19 @@
-# 安装 Go NAS
+# 安装作死Nas
 
 面向 x86-64 专用设备。图形安装使用 Debian 13（trixie），建议至少 4 GiB 内存、独立系统盘、显示器、键盘和一块有线网卡。第一次试用可先走 [QEMU 流程](QEMU.md)。
 
 ## 下载安装文件
 
-在 [GitHub Releases](https://github.com/AliceSync/go-nas/releases) 展开对应版本的 **Assets**。同一发行版本不一定包含全部附件，找不到 ISO 时查看上一份完整发行版。
+在 [GitHub Releases](https://github.com/AliceSync/zslm-nas/releases) 展开对应版本的 **Assets**。同一发行版本不一定包含全部附件，找不到 ISO 时查看上一份完整发行版。
 
 | 文件名后缀 | 用途 |
 | --- | --- |
-| `-install-amd64.iso` | 制作启动 U 盘，安装含 Go NAS 的全新操作系统 |
+| `-install-amd64.iso` | 制作启动 U 盘，安装含 作死Nas 的全新操作系统 |
 | `-install-amd64.tar.gz` | 在已有的全新 Debian 13 上安装 |
 | `-disk-amd64.img.xz` | 高级用户直接写入整盘 |
 | `-source.tar.gz` | [编译与制镜](BUILD.md) |
 
-在空目录中保存所需文件与**同版本**的 `SHA256SUMS`。核对仓库、版本和维护者提供的独立摘要或[签名](RELEASE.md#可选签名)。Linux 用 `sha256sum --ignore-missing -c SHA256SUMS`，确认目标文件**本身**显示 `OK`。Windows 用 `Get-FileHash -Algorithm SHA256 文件名` 与清单逐字对照。来源不明或摘要不符时停止。
+在空目录中保存所需文件与**同版本**的 `SHA256SUMS`。核对仓库、版本和维护者提供的独立摘要或[签名](RELEASE.md#可选签名)。Linux 用 `sha256sum --ignore-missing -c SHA256SUMS`，确认目标文件**本身**显示 `OK`。Windows 用 `Get-FileHash -Algorithm SHA256 文件名` 与清单逐字对照。有可信源码时可用[单个附件核验脚本](RELEASE.md#核对单个附件)。来源不明或摘要不符时停止。
 
 **安装前**备份并断开数据盘。将机器接入仅自己可访问的可信网络。首个成功注册的人将取得管理权，请勿将未初始化的设备接入公共网络。
 
@@ -23,41 +23,66 @@
 2. 从启动菜单选 U 盘，支持传统 BIOS 和关闭 Secure Boot 的 x86-64 UEFI。进入 `Graphical installer`。黑屏时再试 `compatibility display`。键盘采用美式布局，Tab/方向键切换，Enter 确认，Esc 返回，也支持鼠标。
 3. 默认所有有线网卡开机使用 DHCP。也可根据名称、MAC 和链路状态选一块网卡，配置 DHCP 或静态 IPv4（地址含前缀、同网段网关、DNS）。无线网卡可扫描或手动输入 SSID，支持 WPA2 个人版 AES，密码为 8 至 63 个可打印 ASCII 字符。安装时验证无线关联，开机后申请地址。
 4. 核对系统盘设备名、型号、容量、序列号和分区数。安装介质、USB 或移动盘、只读、容量不足、正在使用或识别为阵列及存储池成员的磁盘不能选择。输入设备名，例如 `nvme0n1`，勾选已备份，再点「清空并安装」。
-5. 所选整盘会重建 GPT、BIOS 引导区、EFI 和 ext4 系统分区。安装过程无需外网。请勿热插拔或断电。检查完成后关机，拔出 U 盘，再从系统盘启动，按下文创建管理员。
+5. 所选整盘会重建 GPT、BIOS 引导区、EFI 和 ext4 系统分区。安装过程无需外网。请勿热插拔或断电。检查完成后移除安装介质。选「立即重启」（默认）或「关机」，从系统盘启动后创建管理员。
 
 ![安装器中的系统盘选择](images/install-disk.png)
 
+![安装后选择立即重启或关机](images/install-finish.png)
+
 完整镜像默认包含 Intel 无线、Realtek、Atheros、部分 Broadcom 和 MediaTek 固件。网卡还需要内核驱动。未识别时先用受支持的有线网卡。可跳过联网离线安装，但需要网络才能访问管理界面。
+
+## Proxmox VE 虚拟机
+
+在 PVE 中新建独立的 QEMU 虚拟机。专用安装会接管主机的网络、SSH 和 APT，请勿把安装脚本用于 PVE 宿主机或 LXC 容器。
+
+1. 上传校验过的安装 ISO，选择 Linux 来宾、Q35、2 个或更多 vCPU、至少 4 GiB 内存和标准显卡。选 SeaBIOS 或 OVMF。使用 OVMF 时添加 EFI 盘，不预注册 Secure Boot 密钥，核对安全启动已关闭。
+2. 创建一块独立虚拟系统盘，建议 32 GiB 起。可选 VirtIO SCSI single 控制器与 SCSI 磁盘，或 VirtIO Block。网络选 VirtIO，连接仅可信设备能访问的网桥或隔离 VLAN。确认可用 DHCP 或准备好静态地址。
+3. 从虚拟光驱启动，在 PVE 控制台完成上面的图形安装。选择关机，移除 ISO，把系统盘移至启动顺序首位。启动后从控制台核对地址和证书，再在浏览器完成初始化。
+4. 关机后再添加空白数据盘。每盘设置唯一且固定的序列号，例如 `ZSLM-DATA-01`、`ZSLM-DATA-02`。不要复制序列号。重新启动，在存储管理中核对容量和序列号，确认无误再建池。虚拟磁盘可能没有 SMART，请在宿主机检查底层物理盘。
+5. 多块虚拟盘若来自同一物理盘，来宾 RAID 无法防止这块物理盘故障。单独备份数据及虚拟机配置。请勿同时把同一块可写盘交给 PVE 和来宾管理。
+
+可按[本地 QEMU 验收](QEMU.md)复现虚拟硬件组合。PVE 管理面板、宿主机存储与硬件直通需在部署环境单独验证。参考 Proxmox 的[虚拟机文档](https://github.com/proxmox/pve-docs/blob/master/qm.adoc)和[虚拟磁盘序列号设置](https://github.com/proxmox/qemu-server/blob/master/src/PVE/QemuServer/Drive.pm)。
 
 ## Debian 13 安装包
 
-仅在全新专用机的**本机文本控制台**执行，勿通过远程 SSH。保留 Debian 本地登录和提权方式。确保系统时间正确，`ca-certificates` 和 `debian-archive-keyring` 已安装，可访问 Debian 官方 HTTPS 软件源。将示例版本改为所下载的实际版本。
+仅在全新专用机的**本机文本控制台**执行，勿通过远程 SSH。保留 Debian 本地登录和提权方式。请勿在已有 ZFS 存储的主机上转换。专用系统关闭通用的 ZFS 自动导入、挂载和共享路径，以免接管其他池。确保系统时间正确，`ca-certificates` 和 `debian-archive-keyring` 已安装，可访问 Debian 官方 HTTPS 软件源。将示例版本改为所下载的实际版本。
 
 ```sh
-v=0.4.0
-kit="go-nas-$v-install-amd64"
+v=0.5.0
+kit="zslm-nas-$v-install-amd64"
 tar -xzf "$kit.tar.gz"
 cd "$kit"
 sha256sum -c SHA256SUMS
 cat START.txt
 ```
 
-全部校验通过后，执行 `START.txt` 中带完整摘要的 `sudo ./install.sh --dedicated …` 命令。若已是 root，去掉 sudo。确认全新专用机后，在提示处输入 `INSTALL GO NAS`。脚本替换 APT 源、设置维护任务、调整 SSH 登录策略、安装服务，并输出原配置备份路径。保留路径并完成以下注册。
+全部校验通过后，执行 `START.txt` 中带完整摘要的 `sudo ./install.sh --dedicated …` 命令。若已是 root，去掉 sudo。确认全新专用机后，在提示处输入 `INSTALL ZSLM NAS`。脚本替换 APT 源、设置维护任务、调整 SSH 登录策略、安装服务，并输出原配置备份路径。保留路径并完成以下注册。
 
 ## 首次初始化
 
-1. 在本机屏幕找到 `GO NAS | First boot`，记下 HTTPS 地址和证书 SHA-256 指纹。若尚无地址，检查网线、DHCP 或所选静态地址。
-2. 浏览器打开该地址，例如 `https://192.168.1.20:9443/`。在证书详情中核对指纹，去掉冒号后应逐位一致。无法确认时停止。
-3. 选择以小写字母开头的 1 至 31 位名称，可包含小写字母、数字、下划线和连字符，`root` 为保留名称。填写网页密码和不同的系统密码，每个至少 12 个字符。系统密码不能含冒号或换行。可登记一行无选项的 Ed25519 SSH 公钥。
+![本机显示器上的登录、管理地址和证书指纹示例](images/console-login.png)
+
+地址和指纹以自己的设备为准。图中使用一次性虚拟机。
+
+1. 每次开机，在本机登录提示上方找到 ZSLM 字符画、HTTPS 地址和证书 SHA-256 指纹。无需按回车切换。若尚无地址，检查网线、DHCP 或所选静态地址。
+2. 浏览器打开该地址，例如 `https://192.168.1.20/`。在证书详情中核对指纹，去掉冒号后应逐位一致。无法确认时停止。
+3. 选择以小写字母开头的 1 至 31 位名称，可包含小写字母、数字、下划线和连字符，`root` 为保留名称。填写并确认一个密码，至少 8 个字符、最多 128 字节，不含冒号、换行和空字符。默认同时用于网页、SSH 和 sudo。可登记一行无选项的 Ed25519 SSH 公钥。
 4. 第一次有效提交会建立管理员并关闭初始化入口。无需访问码，不按 IP 限制注册。只打开页面不会占用名额。如果从未注册却看到登录页，先隔离设备并核对身份。
-5. 登录后在「设置」启用双因素验证，在「系统管理」检查系统账户、时间和更新策略。如果系统账户激活失败，请用已创建的网页账户登录，在「管理员 SSH」中重试。使用个人 Linux 账户登录 SSH，可执行 sudo。禁止远程 root。
-6. 关闭机器、接回数据盘。再次开机后核对每块盘的身份和备份，再挂载数据卷、添加成员和设置目录权限。参见[操作手册](USER-GUIDE.md)。
+5. 登录后在「设置」启用身份验证器或邮箱二步验证，在「系统管理」检查系统账户、时间和更新策略。如果系统账户激活失败，请用已创建的网页账户登录，在「管理员 SSH」检查并修复。使用个人 Linux 账户登录 SSH，可执行 sudo。禁止远程 root。
+6. 关闭机器、接回数据盘。再次开机后核对每块盘的身份和备份，再挂载已登记的数据卷、添加用户和设置目录权限。参见[操作手册](USER-GUIDE.md)。
+
+![首次创建管理员](images/first-run.png)
+
+## 网页管理端口
+
+默认 HTTPS 443。HTTP 80 可用时，只把 GET 和 HEAD 导航跳转到 HTTPS 首页。登录和 API 直接使用 HTTPS。
+管理员在本地「设置 → 账户安全 → 网页管理端口」试用 443 或 1024 至 65535 中的空闲端口。使用其他端口时可选是否保留 443 跳转。先放通新端口，保留原页面，在新标签页打开新地址，两分钟内确认。若打不开可回到原页面取消试用。路由器或虚拟机使用不同映射端口时，先手动访问映射后的新地址，再打开网页管理端口设置确认。取消、超时或服务重启会放弃试用。更改后同步更新 WebDAV 和书签。
 
 ## 初始化后联网
 
 需要出站代理或自定义 DNS 的专用主机，先在「系统管理 → 代理与 DNS」试用并保留[网络设置](NETWORK.md)。安装包首次补齐 Debian 依赖需要已有的可用网络，受限网络可从已校验的完整 ISO 安装，再于网页配置网络。
 
-外网访问使用独立的 [Go NAS Server](../cloud/README.md)。完成本地首次注册和[设备绑定](CLOUD.md)后才能访问。请勿将 NAS 管理端口直接暴露到公网。
+外网访问使用独立的 [作死Nas Server](../cloud/README.md)。完成本地首次注册和[设备绑定](CLOUD.md)后才能访问。请勿将 NAS 管理端口直接暴露到公网。
 
 ## 整盘镜像
 
@@ -67,31 +92,31 @@ cat START.txt
 
 ## 仅安装软件包
 
-需要自行管理操作系统时，先执行安装包中的 `./preflight.sh` 并从已验证的软件源补齐依赖，再执行 `sudo dpkg -i ./go-nas_版本_amd64.deb`。在 `sudo journalctl -u go-nas.service -b` 核对证书指纹，访问本机 HTTPS 管理地址创建网页管理员。独立模式不启用管理系统账户、Web SSH、更新定时器和系统代理。不要手工添加 `/etc/go-nas/appliance`。
+需要自行管理操作系统时，先执行安装包中的 `./preflight.sh` 并从已验证的软件源补齐依赖，再执行 `sudo dpkg -i ./zslm-nas_版本_amd64.deb`。在 `sudo journalctl -u zslm-nas.service -b` 核对证书指纹，访问本机 HTTPS 管理地址创建网页管理员。独立模式不启用管理系统账户、Web SSH、更新定时器和系统代理。不要手工添加 `/etc/zslm-nas/appliance`。
 
 ## 使用自己的证书或限定监听地址
 
-准备完整证书链和相匹配的私钥，按本机策略安装到 `/etc/go-nas/`。目录和证书由 root 掌控。私钥应是普通文件，例如 `root:go-nas`、`0640`。私钥及上层路径仅授予必要的遍历和读取权限。服务会拒绝不匹配、过期的证书或不合规的私钥权限。
+准备完整证书链和相匹配的私钥，按本机策略安装到 `/etc/zslm-nas/`。目录和证书由 root 掌控。私钥应是普通文件，例如 `root:zslm-nas`、`0640`。私钥及上层路径仅授予必要的遍历和读取权限。服务会拒绝不匹配、过期的证书或不合规的私钥权限。
 
-用 `sudo systemctl edit go-nas.service` 添加覆盖。替换示例 IP，确保该地址属于本机、开机可用且列在证书 SAN 中。
+用 `sudo systemctl edit zslm-nas.service` 添加覆盖。替换示例 IP，确保该地址属于本机、开机可用且列在证书 SAN 中。
 
 ```ini
 [Service]
 ExecStart=
-ExecStart=/usr/bin/go-nas serve -listen 192.168.1.20:9443 -cert /etc/go-nas/fullchain.pem -key /etc/go-nas/privkey.pem
+ExecStart=/usr/bin/zslm-nas serve -listen 192.168.1.20:443 -cert /etc/zslm-nas/fullchain.pem -key /etc/zslm-nas/privkey.pem
 ```
 
 ```sh
 sudo systemctl daemon-reload
-sudo systemctl restart go-nas.service
-sudo journalctl -u go-nas.service -b -n 20 --no-pager
+sudo systemctl restart zslm-nas.service
+sudo journalctl -u zslm-nas.service -b -n 20 --no-pager
 ```
 
-只限定监听地址时，去掉 `-cert` 和 `-key`。默认 `:9443` 绑定所有接口，正式服务要求 HTTPS，没有客户端 IP 白名单。需要限制管理来源时请在网络或防火墙配置。
+只限定监听地址时，去掉 `-cert` 和 `-key`。只替换证书时，去掉 `-listen` 及其值。显式指定 `-listen` 会关闭网页端口管理和自动跳转。默认绑定所有接口，没有客户端 IP 白名单。需要限制管理来源时请在网络或防火墙配置。
 
 ## 升级与卸载
 
-- Debian 的每日任务只维护操作系统包。当前不从 GitHub 或其他服务自动下载 Go NAS 主程序，商店也不会自动取得第三方更新。安装自有新版前请独立核验来源、摘要与发行说明，完成[备份](RECOVERY.md)。不要再次运行全新安装器。
+- Debian 的每日任务只维护操作系统包。当前不从 GitHub 或其他服务自动下载 作死Nas 主程序，商店也不会自动取得第三方更新。安装自有新版前请独立核验来源、摘要与发行说明，完成[备份](RECOVERY.md)。不要再次运行全新安装器。
 - 等待系统维护、下载和文件写入完成，正常关闭来宾机和控制台，按发布说明执行 `sudo dpkg -i ./新版软件包.deb`。检查服务、卷和授权。版本切换会断开网页连接。内置应用与主二进制摘要绑定，更新后请从商店确认版本、重新授权并启用。先检查目录和运行用户，再恢复定时任务。
-- 0.1.x 的独立安装升级后仍为独立模式，旧的任意本机账户 Web SSH 入口关闭。需要专用模式时建议在另一块空系统盘全新安装并按恢复计划迁移。请勿覆盖旧系统盘或混用不同版本的策略文件。新版策略包含旧版不识别的字段。回退需要匹配的旧程序与升级前备份。
-- 卸载前确保另一条管理员控制台路径可用。`sudo dpkg -r go-nas` 会停止程序。卸载或清除软件包都不会擦除用户数据、阵列记录、虚拟机、受管账户或系统配置。专用 SSH 和 APT 策略会保留，须在本机安排后续维护、更新定时器、账户管理并复核代理与 DNS 是否恢复。切勿无条件恢复旧 SSH 配置。逐项比对备份并确认 `sshd -t` 和 `sshd -T` 结果后再调整登录策略。
+- 0.5.0 更改了软件包名、服务账户、磁盘路径和配置目录。没有从改名前的版本原地迁移的脚本。全新安装检测到已有的 `/usr/bin/gnapp` 会停止，请先核对原系统和该文件所属的软件包。请保留旧系统盘和独立数据备份，在一块新盘部署并验证恢复，切勿对旧盘执行新建存储池或直接混用两套服务。
+- 卸载前确保另一条管理员控制台路径可用。`sudo dpkg -r zslm-nas` 会停止程序。卸载或清除软件包都不会擦除用户数据、阵列记录、虚拟机、受管账户或系统配置。专用 SSH、APT 和 [ZFS 导入保护](RECOVERY.md)策略会保留，须在本机安排后续维护、更新定时器、账户管理并复核代理与 DNS 是否恢复。切勿无条件恢复旧 SSH 配置。逐项比对备份并确认 `sshd -t` 和 `sshd -T` 结果后再调整登录策略。

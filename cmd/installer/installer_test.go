@@ -164,7 +164,7 @@ func TestWiFiScanAndProfile(t *testing.T) {
 	if strings.Contains(conf, pw) || strings.Contains(conf, n.SSID) || !strings.Contains(conf, key) {
 		t.Fatal("unsafe supplicant config")
 	}
-	if !strings.Contains(read(root+"/etc/systemd/network/20-go-nas.network"), n.Card.MAC) {
+	if !strings.Contains(read(root+"/etc/systemd/network/20-zslm-nas.network"), n.Card.MAC) {
 		t.Fatal("network match")
 	}
 	if dst, _ := os.Readlink(root + "/etc/systemd/system/multi-user.target.wants/wpa_supplicant@gnwifi0.service"); dst != unit {
@@ -221,5 +221,22 @@ func TestKeyMappingAndConfirmation(t *testing.T) {
 	a.key(" ")
 	if !clicked {
 		t.Fatal("checkbox not activated")
+	}
+}
+
+func TestPowerChoices(t *testing.T) {
+	for _, page := range []page{welcome, writing, failure, success} {
+		a := &app{page: page, focus: "restart"}
+		a.control("exit", 0, 0, 10, 10, a.off)
+		a.control("restart", 10, 0, 10, 10, a.restart)
+		a.key("enter")
+		if (page == success) != a.done || a.reboot != a.done {
+			t.Fatalf("unexpected reboot on %v", page)
+		}
+		a.key("left")
+		a.key("enter")
+		if !a.done || a.reboot {
+			t.Fatal("shutdown selection was not respected")
+		}
 	}
 }

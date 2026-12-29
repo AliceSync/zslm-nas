@@ -1,26 +1,34 @@
 #!/bin/sh
 set -eu
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
-    if [ -f /etc/go-nas/appliance ]; then
+    if [ -f /etc/zslm-nas/appliance ]; then
         for job in manual daily; do
-            state=$(systemctl show --value --property=ActiveState "go-nas-maintain@$job.service")
+            state=$(systemctl show --value --property=ActiveState "zslm-nas-maintain@$job.service")
             case "$state" in
                 inactive|failed) ;;
                 *) echo 'Wait until system maintenance has finished.' >&2; exit 1 ;;
             esac
         done
-        if [ -e /var/lib/go-nas-agent/netprofile.json ]; then
-            /usr/bin/go-nas network-reset
+        if [ -e /var/lib/zslm-nas-agent/netprofile.json ]; then
+            /usr/bin/zslm-nas network-reset
         fi
-        systemctl disable --now go-nas-maintain.timer
-        systemctl stop 'go-nas-welcome@*.service'
-        systemctl disable go-nas-hostkeys.service go-nas-welcome@tty1.service go-nas-welcome@ttyS0.service
-        drop=/etc/systemd/system/ssh.service.d/go-nas.conf
-        if printf '[Unit]\nRequires=go-nas-hostkeys.service\nAfter=go-nas-hostkeys.service\n' | cmp -s - "$drop"; then
+        systemctl disable --now zslm-nas-maintain.timer
+        systemctl disable zslm-nas-hostkeys.service
+        console=/etc/systemd/system/getty@tty1.service.d/zslm-nas.conf
+        if [ "$(readlink "$console" || :)" = /usr/lib/zslm-nas/tty1.conf ]; then
+            rm -f -- "$console"
+        fi
+        drop=/etc/systemd/system/ssh.service.d/zslm-nas.conf
+        if printf '[Unit]\nRequires=zslm-nas-hostkeys.service\nAfter=zslm-nas-hostkeys.service\n' | cmp -s - "$drop"; then
             rm -f -- "$drop"
             systemctl daemon-reload
         fi
-        echo 'Dedicated SSH policy, accounts and APT sources preserved. Arrange OS maintenance after removal.'
+        echo 'Dedicated SSH policy, accounts, ZFS import restrictions and APT sources preserved. Arrange OS maintenance after removal.'
     fi
-    deb-systemd-invoke stop go-nas-net.service go-nas-link.service go-nas.service go-nas-agent.service
+    deb-systemd-invoke stop zslm-nas-net.service zslm-nas-link.service zslm-nas.service zslm-nas-agent.service
+    if [ -f /etc/zslm-nas/appliance ]; then
+        # Stop the writer before removing its periodically refreshed banner.
+        rm -f -- /run/issue.d/50-zslm-nas.issue
+        /usr/sbin/agetty --reload || :
+    fi
 fi

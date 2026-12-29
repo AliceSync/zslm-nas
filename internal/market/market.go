@@ -16,9 +16,9 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/AliceSync/go-nas/gnapp"
-	"github.com/AliceSync/go-nas/internal/appsvc"
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/gnapp"
+	"github.com/AliceSync/zslm-nas/internal/appsvc"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 const maxCatalog = 48
@@ -31,6 +31,7 @@ type Package struct {
 	Builtin bool   `json:"builtin"`
 }
 type Listing struct {
+	Location Location `json:"location"`
 	Package
 	Installed *Package `json:"installed,omitempty"`
 	Enabled   bool     `json:"enabled"`
@@ -38,6 +39,8 @@ type Listing struct {
 	Suspended bool     `json:"suspended,omitempty"`
 }
 type Request struct {
+	Location   Location       `json:"location"`
+	Private    string         `json:"private,omitempty"`
 	User       string         `json:"user,omitempty"`
 	Action     string         `json:"action"`
 	ID         string         `json:"id,omitempty"`
@@ -48,6 +51,7 @@ type Request struct {
 	Call       *gnapp.Request `json:"call,omitempty"`
 }
 type Reply struct {
+	Retained  []Retained  `json:"retained,omitempty"`
 	Suspended []string    `json:"suspended,omitempty"`
 	Personal  []Personal  `json:"personal,omitempty"`
 	Data      []byte      `json:"data,omitempty"`
@@ -65,6 +69,7 @@ type release struct {
 	Digest  string `json:"digest"`
 }
 type registry struct {
+	Locations map[string]Location  `json:"locations,omitempty"`
 	Suspended []string             `json:"suspended,omitempty"`
 	Keys      []string             `json:"keys"`
 	Catalog   map[string]Package   `json:"catalog"`
@@ -92,14 +97,15 @@ var (
 )
 
 type Manager struct {
-	dir     string
-	demo    bool
-	mu      sync.RWMutex
-	workers sync.Mutex
-	pool    map[string]*worker
-	once    sync.Once
-	builtin []Package
-	initErr error
+	openVolume func(string) (*os.File, error)
+	dir        string
+	demo       bool
+	mu         sync.RWMutex
+	workers    sync.Mutex
+	pool       map[string]*worker
+	once       sync.Once
+	builtin    []Package
+	initErr    error
 }
 
 func New(dir string, demo bool) *Manager {
@@ -108,7 +114,7 @@ func New(dir string, demo bool) *Manager {
 func (m *Manager) path(parts ...string) string { return filepath.Join(m.dir, filepath.Join(parts...)) }
 func (m *Manager) init() error {
 	m.once.Do(func() {
-		for _, p := range []string{"", "objects", "work", "state"} {
+		for _, p := range []string{"", "objects", "work", "config", "programs", "data"} {
 			name := m.path(p)
 			if e := os.MkdirAll(name, 0700); e != nil {
 				m.initErr = e
@@ -120,7 +126,7 @@ func (m *Manager) init() error {
 			}
 		}
 		// Any orphaned copies here were created by the previous agent.
-		// PartOf=go-nas-agent.service stops its sandbox units on restart.
+		// PartOf=zslm-nas-agent.service stops its sandbox units on restart.
 		dirs, e := os.ReadDir(m.path("work"))
 		if e != nil {
 			m.initErr = e
@@ -151,7 +157,16 @@ func (m *Manager) init() error {
 			m.builtin = append(m.builtin, Package{Manifest: v, Digest: gnapp.Hash([]byte("builtin:" + v.ID + ":" + hash)), Builtin: true})
 		}
 	})
-	return m.initErr
+	if m.initErr != nil {
+		return m.initErr
+	}
+	for _, part := range []string{"", "objects", "work", "config", "programs", "data"} {
+		st, err := os.Lstat(m.path(part))
+		if err != nil || !st.IsDir() || st.Mode().Perm() != 0700 || st.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+			return errPolicy
+		}
+	}
+	return nil
 }
 func (m *Manager) room(n int) error {
 	var st syscall.Statfs_t
@@ -177,6 +192,11 @@ func (m *Manager) read() (registry, error) {
 	}
 	if e != nil || s.Catalog == nil || s.Installed == nil || s.History == nil || len(s.Catalog) > maxCatalog || len(s.Keys) > maxKeys || len(s.History) > maxRecords {
 		return s, errPolicy
+	}
+	for id, loc := range s.Locations {
+		if !gnapp.ID.MatchString(id) || !loc.valid() || !secure.Hex(loc.Generation, 12) {
+			return s, errPolicy
+		}
 	}
 	for i, k := range s.Keys {
 		if gnapp.Fingerprint(k) == "" || slices.Contains(s.Keys[:i], k) {
@@ -215,14 +235,18 @@ func (m *Manager) save(s registry) error {
 	for _, v := range s.Installed {
 		used[v.Digest] = true
 	}
-	codes := map[string]bool{}
-	for _, v := range s.Installed {
-		codes[v.SHA256] = true
-	}
-	if files, e := os.ReadDir(m.dir); e == nil {
-		for _, f := range files {
-			if k, ok := strings.CutPrefix(f.Name(), "code-"); ok && hashOK(k) && !codes[k] && f.Type().IsRegular() {
-				_ = os.Remove(m.path(f.Name()))
+	if dirs, err := os.ReadDir(m.path("programs")); err == nil {
+		for _, dir := range dirs {
+			if !dir.IsDir() || !gnapp.ID.MatchString(dir.Name()) {
+				continue
+			}
+			path := m.path("programs", dir.Name())
+			if files, e := os.ReadDir(path); e == nil {
+				for _, f := range files {
+					if hashOK(f.Name()) && f.Type().IsRegular() && s.Installed[dir.Name()].Digest != f.Name() {
+						_ = os.Remove(filepath.Join(path, f.Name()))
+					}
+				}
 			}
 		}
 	}
@@ -245,10 +269,16 @@ func (m *Manager) catalog(s registry) map[string]Package {
 }
 func (m *Manager) list(s registry) Reply {
 	out := Reply{Keys: s.Keys, Suspended: s.Suspended}
+	for _, id := range slices.Sorted(maps.Keys(s.Locations)) {
+		loc := s.Locations[id]
+		if _, installed := s.Installed[id]; !installed && loc.Volume != "" {
+			out.Retained = append(out.Retained, Retained{ID: id, Location: loc})
+		}
+	}
 	list := m.catalog(s)
 	for _, id := range slices.Sorted(maps.Keys(list)) {
 		p := list[id]
-		v := Listing{Package: p, Suspended: s.suspended(p.Key)}
+		v := Listing{Package: p, Location: s.Locations[id], Suspended: s.suspended(p.Key)}
 		if inst, ok := s.Installed[id]; ok {
 			v.Installed = &inst.Package
 			v.Enabled = inst.Enabled
@@ -373,6 +403,8 @@ func (m *Manager) Do(ctx context.Context, r Request) (Reply, error) {
 		return Reply{}, e
 	}
 	switch r.Action {
+	case "move-data", "return-data":
+		return m.move(ctx, s, r)
 	case "personal", "exportData", "clearData":
 		return m.personal(ctx, s, r)
 	case "suspend", "restore":
@@ -413,18 +445,23 @@ func (m *Manager) Do(ctx context.Context, r Request) (Reply, error) {
 		prev, installedBefore := s.Installed[r.ID]
 		switch r.Action {
 		case "install":
-			if r.Digest != p.Digest || r.Confirm != "INSTALL "+r.ID {
+			if r.Digest != p.Digest {
 				return Reply{}, errDigest
 			}
 			if m.demo && !p.Builtin {
 				return Reply{}, errors.New("演示环境只允许运行内置应用")
 			}
-			if _, e = m.program(p); e != nil {
+			if e = m.materialize(p); e != nil {
 				return Reply{}, e
 			}
 			if e = m.stop(ctx, p.ID); e != nil {
 				return Reply{}, e
 			}
+			folder, err := m.dirFor(p.ID, Location{}, true, true)
+			if err != nil {
+				return Reply{}, err
+			}
+			folder.Close()
 			s.Installed[p.ID] = installed{Package: p}
 		case "forget":
 			if installedBefore || p.Builtin || p.Digest != r.Digest || r.Confirm != "FORGET "+p.ID {
@@ -445,7 +482,7 @@ func (m *Manager) Do(ctx context.Context, r Request) (Reply, error) {
 			case "start":
 				// Fail closed on a missing, altered or non-responsive executable.
 				if !m.demo {
-					if _, e = m.invoke(ctx, prev.Package, "check", gnapp.Request{App: p.ID, User: "check", Action: "ping"}, true); e != nil {
+					if _, e = m.invoke(ctx, prev.Package, "check", Location{}, "none", gnapp.Request{App: p.ID, User: "check", Action: "ping"}, true); e != nil {
 						return Reply{}, e
 					}
 				}

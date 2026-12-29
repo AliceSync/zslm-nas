@@ -12,15 +12,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 type testMachine struct {
 	*Engine
-	calls [][]string
-	plan  string
-	stdin string
-	fail  string
+	calls  [][]string
+	plan   string
+	policy string
+	stdin  string
+	fail   string
 }
 
 func harness(t *testing.T) *testMachine {
@@ -36,18 +37,18 @@ func harness(t *testing.T) *testMachine {
 		}
 		switch path {
 		case "/usr/sbin/sshd":
-			return "permitrootlogin no\ndenyusers root\nallowgroups go-nas-admin", nil
+			return "permitrootlogin no\ndenyusers root\nallowgroups zslm-nas-admin", nil
 		case "/usr/sbin/useradd":
 			if !slices.Contains(args, noLogin) || !slices.Contains(args, "1970-01-02") {
 				t.Fatal("account starts open")
 			}
-			return "", os.WriteFile(m.path("/etc/passwd"), []byte("gna-rin:x:1100:1100:GoNAS-gna-rin:/home/gna-rin:/usr/sbin/nologin\n"), 0644)
+			return "", os.WriteFile(m.path("/etc/passwd"), []byte("gna-rin:x:1100:1100:ZslmNAS-gna-rin:/home/gna-rin:/usr/sbin/nologin\n"), 0644)
 		case "/usr/sbin/usermod":
 			sh := "/bin/bash"
 			if slices.Contains(args, "--lock") {
 				sh = noLogin
 			}
-			return "", os.WriteFile(m.path("/etc/passwd"), []byte("gna-rin:x:1100:1100:GoNAS-gna-rin:/home/gna-rin:"+sh+"\n"), 0644)
+			return "", os.WriteFile(m.path("/etc/passwd"), []byte("gna-rin:x:1100:1100:ZslmNAS-gna-rin:/home/gna-rin:"+sh+"\n"), 0644)
 		case "/usr/sbin/chpasswd":
 			b, _ := io.ReadAll(input)
 			m.stdin = string(b)
@@ -55,6 +56,11 @@ func harness(t *testing.T) *testMachine {
 			return "linux-image-amd64\tinstalled\t6.12\nfirmware-intel-graphics\tconfig-files\t2", nil
 		case systemctl:
 			return "inactive", nil
+		case aptCache:
+			if !slices.Contains(args, "Dir::Etc::sourcelist="+source) || !slices.Contains(args, "Dir::Etc::sourceparts=-") {
+				t.Fatal("foreign cache")
+			}
+			return m.policy, nil
 		case aptGet:
 			if !slices.Contains(args, "--no-remove") || !slices.Contains(args, "Dir::Etc::sourcelist="+source) || !slices.Contains(args, "Acquire::https::Verify-Peer=true") {
 				t.Fatal("uncontrolled source")
@@ -68,7 +74,7 @@ func harness(t *testing.T) *testMachine {
 		}
 		return "", nil
 	}
-	for k, v := range map[string]string{source: Sources, "/etc/ssh/sshd_config": "# Go NAS managed sshd v1\nPermitRootLogin no\n", "/etc/passwd": "root:x:0:0:root:/root:/bin/bash\n", "/proc/cpuinfo": "vendor_id: GenuineIntel", "/sys/bus/pci/devices/0000:00:0a.0/vendor": "0x10ec\n", "/sys/bus/pci/devices/0000:00:0a.0/class": "0x020000\n"} {
+	for k, v := range map[string]string{source: Sources, "/etc/ssh/sshd_config": "# ZSLM NAS managed sshd v1\nPermitRootLogin no\n", "/etc/passwd": "root:x:0:0:root:/root:/bin/bash\n", "/proc/cpuinfo": "vendor_id: GenuineIntel", "/sys/bus/pci/devices/0000:00:0a.0/vendor": "0x10ec\n", "/sys/bus/pci/devices/0000:00:0a.0/class": "0x020000\n"} {
 		if e := publicFile(m.path(k), []byte(v)); e != nil {
 			t.Fatal(e)
 		}
@@ -112,7 +118,7 @@ func TestManagedAdminLifecycle(t *testing.T) {
 	if id, e := m.lookup("rin"); e != nil || id.Enabled || id.Key != "" {
 		t.Error(id, e)
 	}
-	if _, e := os.Stat(m.path("/etc/go-nas/keys/gna-rin")); !errors.Is(e, os.ErrNotExist) {
+	if _, e := os.Stat(m.path("/etc/zslm-nas/keys/gna-rin")); !errors.Is(e, os.ErrNotExist) {
 		t.Fatal(e)
 	}
 	if err = m.identity(t.Context(), r); err != nil {
@@ -127,7 +133,7 @@ func TestAdminRefusalBeforeModification(t *testing.T) {
 		case "foreign":
 			os.WriteFile(m.path("/etc/passwd"), []byte("gna-rin:x:1000:1000::/home/gna-rin:/bin/bash\n"), 0644)
 		case "root-policy":
-			os.WriteFile(m.path("/etc/ssh/sshd_config"), []byte("# Go NAS managed sshd v1\nMatch all\nPermitRootLogin yes"), 0644)
+			os.WriteFile(m.path("/etc/ssh/sshd_config"), []byte("# ZSLM NAS managed sshd v1\nMatch all\nPermitRootLogin yes"), 0644)
 		case "password":
 			req.Secret = "abcde:11111111111"
 		case "name":
@@ -210,7 +216,7 @@ func TestProxyTransaction(t *testing.T) {
 	if e != nil || cfg.Download() != "http://proxy.lan:8888" {
 		t.Fatal(cfg, e)
 	}
-	aptPath := m.path("/etc/apt/apt.conf.d/90go-nas-proxy")
+	aptPath := m.path("/etc/apt/apt.conf.d/90zslm-nas-proxy")
 	expected, _ := os.ReadFile(aptPath)
 	if !strings.Contains(string(expected), `Acquire::https::Proxy "http://proxy.lan:8888/";`) {
 		t.Fatal(string(expected))
@@ -259,7 +265,7 @@ func TestInstallerSources(t *testing.T) {
 	if e != nil || !strings.Contains(string(b), "<<'SOURCES'\n"+Sources+"SOURCES\n") {
 		t.Fatal("installer source policy drift", e)
 	}
-	for _, required := range []string{"PermitRootLogin no", "AllowGroups go-nas-admin", "DenyUsers root", "AuthorizedKeysFile /etc/go-nas/keys/%u", "DisableForwarding yes", "visudo -cs", "sha256sum --check", "Acquire::https::Verify-Peer \"true\""} {
+	for _, required := range []string{"PermitRootLogin no", "AllowGroups zslm-nas-admin", "DenyUsers root", "AuthorizedKeysFile /etc/zslm-nas/keys/%u", "DisableForwarding yes", "visudo -cs", "sha256sum --check", "Acquire::https::Verify-Peer \"true\""} {
 		if !strings.Contains(string(b), required) {
 			t.Error("missing installer rule", required)
 		}
@@ -268,7 +274,7 @@ func TestInstallerSources(t *testing.T) {
 
 func TestPowerExcludesMaintenance(t *testing.T) {
 	m := harness(t)
-	if err := os.MkdirAll(m.path("/run/go-nas-agent"), 0755); err != nil {
+	if err := os.MkdirAll(m.path("/run/zslm-nas-agent"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.power(t.Context(), "reboot"); err == nil {
@@ -368,4 +374,64 @@ func TestHostFingerprint(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("")
+}
+
+func TestZFSImportPolicyBeforeUpgrade(t *testing.T) {
+	m := harness(t)
+	m.plan = "Inst zfsutils-linux (2.3.9-1 Debian:13.1/stable [amd64])\n"
+	blocked := func() {
+		t.Helper()
+		if m.ZFSRestricted() {
+			t.Fatal("accepted invalid local controls")
+		}
+		err := m.runUpdate(t.Context(), &Report{Kind: "upgrade"}, Default())
+		if err == nil || !strings.Contains(err.Error(), "ZFS") || m.plan == "" {
+			t.Fatalf("expected a refusal before package installation, got %v", err)
+		}
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	blocked()
+	gen := m.path(zfsGenerator)
+	must(os.MkdirAll(filepath.Dir(gen), 0755))
+	must(os.Symlink("/dev/null", gen))
+	path := ""
+	for _, unit := range zfsUnits {
+		blocked()
+		path = m.path("/etc/systemd/system/" + unit + ".service.d/90-zslm-nas.conf")
+		must(publicFile(path, []byte(zfsCondition)))
+	}
+	must(os.Chmod(filepath.Dir(path), 0775))
+	blocked()
+	must(os.Chmod(filepath.Dir(path), 0755))
+	must(os.Chmod(path, 0666))
+	blocked()
+	must(publicFile(path, []byte("[Unit]\n")))
+	blocked()
+	must(publicFile(path, []byte(zfsCondition)))
+	must(os.Rename(path, path+".other"))
+	must(os.Symlink(path+".other", path))
+	blocked()
+	must(os.Rename(path+".other", path))
+	override := filepath.Join(filepath.Dir(path), "99-override.conf")
+	must(publicFile(override, []byte("[Unit]\nConditionPathExists=\n")))
+	blocked()
+	must(os.Remove(override))
+	must(os.Remove(gen))
+	must(os.Symlink("/dev/zero", gen))
+	blocked()
+	must(os.Remove(gen))
+	must(os.Symlink("/dev/null", gen))
+	if !m.ZFSRestricted() {
+		t.Fatal("valid controls not recognized")
+	}
+	job := Report{Kind: "upgrade"}
+	must(m.runUpdate(t.Context(), &job, Default()))
+	if m.plan != "" || job.Changed != 1 {
+		t.Fatal("guarded upgrade did not run")
+	}
 }

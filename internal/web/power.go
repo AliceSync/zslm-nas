@@ -6,7 +6,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/AliceSync/go-nas/internal/host"
+	"github.com/AliceSync/zslm-nas/internal/host"
 )
 
 // A pending request may coexist with downloads of existing files, but must
@@ -16,9 +16,8 @@ func (s *Server) power(w http.ResponseWriter, r *http.Request, a session) (any, 
 		return nil, os.ErrPermission
 	}
 	var in struct {
-		Action   string `json:"action"`
-		Password string `json:"password"`
-		Confirm  string `json:"confirm"`
+		Action  string `json:"action"`
+		Confirm string `json:"confirm"`
 	}
 	if err := input(w, r, &in); err != nil {
 		return nil, err
@@ -29,7 +28,7 @@ func (s *Server) power(w http.ResponseWriter, r *http.Request, a session) (any, 
 	if in.Confirm != strings.ToUpper(in.Action) {
 		return nil, errors.New("请输入正确的电源确认短语")
 	}
-	if err := s.confirm(a, in.Password); err != nil {
+	if err := s.alive(a); err != nil {
 		return nil, err
 	}
 	if !s.writeGate.TryLock() {

@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/AliceSync/go-nas/internal/appliance"
+	"github.com/AliceSync/zslm-nas/internal/appliance"
 )
 
 // Keep only messages, never the administrator's identity, key, proxy or
@@ -38,7 +38,7 @@ func (m *maintenanceAlerts) record(st appliance.Status) {
 	if !st.Enrolled {
 		add("orange", "系统管理员尚未激活", "请在系统管理中完成账户激活。自动维护将在激活后开始。")
 	} else if st.Settings.Mode != "off" && st.Timer != "active" {
-		add("orange", "自动维护定时器未就绪", "请核对 go-nas-maintain.timer 和每日维护策略。")
+		add("orange", "自动维护定时器未就绪", "请核对 zslm-nas-maintain.timer 和每日维护策略。")
 	}
 	switch st.Report.Status {
 	case "error":
@@ -54,12 +54,15 @@ func (m *maintenanceAlerts) record(st appliance.Status) {
 	m.set(rows)
 }
 func (s *Server) watchMaintenance(ctx context.Context) {
-	tick := time.NewTicker(time.Minute)
+	tick := time.NewTicker(30 * time.Second)
 	defer tick.Stop()
 	for {
 		c, cancel := context.WithTimeout(ctx, 12*time.Second)
-		_, e := s.system(c, appliance.Request{Action: "monitor"})
+		st, e := s.system(c, appliance.Request{Action: "monitor"})
 		cancel()
+		if e == nil && st.Enrolled && st.Settings.Schedule.Releases && st.Settings.Schedule.Due(time.Now()) {
+			s.checkReleases(ctx, true)
+		}
 		if e != nil && ctx.Err() == nil {
 			s.maintenance.set([]alert{{"orange", "无法确认系统维护状态", "请在系统管理中核对主机代理与更新服务。", "system"}})
 		}

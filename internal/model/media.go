@@ -5,7 +5,7 @@ import (
 	"net/netip"
 	"slices"
 
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 // MediaGrant is an explicit, read-only export to selected LAN addresses.

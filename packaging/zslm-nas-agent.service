@@ -1,0 +1,35 @@
+[Unit]
+Description=ZSLM NAS constrained local storage and service agent
+Wants=systemd-udev-settle.service
+After=local-fs.target systemd-udev-settle.service systemd-modules-load.service zfs-load-module.service
+Before=zslm-nas.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+UMask=0022
+StateDirectory=zslm-nas-agent
+StateDirectoryMode=0700
+RuntimeDirectory=zslm-nas-agent
+RuntimeDirectoryMode=0755
+ExecStart=/usr/bin/zslm-nas agent
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=32min
+# The agent mounts validated arrays into the host namespace. Do not set
+# filesystem namespacing options such as PrivateTmp or ProtectSystem here.
+NoNewPrivileges=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=~@reboot @swap @obsolete
+SystemCallErrorNumber=EPERM
+LimitCORE=0
+TasksMax=160
+
+[Install]
+WantedBy=multi-user.target

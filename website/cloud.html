@@ -9,8 +9,8 @@
   <link rel="stylesheet" href="site.css">
   <script defer src="site.js"></script>
   <script defer src="releases.js"></script>
-  <meta name="description" content="在自己的 Linux 服务器上部署 Go NAS Server。通过单条加密隧道访问多台 NAS，各设备独立授权和登录。">
-  <title>Go NAS Server · 自建中继与远程访问</title>
+  <meta name="description" content="在自己的 Linux 服务器上部署 作死Nas Server。通过单条加密隧道访问多台 NAS，各设备独立授权和登录。">
+  <title>作死Nas Server · 自建中继与远程访问</title>
 </head>
 <body class="cloud">
 <a class="skip" href="#main">跳至正文</a>
@@ -19,7 +19,7 @@
   <div class="cloud-top">
     <div class="wrap start">
       <div>
-        <p class="eyebrow"><span class="sun"></span> Go NAS Server</p>
+        <p class="eyebrow"><span class="sun"></span> 作死Nas Server</p>
         <h1>一个入口，<br>连接自己的 NAS。</h1>
         <p class="lead">在你的服务器部署中继。每台 NAS 主动建立一条加密隧道，家中无需开放端口。访问者仍需登录目标 NAS。</p>
         <a class="button" href="#download">下载中继服务端 <span aria-hidden="true">↓</span></a>
@@ -49,7 +49,7 @@
         <div class="related"><a href="#deploy">安装步骤 ↓</a></div>
       </article>
     </div>
-    <p class="muted">只需在中继服务器安装。NAS 客户端已集成在 <a class="arrow" href="install.html">Go NAS 系统</a> 中。</p>
+    <p class="muted">只需在中继服务器安装。NAS 客户端已集成在 <a class="arrow" href="install.html">作死Nas 系统</a> 中。</p>
   </section>
   <div class="wrap manual">
     <aside aria-label="中继指南目录">
@@ -70,7 +70,7 @@
           <li><h3>准备独立入口</h3><p>把 <code>relay.example.net</code> 与 <code>*.nas.example.net</code> 指向同一台 Linux 服务器。开放 TCP 443，保持管理端口 9444 仅本机可用。前置设备须原样传递 TLS。</p></li>
           <li><h3>确认来源与架构</h3><p>核对 GitHub 仓库、发布记录、版本和独立可信渠道提供的 SHA-256。以下以 amd64 为例。将示例域名替换为自己的地址。</p>
             <div class="terminal"><span>校验压缩包</span><pre><code>v=<span data-version>@SERVER_VERSION@</span>
-name=go-nas-server-$v-linux-amd64
+name=zslm-nas-server-$v-linux-amd64
 sha256sum "$name.tar.gz"</code></pre></div>
           </li>
           <li><h3>解压并安装</h3><p>在支持 systemd 的服务器上执行。脚本会创建独立服务账户，安装完成后显示两枚证书指纹。</p>

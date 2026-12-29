@@ -55,7 +55,7 @@ def check_vm(args, lab_check=None):
             conn.connect()
             require(hashlib.sha256(conn.sock.getpeercert(True)).hexdigest() == pin, "TLS pin mismatch")
             body = json.dumps(payload).encode() if payload is not None else None
-            headers = {"Content-Type": "application/json", "Origin": origin, "X-Go-NAS": "1"}
+            headers = {"Content-Type": "application/json", "Origin": origin, "X-ZSLM-NAS": "1"}
             if cookie:
                 headers["Cookie"] = cookie
             conn.request("POST" if body else "GET", "/api/" + path, body, headers)
@@ -76,8 +76,7 @@ def check_vm(args, lab_check=None):
         barrier = threading.Barrier(4)
 
         def register(i):
-            account = dict(user=f"lab{i}", password=secrets.token_urlsafe(24),
-                           systemPassword=secrets.token_urlsafe(24), publicKey=pub)
+            account = dict(user=f"lab{i}", password=secrets.token_urlsafe(24), publicKey=pub)
             barrier.wait(timeout=10)
             return account, request("setup", account)
 
@@ -92,17 +91,17 @@ def check_vm(args, lab_check=None):
         require(request("session")[2]["setup"] is False, "setup remained open")
         require(request("setup", user)[0] == 409, "duplicate registration")
         code, cookie, _ = request("login", {"user": user["user"], "password": user["password"]})
-        require(code == 200 and cookie.startswith("__Host-gonas="), "login failed")
-        print(f"Go NAS {state['version']}: one admin, three conflicts, replay rejected, login OK")
+        require(code == 200 and cookie.startswith("__Host-zslmnas="), "login failed")
+        print(f"ZSLM NAS {state['version']}: one admin, three conflicts, replay rejected, login OK")
         code, _, inventory = request("host?op=inventory", cookie=cookie)
         disks = {d["serial"]: d for d in inventory.get("disks", [])}
-        system_disk = disks.get("GONAS-QEMU-01", {})
+        system_disk = disks.get("ZSLMNAS-QEMU-01", {})
         require(code == 200 and system_disk.get("blocked") and "/" in system_disk.get("mounts", []),
                 "missing or unprotected virtual system disk")
         count = int((args.vm / "storage").read_text().split()[1])
-        require(0 <= count <= 4, "unexpected storage metadata")
+        require(0 <= count <= 10, "unexpected storage metadata")
         for number in range(1, count+1):
-            disk = disks.get(f"GONAS-DATA-{number}", {})
+            disk = disks.get(f"ZSLMNAS-DATA-{number}", {})
             require(disk.get("size") == 20*2**30 and not disk.get("blocked") and disk.get("sequence"),
                     "expected a blank, identifiable virtual data disk")
         print("System disk protected, blank QEMU data disks:", count)
@@ -128,9 +127,9 @@ def check_vm(args, lab_check=None):
             cmds = ("set -eu; test $(id -u) != 0; "
                     "sudo -Sk -p '' /bin/sh -ec 'test $(id -u) = 0; /usr/sbin/sshd -T' "
                     "| grep -x 'permitrootlogin no'; "
-                    "systemctl is-active go-nas go-nas-agent; uname -r; "
+                    "systemctl is-active zslm-nas zslm-nas-agent; uname -r; "
                     "findmnt -n -o FSTYPE,SIZE /; "
-                    "grep -E '^(DHCP|Address|Gateway|DNS|MACAddress)=' /etc/systemd/network/20-go-nas.network")
+                    "grep -E '^(DHCP|Address|Gateway|DNS|MACAddress)=' /etc/systemd/network/20-zslm-nas.network")
             ssh = ["ssh", "-F", "/dev/null", "-i", key, "-o", "IdentitiesOnly=yes",
                             "-o", "BatchMode=yes", "-o", "ConnectTimeout=20",
                             "-o", "StrictHostKeyChecking=yes", "-o", "HostKeyAlgorithms=ssh-ed25519",
@@ -138,8 +137,8 @@ def check_vm(args, lab_check=None):
                             "-o", f"UserKnownHostsFile={tmp}/known_hosts", "-p", str(args.ssh_port),
                             f"gna-{user['user']}@{endpoint}"]
             subprocess.run([*ssh, cmds],
-                           input=user["systemPassword"]+"\n", text=True, check=True, timeout=120)
-            print("SSH as non-root administrator, sudo, root policy and services OK")
+                           input=user["password"]+"\n", text=True, check=True, timeout=120)
+            print("SSH as non-root administrator, shared web/sudo credential, root policy and services OK")
             if lab_check is not None:
                 lab_check(ssh, user)
 

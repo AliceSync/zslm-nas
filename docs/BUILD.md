@@ -34,23 +34,23 @@ go version
 ./scripts/check.sh
 ./scripts/build.sh dist/bin
 (cd dist/bin && sha256sum -c SHA256SUMS)
-./dist/bin/go-nas demo
+./dist/bin/zslm-nas demo
 ```
 
 在单人测试机打开 [127.0.0.1:9080](http://127.0.0.1:9080/)。按 Ctrl+C 退出。演示中的主机操作使用模拟数据。并发和桌面回归测试见[贡献指南](../CONTRIBUTING.md)。
 
-以下命令各自独立。每次选择新目录，成品附带 `SHA256SUMS`。
+以下命令各自独立。每次选择新目录，发行附件附带 `SHA256SUMS`。在 Git 工作树中，`dist.sh`、`release.sh` 和 `cloud/scripts/build.sh` 使用与源码包相同的文件清单。未跟踪文件不会进入发行包。新源码和截图要先用 `git add` 纳入，已跟踪文件取当前工作树内容。无 Git 元数据时请从新解压、已核验的源码目录构建。
 
 ```sh
 ./scripts/dist.sh installer dist/installer
 ./scripts/dist.sh full dist/full
 ./scripts/dist.sh source dist/source
-./scripts/build-site.sh dist/website AliceSync/go-nas
+./scripts/build-site.sh dist/website AliceSync/zslm-nas
 ```
 
 | 入口 | 产物 |
 | --- | --- |
-| `build.sh` | `go-nas`、`gnapp`、Debian 包、安装与检查脚本 |
+| `build.sh` | `zslm-nas`、`gnapp`、Debian 包、安装与检查脚本 |
 | `dist.sh installer` | 面向 Debian 13 的离线安装包，含程序、安装脚本、说明和许可证。安装时可能从 Debian 补齐依赖 |
 | `dist.sh full` | 安装包、可启动的图形 ISO 和压缩整盘镜像 |
 | `dist.sh source` | 不含 Git 元数据、构建缓存、测试盘或密钥的项目源码，含工作流和全部构建脚本 |
@@ -61,7 +61,7 @@ go version
 1. `release.sh` 生成安装包，`prepare-images.sh` 校验并取出同一份 Debian 包。`build-installer.sh` 生成 Go 图形安装器和本地 Noto 字形，复制许可说明。
 2. `tools/debian-mirror.py` 校验 Debian 13、更新与安全仓库的 InRelease 签名、发行版、日期、有效期、索引摘要和每个软件包的长度及 SHA-256。只在临时目录解析依赖。使用正式的 Debian 归档密钥环，禁止禁用签名或有效期检查。
 3. `qemu-builder.sh` 用已验证的软件包生成临时内核和内存文件系统。虚拟机没有网卡，仅挂载两份只读输入与一份临时虚拟盘。内核、引导程序、固件及系统包均取自 Debian。没有对宿主机执行分区或挂载操作。
-4. `build-images.sh` 在来宾内调用 `make-image.sh`。脚本在私有挂载空间中创建文件、生成 GPT、执行 debootstrap、应用安全更新、安装 Go NAS、清理机器标识与主机密钥并检查文件系统。
+4. `build-images.sh` 在来宾内调用 `make-image.sh`。脚本在私有挂载空间中创建文件、生成 GPT、执行 debootstrap、应用安全更新、安装 作死Nas、清理机器标识与主机密钥并检查文件系统。
 5. `make-iso.sh` 只读打开新的整盘文件，检查版本、内核和未初始化状态，将系统压成 SquashFS，加入图形安装器、内核及校验值。GRUB 生成兼容 BIOS 和 UEFI 的混合 ISO。引导时先校验系统内容。
 6. 关机后宿主用只读 `debugfs` 导出文件，重新比对来宾摘要，`pack-images.sh` 压缩整盘文件。运行 [QEMU 安装验证](QEMU.md) 后再[发行](RELEASE.md)。
 
@@ -72,20 +72,20 @@ go version
 在联网的可信工作站用普通账户建立私有目录。缓存与密钥环的绝对路径只用英文字母、数字、下划线、点、连字符和斜杠。此处要求本地已安装 `debootstrap`，不接受未签名镜像。分发缓存前先核对源与密钥环。
 
 ```sh
-cache="$HOME/go-nas-archive"
+cache="$HOME/zslm-nas-archive"
 mkdir -m700 "$cache"
 python3 -I tools/debian-mirror.py "$cache" --builder
 python3 -I tools/debian-mirror.py "$cache" --builder --verify-only
-GONAS_DEBIAN_MIRROR="file://$cache" ./scripts/dist.sh full dist/offline
+ZSLMNAS_DEBIAN_MIRROR="file://$cache" ./scripts/dist.sh full dist/offline
 ```
 
-`--plan` 只刷新和验证索引并估算依赖。`--use-indexes` 使用现有有效索引并补齐缺失包。`--verify-only` 禁止网络。离线构建仍检查索引有效期，过期时先联网刷新。更换密钥环可指定 `--keyring`，制镜对应 `GONAS_DEBIAN_KEYRING`。缓存不保存项目密钥。
+`--plan` 只刷新和验证索引并估算依赖。`--use-indexes` 使用现有有效索引并补齐缺失包。`--verify-only` 禁止网络。离线构建仍检查索引有效期，过期时先联网刷新。更换密钥环可指定 `--keyring`，制镜对应 `ZSLMNAS_DEBIAN_KEYRING`。缓存不保存项目密钥。
 
 | 环境变量 | 含义 |
 | --- | --- |
-| `GONAS_IMAGE_GIB` | 整盘容量，完整发行默认 16，支持 16 至 1024 GiB。ISO 安装到目标机时另按磁盘容量建分区 |
-| `GONAS_FIRMWARE` | 默认 `common`，包括 `firmware-iwlwifi`、`firmware-realtek`、`firmware-atheros`、`firmware-brcm80211`、`firmware-mediatek`。`none` 跳过这五个附加包，缓存时可用 `--no-firmware` |
-| `GONAS_VM_TCG=1` | 强制软件模拟 |
+| `ZSLMNAS_IMAGE_GIB` | 整盘容量，完整发行默认 16，支持 16 至 1024 GiB。ISO 安装到目标机时另按磁盘容量建分区 |
+| `ZSLMNAS_FIRMWARE` | 默认 `common`，包括 `firmware-iwlwifi`、`firmware-realtek`、`firmware-atheros`、`firmware-brcm80211`、`firmware-mediatek`。`none` 跳过这五个附加包，缓存时可用 `--no-firmware` |
+| `ZSLMNAS_VM_TCG=1` | 强制软件模拟 |
 | `TMPDIR` | 制镜临时盘目录。选用支持大文件、稀疏文件和执行权限的本地路径 |
 
 ### 分步制镜
@@ -109,7 +109,7 @@ GONAS_DEBIAN_MIRROR="file://$cache" ./scripts/dist.sh full dist/offline
 sudo apt-get install --no-install-recommends gdisk grub-pc-bin grub-efi-amd64-bin \
   grub2-common squashfs-tools mtools xorriso zstd util-linux fdisk dosfstools \
   mount initramfs-tools-core procps
-GONAS_BUILDER=debian ./scripts/dist.sh full dist/native
+ZSLMNAS_BUILDER=debian ./scripts/dist.sh full dist/native
 ```
 
 原生方式可指定同一份只读签名缓存。直接调用 `make-image.sh` 时必须传入可信 `.deb`、已核实的 64 位十六进制 SHA-256 和不存在的 `.img` 文件名。直接调用默认 48 GiB，`--serial` 额外启用串口控制台。

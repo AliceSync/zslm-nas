@@ -19,11 +19,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/AliceSync/go-nas/internal/host"
-	"github.com/AliceSync/go-nas/internal/local"
-	"github.com/AliceSync/go-nas/internal/model"
-	"github.com/AliceSync/go-nas/internal/secure"
-	"github.com/AliceSync/go-nas/internal/vault"
+	"github.com/AliceSync/zslm-nas/internal/host"
+	"github.com/AliceSync/zslm-nas/internal/local"
+	"github.com/AliceSync/zslm-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/vault"
 )
 
 type Item struct {

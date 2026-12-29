@@ -15,7 +15,7 @@ const serverPackages = {
 }
 
 function releaseFiles(repo, releases, server = false) {
-  const prefix = server ? 'go-nas-server-' : 'go-nas-'
+  const prefix = server ? 'zslm-nas-server-' : 'zslm-nas-'
   const kindSet = server ? serverPackages : packages
   const tag = server ? /^server-v(\d{1,9}\.\d{1,9}\.\d{1,9})$/ : /^v(\d{1,9}\.\d{1,9}\.\d{1,9})$/
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || repo.split('/').some(n => /^\.+$/.test(n))) return {}
@@ -25,9 +25,14 @@ function releaseFiles(repo, releases, server = false) {
     const match = typeof r.tag_name === 'string' && tag.exec(r.tag_name)
     if (!match) continue
     const version = match[1]
+    if (version.split('.').some(n=>n.length>1 && n[0]==='0')) continue
     const base = 'https://github.com/' + repo + '/releases/download/' + r.tag_name + '/'
-    const asset = name => r.assets.find(a => a && a.state === 'uploaded' && a.name === name &&
-      a.size > 0 && Number.isSafeInteger(a.size) && a.browser_download_url === base + name)
+    const asset = name => {
+      const matches = r.assets.filter(a => a && a.name === name)
+      const a = matches[0]
+      return matches.length === 1 && a.state === 'uploaded' && a.size > 0 && a.size < 2**31 &&
+        Number.isSafeInteger(a.size) && a.browser_download_url === base + name ? a : undefined
+    }
     if (!asset('SHA256SUMS')) continue
     if (server && !Object.values(kindSet).every(([suffix]) => asset(prefix + version + '-' + suffix))) continue
     for (const [kind, [suffix]] of Object.entries(kindSet)) {

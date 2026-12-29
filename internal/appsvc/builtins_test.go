@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/AliceSync/go-nas/gnapp"
+	"github.com/AliceSync/zslm-nas/gnapp"
 )
 
 func TestWatchKeepsOnlyAggregates(t *testing.T) {

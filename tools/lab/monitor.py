@@ -36,7 +36,21 @@ def console(directory):
             if "return" in response:
                 return response["return"]
         raise SystemExit("monitor disconnected")
+    def wait_for_shutdown(expected):
+        # -no-reboot makes both ACPI outcomes terminate the VM. The QMP
+        # reason distinguishes a guest reboot from an actual power-off.
+        client.settimeout(100)
+        for line in stream:
+            message = json.loads(line)
+            if message.get("event") == "SHUTDOWN":
+                reason = message["data"].get("reason")
+                if reason != expected:
+                    raise SystemExit(f"expected {expected}, got {reason}")
+                return
+        raise SystemExit("no guest shutdown event")
+
     call("qmp_capabilities")
+    call.wait_for_shutdown = wait_for_shutdown
     return call
 
 
@@ -48,6 +62,8 @@ def main():
     cmds.add_parser("powerdown", help="request orderly ACPI shutdown")
     cmds.add_parser("shot").add_argument("name", help="new .png inside the VM directory")
     cmds.add_parser("key").add_argument("keys", nargs="+", help="QEMU key names e.g. ret tab shift-tab")
+    finish = cmds.add_parser("finish", help="test the installer's final button and verify the guest exit")
+    finish.add_argument("choice", choices=("reboot", "off"))
     click = cmds.add_parser("click", help="click in 1024 × 768 installer coordinates")
     click.add_argument("x", type=int, choices=range(1024), metavar="X")
     click.add_argument("y", type=int, choices=range(768), metavar="Y")
@@ -62,11 +78,15 @@ def main():
             raise SystemExit("use a new PNG name without a directory")
         qmp("screendump", filename=args.name, format="png")
         print(Path(args.name).resolve())
-    elif args.command == "key":
-        for key in args.keys:
+    elif args.command in ("key", "finish"):
+        finish = args.command == "finish"
+        keys_to_send = (["ret"] if args.choice == "reboot" else ["left", "ret"]) if finish else args.keys
+        for key in keys_to_send:
             keys = [{"type": "qcode", "data": k} for k in key.split("-")]
             qmp("send-key", **{"keys": keys, "hold-time": 80})
             time.sleep(0.22)
+        if finish:
+            qmp.wait_for_shutdown("guest-reset" if args.choice == "reboot" else "guest-shutdown")
     elif args.command == "click":
         # The canvas is letterboxed in the guest's actual framebuffer.
         with tempfile.TemporaryDirectory(dir=".") as tmp:

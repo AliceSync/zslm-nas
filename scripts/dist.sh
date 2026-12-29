@@ -9,23 +9,25 @@ usage='usage: scripts/dist.sh installer|full|source NEW_OUTPUT_DIR'
 v=$(./scripts/version.sh)
 out=$(realpath -m -- "$2")
 mkdir -p -- "$(dirname -- "$out")"
-work=$(mktemp -d -- "$(dirname -- "$out")/.go-nas-dist.XXXXXXXX")
+work=$(mktemp -d -- "$(dirname -- "$out")/.zslm-nas-dist.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 mkdir "$work/release"
 if [[ $1 == source ]]; then
     ./scripts/source.sh "$work/release"
 else
+    . ./scripts/offline.sh
+    release_tree "$work"
     ./scripts/release.sh "$work/release"
     if [[ $1 == full ]]; then
         [[ $EUID != 0 ]] || { echo 'start dist.sh as an ordinary user' >&2; exit 1; }
         ./scripts/prepare-images.sh "$work/release" "$work/input"
-        case ${GONAS_BUILDER:-qemu} in
+        case ${ZSLMNAS_BUILDER:-qemu} in
             qemu) ./scripts/qemu-builder.sh "$work/input" "$work/output" ;;
             debian)
-                sudo -- env GONAS_IMAGE_GIB="${GONAS_IMAGE_GIB:-16}" \
-                    GONAS_DEBIAN_MIRROR="${GONAS_DEBIAN_MIRROR:-https://deb.debian.org/debian}" \
-                    GONAS_FIRMWARE="${GONAS_FIRMWARE:-common}" \
+                sudo -- env ZSLMNAS_IMAGE_GIB="${ZSLMNAS_IMAGE_GIB:-16}" \
+                    ZSLMNAS_DEBIAN_MIRROR="${ZSLMNAS_DEBIAN_MIRROR:-https://deb.debian.org/debian}" \
+                    ZSLMNAS_FIRMWARE="${ZSLMNAS_FIRMWARE:-common}" \
                     /bin/bash "$work/input/build-images.sh" "$work/output"
                 ;;
             github) ./tools/ci/builder.sh "$work" ;;
@@ -34,7 +36,7 @@ else
         ./scripts/pack-images.sh "$work/output" "$work/release"
     fi
     # Replace per-file release kit checksums with one mode-specific list.
-    rm -- "$work/release/go-nas-$v-install-amd64.tar.gz.sha256"
+    rm -- "$work/release/zslm-nas-$v-install-amd64.tar.gz.sha256"
 fi
 ./scripts/check-assets.sh --create "$1" "$v" "$work/release"
 mv -T -- "$work/release" "$out"

@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AliceSync/go-nas/internal/local"
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/local"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 func TestCappedOutputDrainsEntirePipe(t *testing.T) {
@@ -50,8 +50,8 @@ func TestReadOnlyHostControls(t *testing.T) {
 		command []string
 	}{
 		{Request{Op: "logs", Name: "cron.service"}, "recent\n", "recent\n", []string{journalctl, "--no-pager", "--quiet", "-n", "100", "--output=short-iso", "--unit", "cron.service"}},
-		{Request{Op: "plugin", Name: "dedup", Action: "status"}, "active\n", "active", []string{systemctl, "show", "--property=ActiveState", "--value", "go-nas-plugin@dedup.service"}},
-		{Request{Op: "plugin", Name: "verify", Action: "restart"}, "", "", []string{systemctl, "restart", "go-nas-plugin@verify.service"}},
+		{Request{Op: "plugin", Name: "dedup", Action: "status"}, "active\n", "active", []string{systemctl, "show", "--property=ActiveState", "--value", "zslm-nas-plugin@dedup.service"}},
+		{Request{Op: "plugin", Name: "verify", Action: "restart"}, "", "", []string{systemctl, "restart", "zslm-nas-plugin@verify.service"}},
 	} {
 		r.calls = nil
 		r.data = tc.data
@@ -76,6 +76,11 @@ func TestNewArrayMatchesExactMembersAndState(t *testing.T) {
 	a.Sync = "recover"
 	if !matches(a, p) {
 		t.Fatal("initial recovery should be permitted with all members present")
+	}
+	for _, stage := range []string{"formatted", "syncing", "ready"} {
+		if mountCandidate(Volume{Level: p.Level, Disks: p.Disks, UUID: a.UUID, Stage: stage}, a) == nil {
+			t.Fatal("initial RAID5 recovery may not publish", stage)
+		}
 	}
 	for _, alter := range []func(*Array){
 		func(a *Array) { a.Level = "raid6" },
@@ -147,7 +152,7 @@ func TestDomainActionUsesRecordedUUID(t *testing.T) {
 		_, e := m.Do(t.Context(), Request{Op: "vm", Name: guest.Name, Action: action, Confirm: phrase})
 		return e
 	}
-	if e := act("destroy", ""); e == nil || !reflect.DeepEqual(r.actions, [][]string{{"domuuid", "gonas-testvm"}}) {
+	if e := act("destroy", ""); e == nil || !reflect.DeepEqual(r.actions, [][]string{{"domuuid", "zslmnas-testvm"}}) {
 		t.Fatal("unverified identity", e, r.actions)
 	}
 	list, e := m.Do(t.Context(), Request{Op: "vms"})
@@ -155,7 +160,7 @@ func TestDomainActionUsesRecordedUUID(t *testing.T) {
 		t.Fatal(list, e)
 	}
 	r.id = guest.UUID
-	if e := act("shutdown", ""); e != nil || !reflect.DeepEqual(r.actions, [][]string{{"domuuid", "gonas-testvm"}, {"shutdown", guest.UUID}}) {
+	if e := act("shutdown", ""); e != nil || !reflect.DeepEqual(r.actions, [][]string{{"domuuid", "zslmnas-testvm"}, {"shutdown", guest.UUID}}) {
 		t.Fatal(e, r.actions)
 	}
 	if e := act("delete", "DELETE testvm"); e == nil || len(r.actions) != 2 {

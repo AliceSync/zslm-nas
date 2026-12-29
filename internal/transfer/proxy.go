@@ -6,7 +6,7 @@ import (
 	"net"
 	"net/http"
 
-	"github.com/AliceSync/go-nas/internal/netcfg"
+	"github.com/AliceSync/zslm-nas/internal/netcfg"
 )
 
 var errProxy = errors.New("无法建立代理隧道，请检查代理地址、证书和 CONNECT 权限")

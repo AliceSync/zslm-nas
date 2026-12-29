@@ -24,7 +24,7 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[2]
 MONITOR = ROOT / "tools/lab/monitor.py"
-DISKS = {"virtio": "vda", "sata": "sda", "nvme": "nvme0n1"}
+DISKS = {"virtio": "vda", "scsi": "sda", "sata": "sda", "nvme": "nvme0n1"}
 
 
 def require(condition, message):
@@ -60,12 +60,68 @@ def focused_disk(frame):
     return all(pixel(x, 208) == (17, 101, 214) for x in (415, 512, 845)) and pixel(379, 245) == (255, 255, 255)
 
 
+def verify_installed(disk, certificate):
+    """Read only the powered-off lab disk, without mounting it or reading private keys."""
+    require(disk.is_file() and not disk.is_symlink() and disk.stat().st_nlink == 1
+            and disk.stat().st_size == 24 * 2**30, "unexpected installed disk")
+    env = dict(os.environ, LC_ALL="C", PATH=os.environ["PATH"]+":/usr/sbin:/sbin")
+    table = json.loads(subprocess.check_output(["sfdisk", "--json", "disk.img"], cwd=disk.parent,
+                                                env=env, timeout=30))["partitiontable"]
+    parts = table["partitions"]
+    require(table["label"] == "gpt" and table["sectorsize"] == 512 and len(parts) == 3
+            and parts[2]["type"].upper() == "0FC63DAF-8483-4772-8E79-3D69D8477DE4",
+            "unexpected installed GPT")
+    image = "disk.img?offset="+str(int(parts[2]["start"])*512)
+
+    def inspect(cmd):
+        result = subprocess.run(["debugfs", "-R", cmd, image], cwd=disk.parent, env=env, text=True,
+                                capture_output=True, timeout=30, check=True)
+        require(result.stderr.startswith("debugfs ") and len(result.stderr.splitlines()) == 1,
+                "cannot inspect installed file metadata: "+cmd)
+        return result.stdout
+
+    users = {}
+    for line in inspect("cat /etc/passwd").splitlines():
+        name, _, uid, gid, *_ = line.split(":")
+        if name in ("zslm-nas", "zslm-nas-link"):
+            users[name] = int(uid), int(gid)
+    require(len(users) == 2 and all(uid > 0 and gid > 0 for uid, gid in users.values())
+            and users["zslm-nas"][0] != users["zslm-nas-link"][0], "invalid service accounts")
+
+    def private(path, owner, directory=True):
+        raw = inspect("stat "+path)
+        mode = re.search(r"Type:\s+(\w+)\s+Mode:\s+([0-7]+)", raw)
+        ids = re.search(r"User:\s+(\d+)\s+Group:\s+(\d+)", raw)
+        want = ("directory", 0o700) if directory else ("regular", 0o600)
+        require(mode and ids and (mode[1], int(mode[2], 8)) == want
+                and (int(ids[1]), int(ids[2])) == owner and "system.posix_acl_" not in raw,
+                "unexpected ownership, permissions or ACL: "+path)
+
+    private("/srv/zslm-nas/local/data", users["zslm-nas"])
+    private("/var/lib/zslm-nas", users["zslm-nas"])
+    private("/var/lib/zslm-nas-link", users["zslm-nas-link"])
+    private("/var/lib/zslm-nas-agent", (0, 0))
+    private("/var/lib/zslm-nas/key.pem", users["zslm-nas"], False)
+    private("/etc/ssh/ssh_host_ed25519_key", (0, 0), False)
+    require(ssl.PEM_cert_to_DER_cert(inspect("cat /var/lib/zslm-nas/cert.pem")) ==
+            ssl.PEM_cert_to_DER_cert(certificate), "served certificate does not match installed identity")
+    # SquashFS skips POSIX ACLs. Debian's systemd-tmpfiles reinstates the
+    # journal permissions on boot, separately from NAS directory grants.
+    journal = inspect("ea_list /var/log/journal")
+    require("system.posix_acl_access" in journal and "system.posix_acl_default" in journal,
+            "missing Debian journal ACLs after first boot")
+    print("OK offline service and data permissions, key modes, HTTPS identity and journal ACLs")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("iso", type=Path)
     p.add_argument("sha256", help="independently verified ISO SHA-256")
-    p.add_argument("--uefi-usb", action="store_true", help="UEFI USB instead of BIOS CD")
+    boot = p.add_mutually_exclusive_group()
+    boot.add_argument("--uefi-usb", action="store_true", help="UEFI USB instead of BIOS CD")
+    boot.add_argument("--uefi-cd", action="store_true", help="UEFI CD instead of BIOS CD")
     p.add_argument("--bus", choices=DISKS, default="virtio")
+    p.add_argument("--finish", choices=("reboot", "off"), default="reboot")
     p.add_argument("--screenshots", type=Path, help="new output directory for evidence")
     args = p.parse_args()
     require(os.geteuid() != 0 and not args.iso.is_symlink() and args.iso.is_file() and
@@ -77,7 +133,7 @@ def main():
     if args.screenshots:
         args.screenshots.mkdir(mode=0o700)
     version = subprocess.check_output([ROOT/"scripts/version.sh"], text=True).strip()
-    with tempfile.TemporaryDirectory(prefix="go-nas-smoke-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="zslm-nas-smoke-") as tmp:
         lab = Path(tmp)
         vm = lab/"vm"
         subprocess.run([ROOT/"scripts/build-installer.sh", lab/"ui"], check=True)
@@ -85,9 +141,9 @@ def main():
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
-        env = dict(os.environ, GONAS_VM_PORT=str(port), GONAS_VM_SSH="", GONAS_VM_DISPLAY="none",
-                   GONAS_VM_DATA="0", GONAS_VM_BUS=args.bus,
-                   GONAS_VM_FIRMWARE="uefi" if args.uefi_usb else "bios")
+        env = dict(os.environ, ZSLMNAS_VM_PORT=str(port), ZSLMNAS_VM_SSH="", ZSLMNAS_VM_DISPLAY="none",
+                   ZSLMNAS_VM_DATA="0", ZSLMNAS_VM_BUS=args.bus,
+                   ZSLMNAS_VM_FIRMWARE="uefi" if args.uefi_usb or args.uefi_cd else "bios")
 
         @contextlib.contextmanager
         def launch(mode):
@@ -109,7 +165,7 @@ def main():
 
         def monitor(*command):
             subprocess.run([sys.executable, "-I", MONITOR, vm, *command], check=True,
-                           timeout=30, stdout=subprocess.DEVNULL)
+                           timeout=115 if command[0] == "finish" else 30, stdout=subprocess.DEVNULL)
 
         def capture(name):
             path = vm/"screen.png"
@@ -163,7 +219,8 @@ def main():
             monitor("key", *DISKS[args.bus], "ret", "spc", "ret")
             expect("finish", 900)
             require(target.stat().st_blocks > 0, "system disk unchanged")
-            monitor("key", "ret")
+            monitor("finish", args.finish)
+            print("OK QMP verified installer", args.finish, flush=True)
         with launch("boot") as proc:
             deadline = time.monotonic()+360
             while time.monotonic() < deadline:
@@ -187,11 +244,12 @@ def main():
                             and state["managed"] is True and state["demo"] is False, "unexpected first boot")
                 time.sleep(4)
                 capture("first-boot")
-                print("OK installed Go NAS", version, "HTTPS ready for first registration", flush=True)
+                print("OK installed ZSLM NAS", version, "HTTPS ready for first registration", flush=True)
                 monitor("powerdown")
                 break
             else:
                 raise SystemExit("no HTTPS on first boot")
+        verify_installed(target, pem)
 
 
 if __name__ == "__main__":

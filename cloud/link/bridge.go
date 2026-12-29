@@ -11,15 +11,15 @@ import (
 	"os"
 	"time"
 
-	"github.com/AliceSync/go-nas/internal/local"
-	"github.com/AliceSync/go-nas/internal/netcfg"
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/local"
+	"github.com/AliceSync/zslm-nas/internal/netcfg"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 const (
-	ControlPath = "/run/go-nas-link/control.sock"
-	IngressPath = "/run/go-nas-plugins/relay.sock"
-	StateDir    = "/var/lib/go-nas-link"
+	ControlPath = "/run/zslm-nas-link/control.sock"
+	IngressPath = "/run/zslm-nas-plugins/relay.sock"
+	StateDir    = "/var/lib/zslm-nas-link"
 )
 
 type Message struct {

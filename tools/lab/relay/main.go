@@ -20,11 +20,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/AliceSync/go-nas/cloud/link"
-	"github.com/AliceSync/go-nas/cloud/protocol"
-	"github.com/AliceSync/go-nas/cloud/server"
-	"github.com/AliceSync/go-nas/internal/host"
-	"github.com/AliceSync/go-nas/internal/web"
+	"github.com/AliceSync/zslm-nas/cloud/link"
+	"github.com/AliceSync/zslm-nas/cloud/protocol"
+	"github.com/AliceSync/zslm-nas/cloud/server"
+	"github.com/AliceSync/zslm-nas/internal/host"
+	"github.com/AliceSync/zslm-nas/internal/web"
 )
 
 func listener(name string) (net.Listener, string, tls.Certificate) {
@@ -51,7 +51,7 @@ func run() error {
 	if os.Geteuid() == 0 {
 		return os.ErrPermission
 	}
-	dir, e := os.MkdirTemp("/tmp", "gonas-lab-")
+	dir, e := os.MkdirTemp("/tmp", "zslmnas-lab-")
 	if e != nil {
 		return e
 	}

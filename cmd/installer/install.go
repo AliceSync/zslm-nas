@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	live     = "/run/gnas"
+	live     = "/run/zslm-nas-installer"
 	target   = live + "/target"
 	pristine = live + "/pristine"
 	esp      = target + "/boot/efi"
@@ -32,12 +32,12 @@ func liveSource() (string, error) {
 	var st syscall.Stat_t
 	source := read(live + "/source")
 	cmd := " " + read("/proc/cmdline") + " "
-	if os.Getuid() != 0 || os.Getppid() != 1 || !strings.Contains(cmd, " boot=gonas ") ||
-		!strings.Contains(cmd, " init=/run/gnas/start ") || !majorMinor.MatchString(source) ||
+	if os.Getuid() != 0 || os.Getppid() != 1 || !strings.Contains(cmd, " boot=zslmnas ") ||
+		!strings.Contains(cmd, " init=/run/zslm-nas-installer/start ") || !majorMinor.MatchString(source) ||
 		syscall.Statfs("/", &root) != nil || root.Type != 0x73717368 || root.Flags&1 == 0 ||
 		syscall.Statfs(live+"/media", &media) != nil || media.Type != 0x9660 || media.Flags&1 == 0 ||
 		syscall.Stat(live+"/media", &st) != nil || number(st.Dev) != source {
-		return "", errors.New("仅允许从 Go NAS 安装介质启动")
+		return "", errors.New("仅允许从 作死Nas 安装介质启动")
 	}
 	return source, nil
 }
@@ -117,11 +117,11 @@ func (d disk) partition() error {
 			return err
 		}
 		if i == 2 {
-			if err := command("mkfs.fat", "-F32", "-n", "GO_NAS_EFI", d.part(2)); err != nil {
+			if err := command("mkfs.fat", "-F32", "-n", "ZSLMNAS_EFI", d.part(2)); err != nil {
 				return err
 			}
 		} else {
-			if err := command("mkfs.ext4", "-q", "-b", "4096", "-m", "2", "-L", "GONAS_SYSTEM", d.part(3)); err != nil {
+			if err := command("mkfs.ext4", "-q", "-b", "4096", "-m", "2", "-L", "ZSLMNAS_SYSTEM", d.part(3)); err != nil {
 				return err
 			}
 		}
@@ -203,7 +203,7 @@ func (d disk) populate(n network, stage func(int)) (result error) {
 	if err = command("grub-install", "--target=x86_64-efi", boot, "--efi-directory="+esp, "--no-nvram", "--no-uefi-secure-boot", "--removable"); err != nil {
 		return err
 	}
-	for _, name := range []string{esp + "/EFI/BOOT/BOOTX64.EFI", target + "/usr/bin/go-nas", target + "/boot/grub/i386-pc/core.img"} {
+	for _, name := range []string{esp + "/EFI/BOOT/BOOTX64.EFI", target + "/usr/bin/zslm-nas", target + "/boot/grub/i386-pc/core.img"} {
 		if st, err := os.Stat(name); err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
 			return errors.New("系统文件不完整")
 		}

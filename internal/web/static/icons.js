@@ -5,6 +5,7 @@ const shapes = {
   restore:'M8 8V4h12v12h-4M4 8h12v12H4z', refresh:'M20 10a8 8 0 10-1.8 7M20 4v6h-6',
   up:'M12 20V4m-6 6 6-6 6 6', down:'M12 4v16m-6-6 6 6 6-6', right:'M9 5l7 7-7 7', left:'M15 5l-7 7 7 7',
   chevron:'M6 9l6 6 6-6', check:'M4 12l5 5L20 6', circle:'M21 12a9 9 0 11-18 0 9 9 0 1118 0ZM8 12l3 3 5-6',
+  mail:'M3 5h18v14H3zM3 6l9 7 9-7',
   bell:'M4 17h16l-2-3V9a6 6 0 00-12 0v5l-2 3ZM10 20q2 2 4 0M12 2v1',
   wifi:'M2 8q10-9 20 0M5 12q7-6 14 0M8.5 15.5q3.5-3 7 0M12 19h.01',
   clock:'M21 12a9 9 0 11-18 0 9 9 0 1118 0ZM12 7v5l3 2', more:'M5 12h.01M12 12h.01M19 12h.01',
@@ -98,7 +99,10 @@ export function tile(id,size=52) {
     <path d="M3 27V17Q3 3 17 3H47Q61 3 61 17V27Q37 17 3 27Z" fill="#fff" opacity=".09"/>
     ${drawing.replaceAll('#front','#'+t+'front')}</svg>`
 }
-export function avatar(size=30){
+let avatarURL=''
+export function setAvatar(active){avatarURL=active?'/api/avatar?v='+Date.now():''}
+export function avatar(size=30,self=true){
+ if(self&&avatarURL)return `<img src="${avatarURL}" class="account-portrait" width="${size}" height="${size}" alt="">`
  return `<svg width="${size}" height="${size}" viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="24" fill="#7bd9fb"/>
  <path d="M7 26 9 9l12 7q4-1 7 0l11-7 2 17q4 17-17 17T7 26" fill="#fff9ee" stroke="#28486a" stroke-width="2.2" stroke-linejoin="round"/>
  <path d="M12 14l1 7 5-3m18-4-1 7-5-3" fill="#ffa69b"/><g fill="#263c5a"><ellipse cx="17" cy="28" rx="2" ry="3"/><ellipse cx="31" cy="28" rx="2" ry="3"/></g>

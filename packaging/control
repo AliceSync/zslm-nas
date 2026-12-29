@@ -1,4 +1,4 @@
-Package: go-nas
+Package: zslm-nas
 Version: @VERSION@
 Section: admin
 Priority: optional
@@ -6,7 +6,7 @@ Architecture: @ARCH@
 Maintainer: AliceSync <AliceSync@users.noreply.github.com>
 Depends: systemd (>= 257), adduser, init-system-helpers, util-linux (>= 2.40), mount, e2fsprogs, mdadm, openssh-client, ca-certificates
 Recommends: smartmontools, openssh-server, libvirt-daemon-system, libvirt-daemon-driver-qemu, libvirt-clients, qemu-system-x86
-Homepage: https://github.com/AliceSync/go-nas
+Homepage: https://zslm.org/
 Description: Local-first NAS management desktop for Debian 13
  Web file service with ACLs, SHA-256 checked downloads, isolated workers,
  a local store for signed GNAPP packages, WebDAV, DLNA, dedicated host

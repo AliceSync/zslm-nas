@@ -15,11 +15,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/AliceSync/go-nas/cloud/link"
-	"github.com/AliceSync/go-nas/cloud/protocol"
-	"github.com/AliceSync/go-nas/internal/local"
-	"github.com/AliceSync/go-nas/internal/netcfg"
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/cloud/link"
+	"github.com/AliceSync/zslm-nas/cloud/protocol"
+	"github.com/AliceSync/zslm-nas/internal/local"
+	"github.com/AliceSync/zslm-nas/internal/netcfg"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 type switches struct {
@@ -290,7 +290,7 @@ func (s *Server) checkRemote(w http.ResponseWriter, r *http.Request, l *remote) 
 	return true
 }
 
-const landing = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>晴海 · 远程访问</title><link rel="icon" href="/logo.svg" type="image/svg+xml"><style>body{font:16px system-ui;background:#eaf6ff url(/coast.png) center/cover;display:grid;place-items:center;min-height:100dvh;margin:0;color:#123653}main{padding:36px;border-radius:26px;background:#fffffff2;box-shadow:0 20px 60px #16456325}a{display:block;background:#176bdf;color:white;padding:12px;text-align:center;border-radius:13px;text-decoration:none}img{width:55px}</style><main><img src="/logo.svg" alt=""><h2>已到达你的 NAS</h2><p>请核对浏览器中的设备地址与证书。</p><a href="/">继续访问 Go NAS</a></main></html>`
+const landing = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>作死Nas · 远程访问</title><link rel="icon" href="/logo.svg" type="image/svg+xml"><style>body{font:16px system-ui;background:#eaf6ff url(/coast.png) center/cover;display:grid;place-items:center;min-height:100dvh;margin:0;color:#123653}main{padding:36px;border-radius:26px;background:#fffffff2;box-shadow:0 20px 60px #16456325}a{display:block;background:#176bdf;color:white;padding:12px;text-align:center;border-radius:13px;text-decoration:none}img{width:55px}</style><main><img src="/logo.svg" alt=""><h2>已到达你的 NAS</h2><p>请核对浏览器中的设备地址与证书。</p><a href="/">继续访问 作死Nas</a></main></html>`
 
 func (g *gateway) update(v entrance) error {
 	g.mu.Lock()
@@ -308,7 +308,7 @@ func (g *gateway) update(v entrance) error {
 func (g *gateway) command(ctx context.Context, c link.Command) (link.Status, error) {
 	st, err := g.control.Command(ctx, c)
 	if err != nil {
-		return st, errors.New("连接进程未响应，请检查 go-nas-link 服务")
+		return st, errors.New("连接进程未响应，请检查 zslm-nas-link 服务")
 	}
 	if st.Error != "" {
 		return st, errors.New(st.Error)
@@ -351,7 +351,7 @@ func (s *Server) remoteAPI(w http.ResponseWriter, r *http.Request, a session) (a
 			}
 			// Re-encode the parsed leaf only. A PEM input can contain other
 			// blocks (including a private key) and must never be returned.
-			w.Header().Set("Content-Disposition", `attachment; filename="go-nas-remote.crt"`)
+			w.Header().Set("Content-Disposition", `attachment; filename="zslm-nas-remote.crt"`)
 			w.Header().Set("Content-Type", "application/x-pem-file")
 			return nil, pem.Encode(w, &pem.Block{Type: "CERTIFICATE", Bytes: pair.Leaf.Raw})
 		}
@@ -362,22 +362,26 @@ func (s *Server) remoteAPI(w http.ResponseWriter, r *http.Request, a session) (a
 		return g.summary(state), nil
 	}
 	var in struct {
-		Command  link.Command `json:"command"`
-		Password string       `json:"password"`
-		OTP      string       `json:"otp"`
-		Address  string       `json:"address"`
-		Features switches     `json:"features"`
-		Cert     string       `json:"cert"`
-		Key      string       `json:"key"`
-		Generate bool         `json:"generate"`
+		Command   link.Command `json:"command"`
+		Challenge string       `json:"challenge"`
+		OTP       string       `json:"otp"`
+		Address   string       `json:"address"`
+		Features  switches     `json:"features"`
+		Cert      string       `json:"cert"`
+		Key       string       `json:"key"`
+		Generate  bool         `json:"generate"`
 	}
 	if e := secure.Decode(http.MaxBytesReader(w, r.Body, 96<<10), &in); e != nil {
 		return nil, errors.New("连接设置无效")
 	}
-	if e := s.confirm(a, in.Password); e != nil {
+	if e := s.alive(a); e != nil {
 		return nil, e
 	}
-	if s.store.Snapshot().Users[a.User].MFA != "" {
+	if s.store.Snapshot().Users[a.User].EmailOTP {
+		if !s.checkMail(a, "relay", in.Challenge, in.OTP) {
+			return nil, errAuth
+		}
+	} else if s.store.Snapshot().Users[a.User].MFA != "" {
 		if !s.auth.allow("remote-mfa:"+a.User, 8) || s.verifyOTP(a.User, in.OTP, a.Revision) != nil {
 			return nil, errAuth
 		}

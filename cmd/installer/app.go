@@ -43,6 +43,7 @@ type app struct {
 	notify        chan func()
 	message, busy string
 	done          bool
+	reboot        bool
 
 	interfaces []nic
 	profile    network
@@ -180,12 +181,18 @@ func (a *app) start() {
 				a.message = err.Error()
 				return
 			}
-			a.show(success, "exit")
+			a.show(success, "restart")
 		}
 	}()
 }
 
-func (a *app) off() { a.done = true }
+func (a *app) off() { a.done, a.reboot = true, false }
+
+func (a *app) restart() {
+	if a.page == success {
+		a.done, a.reboot = true, true
+	}
+}
 
 func (a *app) control(id string, x, y, w, h int, click func()) {
 	if a.busy != "" || click == nil {

@@ -33,7 +33,7 @@ export async function shares(w){
  }
  async function configure(){
   const users=policy.users.filter(u=>u.role!=='admin'&&!u.disabled)
-  if(!users.length){notice('请先创建一个成员或观察员并授予媒体目录的浏览和读取权限');return openApp('policy',{tab:'users'})}
+  if(!users.length){notice('请先创建一个用户并授予媒体目录的浏览和读取权限');return openApp('policy',{tab:'users'})}
   if(!status.interfaces?.length)throw Error('未找到在线且支持组播的私有 IPv4 网卡')
   const g=status.share||{}
   const options=Object.fromEntries(status.interfaces.map(v=>[v.host,`${v.name} · ${v.host} · ${v.network}`]))
@@ -44,7 +44,7 @@ export async function shares(w){
    pathField('只读共享目录','root',g.root||'')+
    hint('已授权设备可读取此身份能访问的所有子目录中的媒体文件。IP 可能被其他设备占用，传输不加密。','warning')+
    check('我已确认设备与局域网可信','review',false,'yes','required'),{
-    ready:bindPaths,pass:true,ok:'保存并启用',submit:x=>api('media',{revision:status.revision,password:x.password,share:{host:x.host,user:x.user,root:x.root,clients:x.clients.split(/[,\s，]+/).filter(Boolean)}})
+    ready:bindPaths,ok:'保存并启用',submit:x=>api('media',{revision:status.revision,share:{host:x.host,user:x.user,root:x.root,clients:x.clients.split(/[,\s，]+/).filter(Boolean)}})
    })
   if(answer){status=answer;draw();notice(answer.running?'媒体共享已启用':'媒体库配置已保存，请查看服务状态')}
  }
@@ -55,7 +55,7 @@ export async function shares(w){
   if(act==='configure')return configure()
   if(act==='disable'){
    const out=await dialog('停用 DLNA',hint('正在播放的设备会停止接收数据。原文件和文件权限保持不变。','warning'),{
-    pass:true,ok:'关闭共享',danger:true,submit:x=>api('media',{revision:status.revision,password:x.password,share:null})
+    ok:'关闭共享',danger:true,submit:x=>api('media',{revision:status.revision,share:null})
    })
    if(out){status=out;draw();notice('已关闭媒体共享')}
   }

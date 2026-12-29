@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 umask 022
 export LC_ALL=C
 out=${1:-dist/website}
-repo=${2:-${GITHUB_REPOSITORY:-AliceSync/go-nas}}
+repo=${2:-${GITHUB_REPOSITORY:-AliceSync/zslm-nas}}
 [[ $# -le 2 && $repo =~ ^[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*$ ]] || { echo 'expected owner/repository' >&2; exit 1; }
 [[ ! -e $out && ! -L $out ]] || { echo 'choose a new website directory' >&2; exit 1; }
 v=$(./scripts/version.sh)
@@ -20,5 +20,5 @@ for name in index install cloud; do
 done
 install -m644 website/{site.js,releases.js,site.css} LICENSE "$out/"
 install -m644 internal/web/static/{logo.svg,coast.png} \
-    docs/images/{desktop,store,linux-guest,install-disk,install-wifi,install-network,first-run,cloud-server,cloud-portal,cloud-remote,cloud-network}.png "$out/assets/"
+    docs/images/{desktop,storage,profile,notifications,system,store,linux-guest,install-disk,install-finish,install-wifi,install-network,console-login,first-run,cloud-server,cloud-portal,cloud-remote,cloud-network}.png "$out/assets/"
 printf 'Site %s · https://github.com/%s/releases\n' "$out" "$repo"

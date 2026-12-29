@@ -9,8 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AliceSync/go-nas/internal/model"
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/appliance"
+	"github.com/AliceSync/zslm-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 type publicUser struct {
@@ -27,7 +28,7 @@ func (s *Server) policyInfo() any {
 	data := s.store.Snapshot()
 	list := []publicUser{}
 	for k, u := range data.Users {
-		list = append(list, publicUser{u.Downloads, k, u.Role, u.Groups, u.Disabled, u.MFA != "", u.HasDAV(time.Now())})
+		list = append(list, publicUser{u.Downloads, k, u.Role, u.Groups, u.Disabled, u.MFA != "" || u.EmailOTP, u.HasDAV(time.Now())})
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
 	return map[string]any{"users": list, "groups": data.Groups, "rules": data.Rules, "revision": data.Revision}
@@ -44,14 +45,13 @@ func (s *Server) policy(w http.ResponseWriter, r *http.Request, a session) (any,
 		Groups      []string   `json:"groups"`
 		Disabled    bool       `json:"disabled"`
 		NewPassword string     `json:"newPassword"`
-		Password    string     `json:"password"`
 		Rule        model.Rule `json:"rule"`
 		Revision    uint64     `json:"revision"`
 	}
 	if e := input(w, r, &in); e != nil {
 		return nil, e
 	}
-	if e := s.confirm(a, in.Password); e != nil {
+	if e := s.alive(a); e != nil {
 		return nil, e
 	}
 	var paths []string
@@ -84,13 +84,18 @@ func (s *Server) policy(w http.ResponseWriter, r *http.Request, a session) (any,
 		case "removeGroup":
 			d.Groups = slices.DeleteFunc(d.Groups, func(v string) bool { return v == in.Name })
 		case "addUser":
+			if s.managed && in.Role == "admin" {
+				if _, err := appliance.Credentials(in.NewPassword, ""); err != nil {
+					return err
+				}
+			}
 			if in.Name == "root" {
 				return errors.New("root 为保留账户名")
 			}
 			if _, ok := d.Users[in.Name]; ok {
 				return os.ErrExist
 			}
-			d.Users[in.Name] = model.Account{Role: in.Role, Downloads: in.Downloads && in.Role == "member", Disabled: in.Disabled, Groups: in.Groups, Password: pw, Revision: 1}
+			d.Users[in.Name] = model.Account{Role: in.Role, PendingSSH: s.managed && in.Role == "admin" && !in.Disabled, Downloads: in.Downloads && in.Role == "member", Disabled: in.Disabled, Groups: in.Groups, Password: pw, Revision: 1}
 		case "revokeApps":
 			u, ok := d.Users[in.Name]
 			if !ok {
@@ -109,11 +114,13 @@ func (s *Server) policy(w http.ResponseWriter, r *http.Request, a session) (any,
 			if s.demo && in.Name == demoUser {
 				return os.ErrPermission
 			}
-			if s.managed && u.Role == "admin" && (in.Action == "updateUser" && (in.Disabled || in.Role != "admin") || in.Action == "resetPassword") {
-				if _, er := s.osCall(r.Context(), "revoke", in.Name); er != nil {
-					return er
+			if s.managed && u.Role == "admin" && in.Action == "resetPassword" {
+				if _, err := appliance.Credentials(in.NewPassword, ""); err != nil {
+					return err
 				}
 			}
+			revoke := s.managed && u.Role == "admin" && (in.Action == "resetPassword" ||
+				in.Action == "updateUser" && (in.Disabled || in.Role != "admin"))
 			if in.Action == "updateUser" {
 				u.Groups = in.Groups
 				if d.Media != nil && d.Media.User == in.Name && (in.Role == "admin" || in.Disabled) {
@@ -128,19 +135,39 @@ func (s *Server) policy(w http.ResponseWriter, r *http.Request, a session) (any,
 						}
 					}
 				}
+				if in.Role != "admin" || in.Disabled {
+					u.PendingSSH = false
+					u.SeparateSSH = false
+				} else if u.Disabled || u.Role != "admin" {
+					u.PendingSSH = s.managed
+					u.SeparateSSH = false
+				}
 				u.Role = in.Role
 				u.Downloads = in.Downloads && in.Role == "member"
 				u.Disabled = in.Disabled
 			} else if in.Action == "clearMFA" {
 				u.MFA = ""
+				u.EmailOTP = false
 				u.Recovery = nil
 				u.LastStep = 0
 			} else {
 				u.Password = pw
+				u.SeparateSSH = false
+				u.PendingSSH = s.managed && u.Role == "admin" && !u.Disabled
 			}
 			u.DAV = nil
 			u.Revision++
 			d.Users[in.Name] = u
+			if revoke {
+				// Once Linux sessions and keys are revoked, we cannot restore
+				// them. Reject invalid role/group changes before touching sshd.
+				if err := d.Validate(); err != nil {
+					return err
+				}
+				if _, err := s.osCall(r.Context(), "revoke", in.Name); err != nil {
+					return err
+				}
+			}
 		case "rule", "removeRule":
 			d.Rules = slices.DeleteFunc(d.Rules, func(x model.Rule) bool { return x.Subject == in.Rule.Subject && x.Path == in.Rule.Path })
 			if in.Action == "rule" {

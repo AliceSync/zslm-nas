@@ -3,6 +3,7 @@ package console
 
 import (
 	"bufio"
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -19,7 +20,7 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/AliceSync/go-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/model"
 )
 
 func ioctl(f *os.File, code uintptr, arg unsafe.Pointer) error {
@@ -95,15 +96,15 @@ func hostKeys(dir string) (string, error) {
 	}
 	return keys.String(), nil
 }
-func sshArgs(name, pin string) []string {
+func sshArgs(name, pin, identity string) []string {
 	return []string{"-F", "/dev/null", "-tt", "-p", "22",
 		"-o", "UserKnownHostsFile=" + pin, "-o", "GlobalKnownHostsFile=/dev/null",
 		"-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no",
 		"-o", "EnableEscapeCommandline=no", "-o", "EscapeChar=none",
 		"-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no", "-o", "ForwardX11=no",
-		"-o", "PermitLocalCommand=no", "-o", "IdentityAgent=none", "-o", "PubkeyAuthentication=no",
-		"-o", "PreferredAuthentications=keyboard-interactive,password",
-		"-o", "NumberOfPasswordPrompts=2", "-o", "ConnectTimeout=10",
+		"-o", "PermitLocalCommand=no", "-o", "IdentityAgent=none", "-i", identity,
+		"-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "PreferredAuthentications=publickey",
+		"-o", "PasswordAuthentication=no", "-o", "ConnectTimeout=10",
 		"-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=3",
 		"-l", name, "127.0.0.1"}
 }
@@ -134,7 +135,7 @@ func localLogin(name string, passwd, shells []byte, self int) bool {
 	return false
 }
 
-func SSH(name, dir string, cols, rows int) (io.ReadWriteCloser, error) {
+func SSH(ctx context.Context, name string, cols, rows int, authorize func(string) error) (io.ReadWriteCloser, error) {
 	if !model.Name(name) || name == "root" {
 		return nil, errors.New("只允许本机普通 Linux 账户")
 	}
@@ -147,25 +148,37 @@ func SSH(name, dir string, cols, rows int) (io.ReadWriteCloser, error) {
 	if e != nil {
 		return nil, e
 	}
-	f, e := os.CreateTemp(dir, "ssh-known-")
+	if authorize == nil {
+		return nil, os.ErrPermission
+	}
+	dir, e := os.MkdirTemp("/run/zslm-nas-plugins", "console-")
 	if e != nil {
-		return nil, e
-	}
-	if _, e = f.WriteString(keys); e != nil {
-		f.Close()
-		os.Remove(f.Name())
-		return nil, e
-	}
-	if e = f.Close(); e != nil {
-		os.Remove(f.Name())
 		return nil, e
 	}
 	cleanup := true
 	defer func() {
 		if cleanup {
-			os.Remove(f.Name())
+			os.RemoveAll(dir)
 		}
 	}()
+	pin, key := filepath.Join(dir, "known_hosts"), filepath.Join(dir, "login")
+	if e = os.WriteFile(pin, []byte(keys), 0600); e != nil {
+		return nil, e
+	}
+	gen, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	keygen := exec.CommandContext(gen, "/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "web-terminal", "-f", key)
+	keygen.Env = []string{"HOME=/nonexistent", "LANG=C", "PATH=/usr/bin:/bin"}
+	if e = keygen.Run(); e != nil {
+		return nil, errors.New("无法生成终端临时身份")
+	}
+	pub, e := os.ReadFile(key + ".pub")
+	if e != nil {
+		return nil, e
+	}
+	if e = authorize(strings.TrimSpace(string(pub))); e != nil {
+		return nil, e
+	}
 	master, slave, e := pty()
 	if e != nil {
 		return nil, e
@@ -176,7 +189,7 @@ func SSH(name, dir string, cols, rows int) (io.ReadWriteCloser, error) {
 		master.Close()
 		return nil, e
 	}
-	c := exec.Command("/usr/bin/ssh", sshArgs(name, f.Name())...)
+	c := exec.Command("/usr/bin/ssh", sshArgs(name, pin, key)...)
 	c.Dir = "/"
 	c.Env = []string{"PATH=/usr/bin:/bin", "HOME=/nonexistent", "LANG=C.UTF-8", "TERM=xterm-256color", "SSH_ASKPASS_REQUIRE=never"}
 	c.Stdin = slave
@@ -189,7 +202,13 @@ func SSH(name, dir string, cols, rows int) (io.ReadWriteCloser, error) {
 	}
 	t.proc = c.Process
 	cleanup = false
-	go func() { c.Wait(); os.Remove(f.Name()) }()
+	expiry := time.AfterFunc(30*time.Second, func() { os.RemoveAll(dir) })
+	go func() {
+		c.Wait()
+		if expiry.Stop() {
+			os.RemoveAll(dir)
+		}
+	}()
 	return t, nil
 }
 
@@ -199,8 +218,8 @@ func Demo() io.ReadWriteCloser {
 	go func() {
 		defer b.Close()
 		r := bufio.NewReader(b)
-		prompt := func() { io.WriteString(b, "\x1b[36mguest@harumi\x1b[0m:~$ ") }
-		io.WriteString(b, "Go NAS · 离线演示终端\r\n仅支持 help、date、whoami、ls、clear、exit。没有连接主机。\r\n")
+		prompt := func() { io.WriteString(b, "\x1b[36mguest@zslm\x1b[0m:~$ ") }
+		io.WriteString(b, "作死Nas · 离线演示终端\r\n仅支持 help、date、whoami、ls、clear、exit。没有连接主机。\r\n")
 		prompt()
 		line := []rune{}
 		for {

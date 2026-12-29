@@ -9,8 +9,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/AliceSync/go-nas/gnapp"
-	"github.com/AliceSync/go-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/gnapp"
+	"github.com/AliceSync/zslm-nas/internal/model"
 )
 
 // A personal record belongs to a stable web account and app ID, independently
@@ -27,9 +27,14 @@ func stateID(id, user string) string {
 	return gnapp.Hash([]byte(id + "\x00" + user))
 }
 
-func (m *Manager) personalRecord(id, user string) (Personal, error) {
+func (m *Manager) personalRecord(id, user string, loc Location) (Personal, error) {
 	key := stateID(id, user)
-	st, e := os.Lstat(m.path("state", key))
+	dir, e := m.dirFor(id, loc, false, false)
+	if e != nil {
+		return Personal{}, e
+	}
+	defer dir.Close()
+	st, e := dir.stat(key)
 	if e != nil {
 		return Personal{}, e
 	}
@@ -64,7 +69,7 @@ func (m *Manager) personal(ctx context.Context, s registry, r Request) (Reply, e
 			if err := ctx.Err(); err != nil {
 				return Reply{}, err
 			}
-			v, e := m.personalRecord(id, r.User)
+			v, e := m.personalRecord(id, r.User, s.Locations[id])
 			if errors.Is(e, os.ErrNotExist) {
 				continue
 			}
@@ -80,15 +85,20 @@ func (m *Manager) personal(ctx context.Context, s registry, r Request) (Reply, e
 	if !slices.Contains(ids, r.ID) || !hashOK(r.Digest) {
 		return Reply{}, os.ErrPermission
 	}
-	v, e := m.personalRecord(r.ID, r.User)
+	v, e := m.personalRecord(r.ID, r.User, s.Locations[r.ID])
 	if e != nil || v.Revision != r.Digest || v.Bytes == 0 {
 		return Reply{}, errDigest
 	}
 	key := stateID(r.ID, r.User)
-	file := m.path("state", key)
+	dir, e := m.dirFor(r.ID, s.Locations[r.ID], false, false)
+	if e != nil {
+		return Reply{}, e
+	}
+	defer dir.Close()
+	file := dir.path(key)
 	switch r.Action {
 	case "exportData":
-		b, e := os.ReadFile(file)
+		b, e := dir.load(key)
 		if e != nil || int64(len(b)) != v.Bytes {
 			return Reply{}, errDigest
 		}
@@ -100,11 +110,6 @@ func (m *Manager) personal(ctx context.Context, s registry, r Request) (Reply, e
 		if e = m.stopOwner(ctx, r.ID, key); e != nil {
 			return Reply{}, e
 		}
-		dir, e := os.Open(m.path("state"))
-		if e != nil {
-			return Reply{}, e
-		}
-		defer dir.Close()
 		if e = os.Remove(file); e != nil {
 			return Reply{}, e
 		}

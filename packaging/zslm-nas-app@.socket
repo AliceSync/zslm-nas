@@ -1,0 +1,14 @@
+[Unit]
+Description=ZSLM NAS isolated application endpoint %i
+PartOf=zslm-nas-agent.service
+After=zslm-nas-agent.service
+
+[Socket]
+ListenStream=/run/zslm-nas-agent/apps/%i.sock
+DirectoryMode=0700
+SocketMode=0600
+Accept=no
+Service=zslm-nas-app@%i.service
+RemoveOnStop=yes
+Backlog=4
+FlushPending=yes

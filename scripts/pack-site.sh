@@ -8,11 +8,11 @@ umask 022
     { echo 'usage: scripts/pack-site.sh NEW_OUTPUT_DIR [owner/repo]' >&2; exit 1; }
 out=$(realpath -m -- "$1")
 mkdir -p -- "$(dirname -- "$out")"
-tmp=$(mktemp -d -- "$(dirname -- "$out")/.go-nas-dist.XXXXXXXX")
+tmp=$(mktemp -d -- "$(dirname -- "$out")/.zslm-nas-dist.XXXXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
-./scripts/build-site.sh "$tmp/website" "${2:-${GITHUB_REPOSITORY:-AliceSync/go-nas}}"
-name=go-nas-$(./scripts/version.sh)-website.tar.gz
+./scripts/build-site.sh "$tmp/website" "${2:-${GITHUB_REPOSITORY:-AliceSync/zslm-nas}}"
+name=zslm-nas-$(./scripts/version.sh)-website.tar.gz
 mkdir "$tmp/upload"
 tar --sort=name --format=gnu --numeric-owner --owner=0 --group=0 \
     --mtime="@${SOURCE_DATE_EPOCH:-1798416000}" -C "$tmp" -cf - website |

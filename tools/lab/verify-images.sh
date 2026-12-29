@@ -18,9 +18,9 @@ trap 'rm -rf -- "$tmp"' EXIT
 trap 'exit 1' INT TERM HUP
 tmp=$(realpath -e -- "$tmp")
 cd "$tmp"
-kit=go-nas-$v-install-amd64
-tar -xOzf "$assets/$kit.tar.gz" "$kit/go-nas_${v}_amd64.deb" >package.deb
-[[ $(dpkg-deb -f package.deb Package) == go-nas && $(dpkg-deb -f package.deb Version) == "$v" ]]
+kit=zslm-nas-$v-install-amd64
+tar -xOzf "$assets/$kit.tar.gz" "$kit/zslm-nas_${v}_amd64.deb" >package.deb
+[[ $(dpkg-deb -f package.deb Package) == zslm-nas && $(dpkg-deb -f package.deb Version) == "$v" ]]
 dpkg-deb --fsys-tarfile package.deb >package.tar
 # Only extract selected regular files. The media are never booted or modified.
 extract=()
@@ -33,7 +33,7 @@ for arch in BIOS UEFI; do grep -Eq "^El Torito boot img +: +[0-9]+ +$arch +y" la
 grep -Eq 'System area summary:.*MBR.*GPT' layout
 cmp LICENSE "$repo/LICENSE"
 [[ $(cat VERSION) == "$v" && -s DEBIAN-SOURCES ]]
-grep -Fxq $'go-nas\t'"$v" DEBIAN-PACKAGES
+grep -Fxq $'zslm-nas\t'"$v" DEBIAN-PACKAGES
 unsquashfs -lln system.squashfs >root.list
 initrd=$(awk '$(NF-2)=="squashfs-root/initrd.img" && $(NF-1)=="->" {print $NF}' root.list)
 [[ $initrd =~ ^boot/initrd.img-[0-9a-z.+-]+-amd64$ ]]
@@ -44,12 +44,12 @@ size=$(stat -c '%s' base.initrd)
 ((size>0))
 cmp -n "$size" initrd base.initrd
 tail -c "+$((size+1))" initrd | gzip -dc >installer.cpio
-cpio --quiet -i --to-stdout gonas/system.sha256 <installer.cpio >embedded
+cpio --quiet -i --to-stdout zslmnas/system.sha256 <installer.cpio >embedded
 sha256sum system.squashfs | cmp - embedded
-cpio --quiet -i --to-stdout gonas/start <installer.cpio | cmp - "$repo/installer/start"
-cpio --quiet -i --to-stdout scripts/gonas <installer.cpio | cmp - "$repo/installer/initramfs/gonas"
+cpio --quiet -i --to-stdout zslmnas/start <installer.cpio | cmp - "$repo/installer/start"
+cpio --quiet -i --to-stdout scripts/zslmnas <installer.cpio | cmp - "$repo/installer/initramfs/zslmnas"
 echo 'OK BIOS, UEFI, hybrid ISO, kernel, initramfs, embedded SquashFS digest'
-xz -dc -- "$assets/go-nas-$v-disk-amd64.img.xz" | cp --sparse=always /dev/stdin disk.img
+xz -dc -- "$assets/zslm-nas-$v-disk-amd64.img.xz" | cp --sparse=always /dev/stdin disk.img
 offset=$(sfdisk --json disk.img | python3 -I -c '
 import json, sys
 table = json.load(sys.stdin)["partitiontable"]
@@ -65,16 +65,21 @@ from_disk() {
     debugfs -R "$1" "$disk" 2>debug
     if grep -qv '^debugfs ' debug; then cat debug >&2; exit 1; fi
 }
-for path in usr/bin/go-nas usr/bin/gnapp usr/share/doc/go-nas/DEBIAN-{PACKAGES,SOURCES} \
-            usr/lib/systemd/system/go-nas{,-net,-agent,-link}.service \
-            etc/apt/sources.list.d/go-nas.sources etc/ssh/sshd_config etc/fstab "$kernel" "$initrd"; do
+grep -Fq 'squashfs-root/etc/systemd/system-generators/zfs-mount-generator -> /dev/null' root.list
+from_disk 'stat /etc/systemd/system-generators/zfs-mount-generator' >generator
+grep -Fq 'Fast link dest: "/dev/null"' generator
+for path in usr/bin/zslm-nas usr/bin/gnapp usr/share/doc/zslm-nas/DEBIAN-{PACKAGES,SOURCES} \
+            usr/lib/systemd/system/zslm-nas{,-net,-agent,-link}.service \
+            etc/systemd/system/{zfs-import-cache,zfs-import-scan,zfs-mount,zfs-mount@,zfs-share}.service.d/90-zslm-nas.conf \
+            usr/lib/zslm-nas/tty1.conf etc/apt/sources.list.d/zslm-nas.sources etc/ssh/sshd_config etc/fstab "$kernel" "$initrd"; do
     unsquashfs -cat system.squashfs "$path" >copy
     test -s copy
     from_disk "cat /$path" | cmp - copy
     case "$path" in
-        usr/bin/*|usr/lib/systemd/system/*) tar -xOf package.tar "./$path" | cmp - copy ;;
+        usr/bin/*|usr/lib/zslm-nas/tty1.conf|usr/lib/systemd/system/*) tar -xOf package.tar "./$path" | cmp - copy ;;
         usr/share/doc/*) cmp "${path##*/}" copy ;;
-        etc/ssh/sshd_config) grep -Fxq 'PermitRootLogin no' copy ;;
+        etc/ssh/sshd_config) grep -Fxq 'PermitRootLogin no' copy; grep -Fxq 'PrintMotd no' copy ;;
+        etc/systemd/*) printf '[Unit]\nConditionPathExists=!/etc/zslm-nas/appliance\n' | cmp - copy ;;
         etc/apt/*)
             grep -Fxq 'URIs: https://deb.debian.org/debian' copy
             grep -Fxq 'URIs: https://security.debian.org/debian-security' copy ;;
@@ -84,13 +89,13 @@ from_disk "cat /etc/machine-id" >id
 test ! -s id
 unsquashfs -cat system.squashfs etc/machine-id | cmp - id
 from_disk 'ls -p /etc/ssh' >identity
-from_disk 'ls -p /var/lib/go-nas' >>identity
-from_disk 'ls -p /var/lib/go-nas-link' >>identity
-from_disk 'ls -p /var/lib/go-nas-agent' >>identity
+from_disk 'ls -p /var/lib/zslm-nas' >>identity
+from_disk 'ls -p /var/lib/zslm-nas-link' >>identity
+from_disk 'ls -p /var/lib/zslm-nas-agent' >>identity
 for file in identity root.list; do
     if grep -E '/(ssh_host_[^ /]+|policy\.json(\.initialized)?|bootstrap\.key|cert\.pem|key\.pem|device\.key|connection\.box|remote\.json|netprofile\.json|network-trial\.json)(/|$)' "$file"; then
         echo 'unexpected machine identity or enrollment state' >&2
         exit 1
     fi
 done
-echo "OK Go NAS $v package, ISO and GPT disk match, machine is unclaimed"
+echo "OK ZSLM NAS $v package, ISO and GPT disk match, ZFS import controls in place, machine is unclaimed"

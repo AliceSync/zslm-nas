@@ -6,16 +6,16 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/AliceSync/go-nas/internal/market"
-	"github.com/AliceSync/go-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/market"
+	"github.com/AliceSync/zslm-nas/internal/model"
 )
 
 func TestManagedEnrollmentStoreAndGrants(t *testing.T) {
 	s, ts, b := fixture(t, false)
 	s.managed = true
-	req := credential{User: "tester", Password: testPW, SystemPassword: testPW}
+	req := credential{User: "tester", Password: testPW, SystemPassword: "short"}
 	b.call(400, "POST", "/api/setup", req)
-	req.SystemPassword = "independent temporary passphrase"
+	req.SystemPassword = ""
 	data := parse(t, b.call(200, "POST", "/api/setup", req))
 	b.csrf = data["csrf"].(string)
 	if data["ssh"] != "gna-tester" || data["systemError"] != nil {
@@ -24,20 +24,20 @@ func TestManagedEnrollmentStoreAndGrants(t *testing.T) {
 	if !parse(t, b.call(200, "GET", "/api/system?view=identity", nil))["activated"].(bool) {
 		t.Fatal("not activated")
 	}
-	b.call(403, "POST", "/api/console", map[string]string{"kind": "ssh", "name": "another", "password": testPW})
+	b.call(403, "POST", "/api/console", map[string]string{"kind": "ssh", "name": "another"})
 	b.call(403, "POST", "/api/host", map[string]any{"request": map[string]any{"op": "market", "market": map[string]string{"action": "list"}}})
 	b.call(403, "POST", "/api/host", map[string]any{"request": map[string]any{"op": "appliance", "system": map[string]string{"action": "check"}}})
-	b.call(200, "POST", "/api/policy", map[string]any{"action": "addUser", "name": "read", "role": "observer", "newPassword": testPW, "password": testPW, "revision": s.store.Snapshot().Revision})
+	b.call(200, "POST", "/api/policy", map[string]any{"action": "addUser", "name": "read", "role": "member", "newPassword": testPW, "revision": s.store.Snapshot().Revision})
 	other := makeBrowser(t, ts)
 	other.csrf = parse(t, other.call(200, "POST", "/api/login", credential{User: "read", Password: testPW}))["csrf"].(string)
 	for _, p := range []string{"system", "system?view=packages", "policy", "media", "host?op=inventory", "plugins", "downloads"} {
 		other.call(403, "GET", "/api/"+p, nil)
 	}
-	other.call(403, "POST", "/api/power", map[string]string{"action": "reboot", "password": testPW, "confirm": "REBOOT"})
-	b.call(400, "POST", "/api/power", map[string]string{"action": "reboot", "password": testPW, "confirm": "POWEROFF"})
+	other.call(403, "POST", "/api/power", map[string]string{"action": "reboot", "confirm": "REBOOT"})
+	b.call(400, "POST", "/api/power", map[string]string{"action": "reboot", "confirm": "POWEROFF"})
 	b.call(403, "POST", "/api/host", map[string]any{"request": map[string]string{"op": "power", "action": "reboot", "confirm": "REBOOT"}})
 	s.writeGate.RLock()
-	b.call(400, "POST", "/api/power", map[string]string{"action": "reboot", "password": testPW, "confirm": "REBOOT"})
+	b.call(400, "POST", "/api/power", map[string]string{"action": "reboot", "confirm": "REBOOT"})
 	s.writeGate.RUnlock()
 	other.call(403, "POST", "/api/store", storeChange{Action: "install"})
 	inventory := parse(t, b.call(200, "GET", "/api/system?view=packages", nil))
@@ -50,7 +50,7 @@ func TestManagedEnrollmentStoreAndGrants(t *testing.T) {
 		t.Fatal("missing update notice")
 	}
 	if _, ok := parse(t, other.call(200, "GET", "/api/overview", nil))["alerts"]; ok {
-		t.Fatal("published admin notices to observer")
+		t.Fatal("published admin notices to member")
 	}
 	list := func(b *browser) storeInfo {
 		var st storeInfo
@@ -66,7 +66,7 @@ func TestManagedEnrollmentStoreAndGrants(t *testing.T) {
 		}
 	}
 	id := "gn-notes"
-	change := storeChange{Action: "install", ID: id, Digest: digest, Password: testPW, Confirm: "INSTALL " + id}
+	change := storeChange{Action: "install", ID: id, Digest: digest, Grant: model.AppGrant{Private: "write"}}
 	b.call(200, "POST", "/api/store", change)
 	act := appAction{ID: id, Digest: digest, Action: "open"}
 	b.call(400, "POST", "/api/apps", act)
@@ -82,7 +82,7 @@ func TestManagedEnrollmentStoreAndGrants(t *testing.T) {
 	}
 	change.Action = "grant"
 	change.Revision = list(b).Revision
-	change.Grant = model.AppGrant{Users: []string{"read"}, Output: "/local", Read: true, Source: "/local"}
+	change.Grant = model.AppGrant{Private: "write", Users: []string{"read"}, Output: "/local", Read: true, Source: "/local"}
 	b.call(400, "POST", "/api/store", change)
 	change.Grant.Read = false
 	change.Grant.Source = ""
@@ -122,7 +122,7 @@ func TestManagedEnrollmentStoreAndGrants(t *testing.T) {
 		t.Fatal("expected own record")
 	}
 	record := records(b)[0]
-	personal := map[string]string{"action": "exportData", "password": testPW, "id": id, "revision": record.Revision}
+	personal := map[string]string{"action": "exportData", "id": id, "revision": record.Revision}
 	exported := parse(t, b.call(200, "POST", "/api/app-data", personal))
 	buf, e := base64.StdEncoding.DecodeString(exported["data"].(string))
 	if e != nil || !strings.Contains(string(buf), "private entry") || strings.Contains(string(buf), "member private") {

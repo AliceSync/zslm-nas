@@ -37,7 +37,7 @@ done
 for path in /usr/bin/lsblk /usr/sbin/wipefs /usr/sbin/blkid /usr/sbin/mdadm /usr/sbin/mkfs.ext4 /usr/bin/mount /usr/bin/systemctl /usr/bin/journalctl /usr/bin/ssh; do
     [ -x "$path" ] || missing "Missing executable $path"
 done
-for path in /srv /srv/go-nas /srv/go-nas/local /srv/go-nas/local/data /var/lib/go-nas /var/lib/go-nas-link /var/lib/go-nas-agent; do
+for path in /srv /srv/zslm-nas /srv/zslm-nas/local /srv/zslm-nas/local/data /var/lib/zslm-nas /var/lib/zslm-nas-link /var/lib/zslm-nas-agent; do
     if [ -L "$path" ]; then
         missing "Unexpected symlink $path"
     elif [ -e "$path" ] && [ ! -d "$path" ]; then
@@ -53,10 +53,10 @@ else
 fi
 [ -c /dev/kvm ] && passed '/dev/kvm present' || advice 'KVM unavailable. Check virtualization settings for hardware acceleration.'
 if command -v ss >/dev/null; then
-    if ss -H -ltn 'sport = :9443' | grep -q .; then
-        advice 'TCP 9443 is already listening. Confirm its owner before installing.'
+    if ss -H -ltn '( sport = :443 or sport = :80 )' | grep -q .; then
+        advice 'TCP 443 or 80 is already listening. Confirm its owner before installing.'
     else
-        passed 'No listening TCP socket seen on 9443'
+        passed 'No listening TCP socket seen on 443 or 80'
     fi
 fi
 advice 'Check available space. VM installation needs the guest disk, an ISO copy and 4 GiB headroom on the image filesystem.'

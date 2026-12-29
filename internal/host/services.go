@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AliceSync/go-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/model"
 )
 
 var services = []string{"ssh.service", "smbd.service", "nmbd.service", "nfs-server.service", "cron.service", "smartmontools.service", "systemd-timesyncd.service", "libvirtd.service"}
@@ -44,7 +44,7 @@ func manage(ctx context.Context, r runner, v Request) (Reply, error) {
 		if !model.Plugin(v.Name) || !slices.Contains([]string{"start", "stop", "restart", "status"}, v.Action) {
 			return result, errors.New("未许可的插件操作")
 		}
-		unit := "go-nas-plugin@" + v.Name + ".service"
+		unit := "zslm-nas-plugin@" + v.Name + ".service"
 		if v.Action == "status" {
 			raw, e := r.run(ctx, 10*time.Second, nil, systemctl, "show", "--property=ActiveState", "--value", unit)
 			return Reply{Text: strings.TrimSpace(string(raw))}, e

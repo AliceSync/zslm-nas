@@ -1,0 +1,48 @@
+[Unit]
+Description=ZSLM NAS outbound relay connector
+After=network-online.target zslm-nas.service
+Wants=zslm-nas.service
+PartOf=zslm-nas.service
+
+[Service]
+Type=simple
+User=zslm-nas-link
+Group=zslm-nas-link
+StateDirectory=zslm-nas-link
+StateDirectoryMode=0700
+RuntimeDirectory=zslm-nas-link
+RuntimeDirectoryMode=0711
+UMask=0077
+ExecStart=/usr/bin/zslm-nas link
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=25s
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-/srv/zslm-nas -/var/lib/zslm-nas -/var/lib/zslm-nas-agent -/var/lib/libvirt -/run/zslm-nas-agent
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectProc=invisible
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=~@mount @reboot @swap @module @raw-io @obsolete
+SystemCallErrorNumber=EPERM
+LimitCORE=0
+TasksMax=96
+LimitNOFILE=1024
+
+[Install]
+WantedBy=multi-user.target

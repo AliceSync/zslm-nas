@@ -1,0 +1,22 @@
+[Unit]
+Description=Debian maintenance for ZSLM NAS (%i)
+ConditionPathExists=/etc/zslm-nas/appliance
+Wants=network-online.target
+After=network-online.target
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0022
+Environment=DEBIAN_FRONTEND=noninteractive
+ExecStart=/usr/bin/zslm-nas maintain %i
+TimeoutStartSec=infinity
+TimeoutStopSec=35min
+KillMode=mixed
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+LimitCORE=0

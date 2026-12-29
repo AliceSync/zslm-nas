@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AliceSync/go-nas/internal/netcfg"
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/netcfg"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 func networkHarness(t *testing.T) *testMachine {
@@ -49,7 +49,7 @@ func TestNetworkTrial(t *testing.T) {
 		}
 		return string(b)
 	}
-	for _, path := range []string{"/etc/apt/apt.conf.d/90go-nas-proxy", "/etc/environment.d/90-go-nas-proxy.conf", "/etc/profile.d/go-nas-proxy.sh", "/etc/systemd/system.conf.d/90-go-nas-proxy.conf"} {
+	for _, path := range []string{"/etc/apt/apt.conf.d/90zslm-nas-proxy", "/etc/environment.d/90-zslm-nas-proxy.conf", "/etc/profile.d/zslm-nas-proxy.sh", "/etc/systemd/system.conf.d/90-zslm-nas-proxy.conf"} {
 		text := read(path)
 		if strings.Contains(text, v.Network.Password) || !strings.Contains(text, netcfg.BrokerURL) {
 			t.Fatal(path, "credential exposure or broker missing")

@@ -43,13 +43,13 @@ export async function networkAction(op,d,apply){
  if(op==='remote'||op==='downloads')return openApp(op)
  const cfg=d.settings,p=cfg.network||{}
  if(op==='network-test'){
-   const result=await dialog('连接诊断',hint('使用当前网络策略解析 deb.debian.org，并验证 HTTPS 握手。不会下载或安装软件。'),{pass:true,ok:'开始检查',submit:x=>api('system',{action:op,password:x.password})})
+   const result=await dialog('连接诊断',hint('使用当前网络策略解析 deb.debian.org，并验证 HTTPS 握手。不会下载或安装软件。'),{ok:'开始检查',submit:x=>api('system',{action:op})})
    if(result)await view('连接诊断结果',row('目标','deb.debian.org')+row('解析方式',result.source==='hosts'?'固定映射':methods[result.source])+row('返回地址',result.resolved+' 个')+row('连接路径',result.proxy?'系统代理':'直连')+row('连接建立',result.connected?'成功':'未连接')+row('TLS 认证',result.tls?'成功':'未通过')+(result.failure?hint(result.failure,'warning'):''))
    return
  }
  if(op==='network-keep'||op==='network-restore'){
    const keep=op==='network-keep'
-   const result=await dialog(keep?'保留网络设置':'还原网络设置',hint(keep?'请确认常用服务和管理入口均可连接。':'将还原上一次确认的代理、DNS 和域名映射，远程连接可能中断。'),{pass:true,ok:keep?'保留':'还原',submit:x=>api('system',{action:op,password:x.password,trialId:d.trialId})})
+   const result=await dialog(keep?'保留网络设置':'还原网络设置',hint(keep?'请确认常用服务和管理入口均可连接。':'将还原上一次确认的代理、DNS 和域名映射，远程连接可能中断。'),{ok:keep?'保留':'还原',submit:x=>api('system',{action:op,trialId:d.trialId})})
    if(result)apply(result)
    return
  }
@@ -75,7 +75,7 @@ export async function networkAction(op,d,apply){
    ${hint('使用 DoH 时需给解析器域名提供引导 IP。若 DoH 走代理，代理域名也需映射。强制代理时如需避免明文 DNS，请同时配置经代理的 DoH。')}
    ${hint('更改后将重连中继。120 秒内未确认将自动还原，请保留本机管理入口。','warning')}
  </div>`
- const result=await dialog('网络设置',body,{wide:true,pass:true,ok:'试用 120 秒',ready:form=>{
+ const result=await dialog('网络设置',body,{wide:true,ok:'试用 120 秒',ready:form=>{
    const f=form.elements
    const sync=()=>{
     f.downloadProxy.disabled=f.useSystem.checked
@@ -95,7 +95,7 @@ export async function networkAction(op,d,apply){
      cloudDirect:!!x.cloudDirect,cloudProxyDNS:!!x.cloudProxyDNS,aptDirect:!!x.aptDirect,bypass:list(x.bypass)
    }
    const next={...cfg,network,proxy:x.proxy.trim(),useSystem:!!x.useSystem,downloadProxy:(x.downloadProxy||'').trim()}
-   return api('system',{action:'network',password:x.password,settings:next})
+   return api('system',{action:'network',settings:next})
  }})
  if(result)apply(result)
 }

@@ -13,14 +13,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/AliceSync/go-nas/internal/model"
-	"github.com/AliceSync/go-nas/internal/netcfg"
-	"github.com/AliceSync/go-nas/internal/secure"
-	"github.com/AliceSync/go-nas/internal/vault"
+	"github.com/AliceSync/zslm-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/netcfg"
+	"github.com/AliceSync/zslm-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/vault"
 )
 
 const MaxSize = 64 << 30
-const Sample = "晴海 NAS · 离线下载校验样本\n本文件由本地服务生成，没有发出网络请求。\n"
+const Sample = "作死Nas · 离线下载校验样本\n本文件由本地服务生成，没有发出网络请求。\n"
 const SampleURL = "demo://local/sample.txt"
 
 type Task struct {

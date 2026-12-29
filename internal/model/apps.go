@@ -4,11 +4,12 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/AliceSync/go-nas/gnapp"
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/gnapp"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 type AppGrant struct {
+	Private    string   `json:"private,omitempty"`
 	RunAs      string   `json:"runAs,omitempty"`
 	Every      int      `json:"every,omitempty"`
 	Digest     string   `json:"digest"`
@@ -25,7 +26,7 @@ func (s *State) validateApps() error {
 		return errors.New("应用授权过多")
 	}
 	for id, g := range s.Apps {
-		if !gnapp.ID.MatchString(id) || !secure.Hex(g.Digest, 32) || !secure.Hex(g.Generation, 16) || len(g.Users) > 512 || len(g.Groups) > 128 || g.Read && g.Source == "" {
+		if !slices.Contains([]string{"", "none", "read", "write"}, g.Private) || !gnapp.ID.MatchString(id) || !secure.Hex(g.Digest, 32) || !secure.Hex(g.Generation, 16) || len(g.Users) > 512 || len(g.Groups) > 128 || g.Read && g.Source == "" {
 			return errors.New("应用授权无效")
 		}
 		if g.Source != "" && (!Clean(g.Source) || g.Source == "/") || g.Output != "" && (!Clean(g.Output) || g.Output == "/") {
@@ -33,7 +34,7 @@ func (s *State) validateApps() error {
 		}
 		if g.RunAs != "" || g.Every != 0 {
 			if g.RunAs == "" || !slices.Contains(g.Users, g.RunAs) || s.Users[g.RunAs].Disabled || s.Users[g.RunAs].Role != "member" || !slices.Contains([]int{15, 60, 360, 1440}, g.Every) {
-				return errors.New("后台服务需指定已明确授权的普通成员和有效间隔")
+				return errors.New("后台服务需指定已明确授权的普通用户和有效间隔")
 			}
 		}
 		for i, name := range g.Users {

@@ -18,9 +18,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/AliceSync/go-nas/cloud/protocol"
-	"github.com/AliceSync/go-nas/internal/local"
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/cloud/protocol"
+	"github.com/AliceSync/zslm-nas/internal/local"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 type Command struct {
@@ -114,7 +114,7 @@ func newManager(ctx context.Context, dir string, sock Socket) (*Manager, error) 
 		if e != nil {
 			return nil, e
 		}
-		plain, e := box.Open(nil, nil, b, []byte("go-nas-link/v1"))
+		plain, e := box.Open(nil, nil, b, []byte("zslm-nas-link/v1"))
 		if e != nil || json.Unmarshal(plain, &m.cfg) != nil {
 			return nil, errors.New("连接凭据校验失败")
 		}
@@ -130,7 +130,7 @@ func (m *Manager) save(v saved) error {
 	if e != nil {
 		return e
 	}
-	if e = secure.Replace(m.path, m.box.Seal(nil, nil, b, []byte("go-nas-link/v1"))); e != nil {
+	if e = secure.Replace(m.path, m.box.Seal(nil, nil, b, []byte("zslm-nas-link/v1"))); e != nil {
 		return e
 	}
 	m.cfg = v

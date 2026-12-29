@@ -1,4 +1,4 @@
-// Package appsvc implements the catalogue included in the Go NAS binary.
+// Package appsvc implements the catalogue included in the 作死Nas binary.
 // In production these handlers run in exactly the same sandbox as other apps.
 package appsvc
 
@@ -11,17 +11,17 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AliceSync/go-nas/gnapp"
+	"github.com/AliceSync/zslm-nas/gnapp"
 )
 
 func Catalog() []gnapp.Manifest {
 	return []gnapp.Manifest{
-		{ID: "gn-media", Name: "光影放映室", Version: "1.0.0", Summary: "按类型和时间浏览照片、音乐与视频。原文件只交给桌面播放器。", Publisher: "Go NAS", Permissions: []string{"list"}},
-		{ID: "gn-space", Name: "空间分析", Version: "1.0.0", Summary: "查看当前目录各类文件的大小占比和大文件排行，可导出统计。", Publisher: "Go NAS", Permissions: []string{"list", "create"}},
-		{ID: "gn-notes", Name: "晴空便笺", Version: "1.0.0", Summary: "为每个账户保存独立的纯文本便笺，可导出到授权文件夹。", Publisher: "Go NAS", Permissions: []string{"create"}},
-		{ID: "gn-tasks", Name: "星轨清单", Version: "1.0.0", Summary: "记录待办、标记完成和清理项目。无需读取磁盘。", Publisher: "Go NAS", Permissions: []string{}},
-		{ID: "gn-shelf", Name: "书架清册", Version: "1.0.0", Summary: "整理指定目录当前可见的文件，生成一份纯文本清单。只读取名称与大小。", Publisher: "Go NAS", Permissions: []string{"list", "create"}},
-		{ID: "gn-watch", Name: "潮汐巡检", Version: "1.0.0", Summary: "定时记录授权目录的文件数量与大小变化。不读取内容，不修改原文件。", Publisher: "Go NAS", Permissions: []string{"list", "background"}},
+		{ID: "gn-media", Name: "光影放映室", Version: "1.0.0", Summary: "按类型和时间浏览照片、音乐与视频。原文件只交给桌面播放器。", Publisher: "作死Nas", Permissions: []string{"list"}},
+		{ID: "gn-space", Name: "空间分析", Version: "1.0.0", Summary: "查看当前目录各类文件的大小占比和大文件排行，可导出统计。", Publisher: "作死Nas", Permissions: []string{"list", "create"}},
+		{ID: "gn-notes", Name: "晴空便笺", Version: "1.0.0", Summary: "为每个账户保存独立的纯文本便笺，可导出到授权文件夹。", Publisher: "作死Nas", Permissions: []string{"create"}},
+		{ID: "gn-tasks", Name: "星轨清单", Version: "1.0.0", Summary: "记录待办、标记完成和清理项目。无需读取磁盘。", Publisher: "作死Nas", Permissions: []string{}},
+		{ID: "gn-shelf", Name: "书架清册", Version: "1.0.0", Summary: "整理指定目录当前可见的文件，生成一份纯文本清单。只读取名称与大小。", Publisher: "作死Nas", Permissions: []string{"list", "create"}},
+		{ID: "gn-watch", Name: "潮汐巡检", Version: "1.0.0", Summary: "定时记录授权目录的文件数量与大小变化。不读取内容，不修改原文件。", Publisher: "作死Nas", Permissions: []string{"list", "background"}},
 	}
 }
 func Run() error {
@@ -89,6 +89,7 @@ func Handle(r gnapp.Request) gnapp.Page {
 				return problem("操作无效")
 			}
 			data[item].Done = !data[item].Done
+			p.Notify = data[item].Done
 			p.Save = true
 		case "export":
 			if tasks {

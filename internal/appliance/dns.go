@@ -9,14 +9,14 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/AliceSync/go-nas/internal/netcfg"
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/netcfg"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
-const managedResolvers = "# Go NAS managed DNS v1\nnameserver " + netcfg.StubIP + "\noptions timeout:6 attempts:2\n"
-const hostBegin = "# Go NAS managed names begin"
-const hostEnd = "# Go NAS managed names end"
-const nssLine = "hosts:          files dns  # Go NAS managed DNS v1"
+const managedResolvers = "# ZSLM NAS managed DNS v1\nnameserver " + netcfg.StubIP + "\noptions timeout:6 attempts:2\n"
+const hostBegin = "# ZSLM NAS managed names begin"
+const hostEnd = "# ZSLM NAS managed names end"
+const nssLine = "hosts:          files dns  # ZSLM NAS managed DNS v1"
 
 var errExternal = errors.New("网络文件已被其他管理器改写或格式不安全，请先检查 /etc/hosts、nsswitch.conf 与 resolv.conf")
 
@@ -181,7 +181,7 @@ func (m *Engine) writeDNS(p netcfg.Profile) error {
 	}
 	// Replace the name itself, never the target of a distribution-managed symlink.
 	if target != link || !bytes.Equal(data, desired) {
-		temp := filepath.Join(filepath.Dir(path), ".go-nas-resolv-"+secure.Random(12))
+		temp := filepath.Join(filepath.Dir(path), ".zslm-nas-resolv-"+secure.Random(12))
 		if target != "" {
 			e = os.Symlink(target, temp)
 		} else {

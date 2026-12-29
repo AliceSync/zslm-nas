@@ -145,3 +145,5 @@ dialog[open]{animation:pop .16s ease-out}
  .devline code{font-size:11px}
  dialog{padding:18px}
 }
+
+.otp-qr{display:block;width:min(212px,100%);height:auto;aspect-ratio:1;margin:0 auto;stroke:none;shape-rendering:crispEdges}

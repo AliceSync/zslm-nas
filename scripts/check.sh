@@ -13,10 +13,10 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 if [ -n "${TMPDIR:-}" ] && [ "${#TMPDIR}" -gt 32 ]; then
-    test_tmp=$(mktemp -d /tmp/go-nas.XXXXXXXX)
+    test_tmp=$(mktemp -d /tmp/zslm-nas.XXXXXXXX)
     export TMPDIR="$test_tmp"
 fi
-for f in scripts/*.sh cloud/scripts/*.sh cloud/packaging/*.sh tools/ci/*.sh tools/lab/*.sh packaging/preinst packaging/postinst packaging/prerm packaging/postrm installer/start installer/initramfs/gonas; do
+for f in scripts/*.sh cloud/scripts/*.sh cloud/packaging/*.sh tools/ci/*.sh tools/lab/*.sh packaging/preinst packaging/postinst packaging/prerm packaging/postrm installer/start installer/initramfs/zslmnas; do
     case "$(head -n 1 "$f")" in
         *bash*) bash -n "$f" ;;
         *) sh -n "$f" ;;
@@ -43,9 +43,9 @@ if command -v node >/dev/null; then
     if [ "${DESKTOP:-0}" = 1 ]; then
         if [ -z "$test_tmp" ]; then test_tmp=$(mktemp -d); fi
         tmp=$test_tmp
-        go build -trimpath -buildvcs=false -o "$tmp/go-nas" ./cmd/go-nas
+        go build -trimpath -buildvcs=false -o "$tmp/zslm-nas" ./cmd/zslm-nas
         ./scripts/build-site.sh "$tmp/site" example/test-fork
-        node tests/desktop.mjs "$tmp/go-nas" "$tmp/site"
+        node tests/desktop.mjs "$tmp/zslm-nas" "$tmp/site"
         go build -trimpath -buildvcs=false -o "$tmp/relay-lab" ./tools/lab/relay
         node tests/relay.mjs "$tmp/relay-lab"
     fi

@@ -1,4 +1,4 @@
-// Package gnapp is the small, standard-library-only Go SDK for Go NAS apps.
+// Package gnapp is the small, standard-library-only Go SDK for 作死Nas apps.
 // A bundle contains one signed canonical manifest and one static executable.
 // It never contains paths, installation hooks, a package manager or a shell.
 package gnapp

@@ -5,13 +5,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ $# == 2 && ! -e $2 && ! -L $2 ]] || { echo 'usage: prepare-images.sh RELEASE_DIR NEW_INPUT_DIR' >&2; exit 1; }
 version=$(./scripts/version.sh)
-name=go-nas-$version-install-amd64
+name=zslm-nas-$version-install-amd64
 input=$(realpath -e -- "$1")
 (cd "$input" && sha256sum --strict -c "$name.tar.gz.sha256")
 mkdir -- "$2"
 stage=$(realpath -e -- "$2")
 tar -xzf "$input/$name.tar.gz" -C "$stage" --strip-components=1 \
-    "$name/go-nas_${version}_amd64.deb" "$name/install.sh" "$name/make-image.sh"
+    "$name/zslm-nas_${version}_amd64.deb" "$name/install.sh" "$name/make-image.sh"
 ./scripts/build-installer.sh "$stage/installer"
 install -m755 scripts/{make-iso,build-images}.sh "$stage/"
 (

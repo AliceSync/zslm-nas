@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/AliceSync/go-nas/internal/model"
-	"github.com/AliceSync/go-nas/internal/secure"
-	"github.com/AliceSync/go-nas/internal/vault"
+	"github.com/AliceSync/zslm-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/vault"
 )
 
 func fixture(t *testing.T) (*Controller, *server) {
@@ -37,7 +37,7 @@ func fixture(t *testing.T) (*Controller, *server) {
 	pw, _ := secure.NewPassword("temporary test passphrase")
 	if e = store.Update(func(s *model.State) error {
 		s.Users["alice"] = model.Account{Role: "admin", Revision: 1, Password: pw}
-		s.Users["tv"] = model.Account{Role: "observer", Revision: 1, Password: pw}
+		s.Users["tv"] = model.Account{Role: "member", Revision: 1, Password: pw}
 		s.Rules = []model.Rule{{Subject: "user:tv", Path: "/local", Allow: model.Browse | model.Read}, {Subject: "user:tv", Path: "/local/Media/private.mp4", Deny: model.Read}}
 		return nil
 	}); e != nil {
@@ -88,7 +88,7 @@ func TestMediaAccessDiscoveryAndRevocation(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(body, "<TotalMatches>3</TotalMatches>") || !strings.Contains(body, "a&amp;b.mp3") || strings.Contains(body, "private") || strings.Contains(body, "secret") {
 		t.Fatal(w.Code, body)
 	}
-	if w = browse("0", "BrowseMetadata"); w.Code != 200 || !strings.Contains(w.Body.String(), "Go NAS Media") {
+	if w = browse("0", "BrowseMetadata"); w.Code != 200 || !strings.Contains(w.Body.String(), "作死Nas Media") {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	if w = browse("fLi4vZXRj", "BrowseDirectChildren"); w.Code != 500 {

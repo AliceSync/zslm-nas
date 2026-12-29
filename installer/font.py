@@ -13,7 +13,7 @@ for source in (base / "cmd" / "installer").glob("*.go"):
     letters.update(c for c in source.read_text(encoding="utf-8") if c.isprintable())
 
 with Path(sys.argv[1]).open("xb") as output:
-    output.write(b"GNASFONT1")
+    output.write(b"ZSLMFONT1")
     for size in (15, 17, 20, 26, 34, 42):
         font = ImageFont.truetype(font_path, size, index=2)
         assert "SC" in font.getname()[0]

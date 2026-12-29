@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AliceSync/go-nas/internal/host"
-	"github.com/AliceSync/go-nas/internal/plugin"
-	"github.com/AliceSync/go-nas/internal/vault"
+	"github.com/AliceSync/zslm-nas/internal/host"
+	"github.com/AliceSync/zslm-nas/internal/plugin"
+	"github.com/AliceSync/zslm-nas/internal/vault"
 )
 
 func TestNotices(t *testing.T) {
@@ -28,6 +28,24 @@ func TestNotices(t *testing.T) {
 		}
 	}
 	probe("", volume, good)
+	waiting := good
+	waiting.State = "write-pending"
+	probe("", volume, waiting)
+	waiting.Degraded = 1
+	probe("已降级", volume, waiting)
+	starting := volume
+	starting.Stage, starting.Mounted = "syncing", false
+	build := good
+	build.Sync = "resync"
+	probe("初次同步", starting, build)
+	build.Degraded = 1
+	probe("已降级", starting, build)
+	starting.Level, build.Level, build.Sync = "5", "raid5", "recover"
+	starting.Disks = make([]host.Disk, 3)
+	build.Disks = []string{"sdb", "sdc", "sdd"}
+	probe("初次同步", starting, build)
+	build.Disks = build.Disks[:2]
+	probe("已降级", starting, build)
 	probe("未组装", volume)
 	probe("身份冲突", volume, good, good)
 	bad := good

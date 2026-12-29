@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/AliceSync/go-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/model"
 )
 
 // Reading a form never claims the system. A public IPv4 or IPv6 client may
@@ -40,7 +40,7 @@ func TestFirstCompletedRegistration(t *testing.T) {
 			} else {
 				r.RemoteAddr = fmt.Sprintf("203.0.113.%d:3456", i+1)
 			}
-			r.Header.Set("X-Go-NAS", "1")
+			r.Header.Set("X-ZSLM-NAS", "1")
 			r.Header.Set("Origin", "https://nas")
 			r.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()

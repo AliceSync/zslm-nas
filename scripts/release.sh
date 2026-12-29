@@ -10,13 +10,16 @@ out=${1:-dist}
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 temp=$(mktemp -d)
+temp=$(realpath -e -- "$temp")
 trap 'rm -rf -- "$temp"' EXIT
 trap 'exit 1' HUP INT TERM
+. ./scripts/offline.sh
+release_tree "$temp"
 ./scripts/build.sh "$temp/bin"
-version=$(dpkg-deb -f "$temp"/bin/go-nas_*_amd64.deb Version)
-name="go-nas-$version-install-amd64"
+version=$(dpkg-deb -f "$temp"/bin/zslm-nas_*_amd64.deb Version)
+name="zslm-nas-$version-install-amd64"
 kit=$temp/$name
-deb=go-nas_${version}_amd64.deb
+deb=zslm-nas_${version}_amd64.deb
 mkdir "$kit"
 install -m644 "$temp/bin/$deb" "$kit/"
 install -m755 "$temp/bin/install.sh" "$temp/bin/make-image.sh" "$temp/bin/preflight.sh" "$kit/"
@@ -30,7 +33,7 @@ install -m644 LICENSE "$kit/help/"
     cd "$kit"
     digest=$(sha256sum "$deb" | cut -d' ' -f1)
     cat >START.txt <<TEXT
-Go NAS  $version   |   Debian 13 amd64
+作死Nas  $version   |   Debian 13 amd64
 
 先核对安装包来源。安装包外层的 SHA-256 必须从独立可信渠道取得。
 进入解压后的本目录，执行 sha256sum -c SHA256SUMS 核对内部文件。
@@ -42,7 +45,7 @@ Go NAS  $version   |   Debian 13 amd64
 sudo ./install.sh --dedicated ./$deb $digest
 
 要制作包含操作系统的完整磁盘镜像，在已准备好的隔离 Debian 13 构建机使用以下命令。
-sudo ./make-image.sh ./$deb $digest ./go-nas.img
+sudo ./make-image.sh ./$deb $digest ./zslm-nas.img
 
 只选择一种方式。镜像用作独立系统盘。写到实体设备前确认目标与备份。
 首次启动请核对本机屏幕上的 HTTPS 证书指纹，在可信网络中用浏览器创建管理员。最先完成注册的人将取得管理权。

@@ -40,15 +40,20 @@ def checked_copy(path, digest, target):
         require(hashlib.file_digest(f, "sha256").hexdigest() == digest.lower(), "SHA-256 mismatch")
 
 
-def prepare(wd, args):
+def prepare_disk(wd, args):
     checked_copy(args.image, args.image_sha, wd/"disk.img.xz")
-    checked_copy(args.kit, args.kit_sha, wd/"server.tar.gz")
     data = subprocess.check_output(["xz", "--robot", "--list", "disk.img.xz"], cwd=wd, text=True)
     totals = next(line.split("\t") for line in data.splitlines() if line.startswith("totals\t"))
     require(int(totals[4]) == 16*2**30, "use a standard 16 GiB release disk")
     subprocess.run(["bash", "-euo", "pipefail", "-c",
                     "xz -dc disk.img.xz | cp --sparse=always /dev/stdin disk.img"], cwd=wd, check=True)
     (wd/"disk.img.xz").unlink()
+
+
+
+def prepare(wd, args):
+    prepare_disk(wd, args)
+    checked_copy(args.kit, args.kit_sha, wd/"server.tar.gz")
     build = """. ./scripts/offline.sh
 check_source
 GOOS=linux GOARCH=amd64 GOAMD64=v1 go build -trimpath -ldflags='-s -w -buildid=' -o "$1" ./tools/lab/cloudcheck
@@ -95,7 +100,7 @@ def verify(wd, guest_pin, ssh, user):
 
     def sudo(cmd):
         # Password goes to sudo's stdin. Never put secrets in argv or files.
-        return command("sudo -Sk -p '' " + cmd, (user["systemPassword"]+"\n").encode())
+        return command("sudo -Sk -p '' " + cmd, (user["password"]+"\n").encode())
 
     def upload(file, name):
         with file.open("rb") as data:
@@ -109,39 +114,39 @@ def verify(wd, guest_pin, ssh, user):
     # The fixture certificate is scoped to disposable guest units and apt-helper. No change
     # to the host, distribution CA certificates, or real systemd state.
     sudo("""/bin/sh -ec 'install -m644 ./resolver.crt /run/gn-test-resolver.crt
-for s in go-nas-net go-nas-link go-nas; do
+for s in zslm-nas-net zslm-nas-link zslm-nas; do
     dir=/run/systemd/system/$s.service.d
     mkdir -p "$dir"
     echo "[Service]" >"$dir/test.conf"
     echo "Environment=SSL_CERT_FILE=/run/gn-test-resolver.crt" >>"$dir/test.conf"
 done
 systemctl daemon-reload
-systemctl restart go-nas go-nas-link'""")
-    text = sudo("./kit/install.sh --name relay.gonas.test:9445 --zone devices.gonas.test --listen 127.0.0.1:9445")
+systemctl restart zslm-nas zslm-nas-link'""")
+    text = sudo("./kit/install.sh --name relay.zslmnas.test:9445 --zone devices.zslmnas.test --listen 127.0.0.1:9445")
     pins = re.findall(r"SHA-256 ([0-9A-F]{64})", text)
     require(len(pins) == 2 and pins[0] != pins[1], "missing distinct server certificates")
     print("Installed non-root relay as a systemd service")
-    sudo("""/bin/sh -ec 'systemctl is-active --quiet go-nas-server
-test "$(systemctl show -p User --value go-nas-server)" = go-nas-server
-for unit in go-nas go-nas-agent go-nas-link; do systemctl is-active --quiet "$unit"; done
+    sudo("""/bin/sh -ec 'systemctl is-active --quiet zslm-nas-server
+test "$(systemctl show -p User --value zslm-nas-server)" = zslm-nas-server
+for unit in zslm-nas zslm-nas-agent zslm-nas-link; do systemctl is-active --quiet "$unit"; done
 /usr/sbin/sshd -T | grep -x "permitrootlogin no"'""")
     cfg = dict(web=user["password"], account=user["user"], nas=guest_pin, public=pins[0], panel=pins[1])
     print("Checking system resolver, authenticated proxy and NAS authorization")
     result = subprocess.run([*ssh, "./cloudcheck verify"], input=json.dumps(cfg).encode(), timeout=720)
     require(result.returncode == 0, "guest cloud, DNS or proxy verification failed")
-    before = sudo("-u go-nas-server /usr/local/bin/go-nas-server info")
+    before = sudo("-u zslm-nas-server /usr/local/bin/zslm-nas-server info")
     sudo("./kit/install.sh --upgrade")
-    after = sudo("-u go-nas-server /usr/local/bin/go-nas-server info")
+    after = sudo("-u zslm-nas-server /usr/local/bin/zslm-nas-server info")
     require(before == after, "upgrade replaced relay identity")
     print("Verified in-place upgrade preserved both certificates")
-    sudo("systemctl stop go-nas-server")
-    backup = json.loads(sudo("-u go-nas-server /usr/local/bin/go-nas-server backup"))
+    sudo("systemctl stop zslm-nas-server")
+    backup = json.loads(sudo("-u zslm-nas-server /usr/local/bin/zslm-nas-server backup"))
     devices = list(backup["Devices"].values())
     require(len(devices) == 1 and devices[0]["disabled"] and not devices[0]["tokens"] and
             not devices[0].get("bound") and not devices[0]["current"], "backup kept credentials")
     sudo("./kit/uninstall.sh --keep-state")
     sudo("./kit/install.sh --upgrade")
-    require(before == sudo("-u go-nas-server /usr/local/bin/go-nas-server info"),
+    require(before == sudo("-u zslm-nas-server /usr/local/bin/zslm-nas-server info"),
             "service reinstall changed identity")
     sudo("./kit/uninstall.sh --keep-state")
     print("Verified upgrade, suspended backup, removal and reinstall")
@@ -162,9 +167,9 @@ def main():
         prepare(wd, args)
         vm = wd/"vm"
         port, sshport = ports()
-        env = dict(os.environ, GONAS_VM_DISPLAY="none", GONAS_VM_PORT=str(port),
-                   GONAS_VM_SSH=str(sshport), GONAS_VM_DATA="0", GONAS_VM_BUS="virtio",
-                   GONAS_VM_FIRMWARE="bios")
+        env = dict(os.environ, ZSLMNAS_VM_DISPLAY="none", ZSLMNAS_VM_PORT=str(port),
+                   ZSLMNAS_VM_SSH=str(sshport), ZSLMNAS_VM_DATA="0", ZSLMNAS_VM_BUS="virtio",
+                   ZSLMNAS_VM_FIRMWARE="bios")
         child = subprocess.Popen([ROOT/"scripts/qemu.sh", "raw", vm, wd/"disk.img"], env=env,
                                  stdin=subprocess.DEVNULL)
         try:

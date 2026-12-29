@@ -1,0 +1,13 @@
+[Unit]
+Description=Generate unique OpenSSH host keys for ZSLM NAS
+ConditionPathExists=/etc/zslm-nas/appliance
+After=local-fs.target systemd-random-seed.service
+Before=ssh.service ssh.socket zslm-nas-agent.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/ssh-keygen -A
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

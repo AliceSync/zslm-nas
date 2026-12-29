@@ -61,7 +61,7 @@ func (p Profile) connect(ctx context.Context, target string) (net.Conn, error) {
 
 func (p Profile) httpConnect(c net.Conn, target string) bool {
 	req := http.Request{Method: http.MethodConnect, Host: target, URL: &url.URL{Opaque: target}, Header: make(http.Header)}
-	req.Header.Set("User-Agent", "Go-NAS")
+	req.Header.Set("User-Agent", "ZSLM-NAS")
 	if p.User != "" {
 		req.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(p.User+":"+p.Password)))
 	}

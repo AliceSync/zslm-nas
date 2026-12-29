@@ -6,16 +6,18 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
+	"syscall"
 	"time"
 
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 const (
 	systemctl  = "/usr/bin/systemctl"
 	aptGet     = "/usr/bin/apt-get"
-	manualUnit = "go-nas-maintain@manual.service"
+	manualUnit = "zslm-nas-maintain@manual.service"
 )
 
 type Package struct {
@@ -24,17 +26,18 @@ type Package struct {
 	To   string `json:"to"`
 }
 type Report struct {
-	Status   string     `json:"status"`
-	Kind     string     `json:"kind"`
-	Driver   string     `json:"driver,omitempty"`
-	Started  time.Time  `json:"started"`
-	Finished *time.Time `json:"finished,omitempty"`
-	Message  string     `json:"message"`
-	Count    int        `json:"count"`
-	Pending  []Package  `json:"pending"`
-	Changed  int        `json:"changed"`
-	Reboot   bool       `json:"reboot"`
-	BootID   string     `json:"bootId"`
+	Plan     *PackagePlan `json:"plan,omitempty"`
+	Status   string       `json:"status"`
+	Kind     string       `json:"kind"`
+	Driver   string       `json:"driver,omitempty"`
+	Started  time.Time    `json:"started"`
+	Finished *time.Time   `json:"finished,omitempty"`
+	Message  string       `json:"message"`
+	Count    int          `json:"count"`
+	Pending  []Package    `json:"pending"`
+	Changed  int          `json:"changed"`
+	Reboot   bool         `json:"reboot"`
+	BootID   string       `json:"bootId"`
 }
 
 func bootID() string {
@@ -43,7 +46,14 @@ func bootID() string {
 }
 func (m *Engine) report(r Report) error { return secure.Save(m.file("updates.json"), r) }
 func (m *Engine) enqueue(r Request) error {
-	if r.Action != "check" && r.Action != "upgrade" && r.Action != "driver" {
+	if !slices.Contains([]string{"check", "upgrade", "driver", "package-plan", "package-apply"}, r.Action) {
+		return os.ErrPermission
+	}
+	if r.Action == "package-plan" {
+		if _, e := newPackagePlan(r); e != nil {
+			return e
+		}
+	} else if len(r.Selection.Names) > 0 || r.Selection.Upgrade || (r.Action != "package-apply" && r.PlanID != "") {
 		return os.ErrPermission
 	}
 	if r.Action == "driver" {
@@ -77,6 +87,18 @@ func (m *Engine) enqueue(r Request) error {
 	}
 	j := Report{Status: "queued", Kind: r.Action, Driver: r.Driver, Started: time.Now().UTC(), BootID: bootID(), Message: "等待系统执行"}
 	j.Reboot = prev.Reboot && prev.BootID == j.BootID
+	if prev.BootID == j.BootID && prev.Status == "queued" && j.Started.Sub(prev.Started) < 3*time.Minute {
+		return errors.New("已有维护任务等待执行")
+	}
+	switch r.Action {
+	case "package-plan":
+		j.Plan, e = newPackagePlan(r)
+	case "package-apply":
+		j.Plan, e = prev.applyPlan(r, j.Started)
+	}
+	if e != nil {
+		return e
+	}
 	if e = m.report(j); e != nil {
 		return e
 	}
@@ -101,7 +123,7 @@ func parsePlan(s string) ([]Package, error) {
 			continue
 		}
 		m := changeLine.FindStringSubmatch(v)
-		if len(m) != 4 {
+		if len(m) != 4 || !packageID.MatchString(m[1]) || m[2] != "" && !packageVersion.MatchString(m[2]) || !packageVersion.MatchString(m[3]) || m[1] == "zslm-nas" || m[1] == "zslm-nas-server" {
 			return nil, errors.New("不能识别更新计划，未执行安装")
 		}
 		list = append(list, Package{m[1], m[2], m[3]})
@@ -113,6 +135,8 @@ func (m *Engine) apt(ctx context.Context, args ...string) (string, error) {
 		return "", errors.New("更新源已改变，拒绝执行")
 	}
 	fixed := []string{"-o", "Dir::Etc::sourcelist=" + source, "-o", "Dir::Etc::sourceparts=-", "-o", "APT::Get::AllowUnauthenticated=false",
+		"-o", "Dir::Cache::pkgcache=", "-o", "Dir::Cache::srcpkgcache=", "-o", "Acquire::Check-Date=true",
+		"-o", "APT::Get::allow-Downgrades=false", "-o", "APT::Get::allow-change-held-packages=false",
 		"-o", "Acquire::AllowInsecureRepositories=false", "-o", "Acquire::AllowDowngradeToInsecureRepositories=false", "-o", "Acquire::Check-Valid-Until=true",
 		"-o", "Acquire::https::Verify-Peer=true", "-o", "Acquire::https::Verify-Host=true", "-o", "Acquire::https::AllowRedirect=false",
 		"-o", "Acquire::Retries=2", "-o", "Acquire::https::Timeout=45", "-o", "DPkg::Lock::Timeout=120", "-o", "Dpkg::Options::=--force-confold",
@@ -146,7 +170,7 @@ func (m *Engine) currentReport(ctx context.Context) (Report, error) {
 	if !expired && time.Since(r.Started) > 3*time.Minute {
 		unit := manualUnit
 		if r.Kind == "daily" {
-			unit = "go-nas-maintain@daily.service"
+			unit = "zslm-nas-maintain@daily.service"
 		}
 		state, e := m.quick(ctx, systemctl, "show", "--property=ActiveState", "--value", unit)
 		if e == nil && (state == "failed" || state == "inactive") {
@@ -160,6 +184,58 @@ func (m *Engine) currentReport(ctx context.Context) (Report, error) {
 	return r, nil
 }
 
+const zfsGenerator = "/etc/systemd/system-generators/zfs-mount-generator"
+const zfsCondition = "[Unit]\nConditionPathExists=!/etc/zslm-nas/appliance\n"
+
+var zfsUnits = []string{"zfs-import-cache", "zfs-import-scan", "zfs-mount", "zfs-mount@", "zfs-share"}
+
+// ZFSRestricted checks the local controls installed before zfsutils-linux
+// can run its package scripts. The module loader remains enabled.
+func (m *Engine) ZFSRestricted() bool {
+	generator := m.path(zfsGenerator)
+	st, err := os.Lstat(generator)
+	if err != nil || st.Mode()&os.ModeSymlink == 0 || st.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		return false
+	}
+	if target, err := os.Readlink(generator); err != nil || target != "/dev/null" {
+		return false
+	}
+	for _, unit := range zfsUnits {
+		p := m.path("/etc/systemd/system/" + unit + ".service.d")
+		st, err := os.Lstat(p)
+		if err != nil || !st.IsDir() || st.Mode().Perm()&0022 != 0 || st.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+			return false
+		}
+		// Another local override could reset the entire condition list.
+		entries, err := os.ReadDir(p)
+		if err != nil {
+			return false
+		}
+		for _, entry := range entries {
+			if name := entry.Name(); strings.HasSuffix(name, ".conf") && name != "90-zslm-nas.conf" {
+				return false
+			}
+		}
+		value, err := trustedConfig(p + "/90-zslm-nas.conf")
+		if err != nil || string(value) != zfsCondition {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *Engine) checkStorageUpgrade(changes []Package) error {
+	for _, p := range changes {
+		if strings.HasPrefix(p.Name, "zfs") {
+			if !m.ZFSRestricted() {
+				return errors.New("ZFS 自动导入保护配置异常，已停止安装。请检查 systemd 配置")
+			}
+			break
+		}
+	}
+	return nil
+}
+
 func (m *Engine) runUpdate(ctx context.Context, job *Report, cfg Settings) error {
 	if _, e := m.apt(ctx, "--error-on=any", "update"); e != nil {
 		return fmt.Errorf("刷新签名索引失败，未使用旧索引安装。%w", e)
@@ -167,6 +243,23 @@ func (m *Engine) runUpdate(ctx context.Context, job *Report, cfg Settings) error
 	upgrade := []string{"--with-new-pkgs", "upgrade"}
 	doUpgrade := job.Kind == "upgrade" || job.Kind == "daily" && cfg.Mode == "auto"
 	var tasks [][]string
+	if job.Kind == "package-plan" || job.Kind == "package-apply" {
+		action, changes, e := m.selectedAction(ctx, job.Plan)
+		if e != nil {
+			return e
+		}
+		if err := m.checkStorageUpgrade(changes); err != nil {
+			return err
+		}
+		if job.Kind == "package-plan" {
+			job.Plan.reviewed(changes, time.Now().UTC())
+			return nil
+		}
+		if !time.Now().Before(job.Plan.Until) || !slices.Equal(changes, job.Plan.Changes) {
+			return errChangedPlan
+		}
+		tasks = append(tasks, action)
+	}
 	if doUpgrade {
 		tasks = append(tasks, upgrade)
 	}
@@ -188,8 +281,14 @@ func (m *Engine) runUpdate(ctx context.Context, job *Report, cfg Settings) error
 		if e != nil {
 			return e
 		}
+		if job.Kind == "package-apply" && (!time.Now().Before(job.Plan.Until) || !slices.Equal(list, job.Plan.Changes)) {
+			return errChangedPlan
+		}
 		if len(list) == 0 {
 			continue
+		}
+		if err := m.checkStorageUpgrade(list); err != nil {
+			return err
 		}
 		job.Message = fmt.Sprintf("准备安装 %d 个软件包", len(list))
 		if e = m.report(*job); e != nil {
@@ -200,7 +299,7 @@ func (m *Engine) runUpdate(ctx context.Context, job *Report, cfg Settings) error
 		}
 		job.Changed += len(list)
 		for _, p := range list {
-			if strings.HasPrefix(p.Name, "linux-image-") || strings.HasPrefix(p.Name, "firmware-") || strings.HasSuffix(p.Name, "-microcode") {
+			if strings.HasPrefix(p.Name, "linux-image-") || strings.HasPrefix(p.Name, "firmware-") || strings.HasSuffix(p.Name, "-microcode") || strings.HasSuffix(p.Name, "-dkms") {
 				job.Reboot = true
 			}
 		}
@@ -258,6 +357,9 @@ func (m *Engine) maintain(ctx context.Context, kind string) error {
 		if cfg.Mode == "off" || prev.Status == "queued" && sameBoot && now.Sub(prev.Started) < 3*time.Minute {
 			return nil
 		}
+		if !m.scheduleMatches(cfg.Schedule) {
+			return errors.New("维护时段与配置不符，已暂停自动维护")
+		}
 		if _, e := os.Stat(m.file("enrolled")); e != nil {
 			return nil
 		}
@@ -265,10 +367,10 @@ func (m *Engine) maintain(ctx context.Context, kind string) error {
 		if !sameBoot || prev.Status != "queued" || now.Sub(prev.Started) > 3*time.Minute || now.Before(prev.Started) {
 			return errors.New("缺少本次启动内的有效维护任务")
 		}
-		if prev.Kind != "check" && prev.Kind != "upgrade" && prev.Kind != "driver" {
+		if !slices.Contains([]string{"check", "upgrade", "driver", "package-plan", "package-apply"}, prev.Kind) {
 			return os.ErrPermission
 		}
-		job.Kind, job.Driver = prev.Kind, prev.Driver
+		job.Kind, job.Driver, job.Plan = prev.Kind, prev.Driver, prev.Plan
 	} else {
 		return os.ErrPermission
 	}
@@ -283,6 +385,12 @@ func (m *Engine) maintain(ctx context.Context, kind string) error {
 	job.Finished = &finish
 	job.Message = fmt.Sprintf("本次安装 %d 项，仍有 %d 项可更新", job.Changed, job.Count)
 	job.Status = "ok"
+	if job.Kind == "package-plan" && e == nil {
+		job.Message = fmt.Sprintf("预计变更 %d 个软件包。请在 10 分钟内确认计划。", len(job.Plan.Changes))
+	}
+	if job.Kind == "package-apply" || e != nil {
+		job.Plan = nil
+	}
 	if e != nil {
 		job.Message = e.Error()
 		job.Status = "error"

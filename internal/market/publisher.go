@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AliceSync/go-nas/gnapp"
+	"github.com/AliceSync/zslm-nas/gnapp"
 )
 
 func (s registry) suspended(key string) bool {

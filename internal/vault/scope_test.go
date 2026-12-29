@@ -6,7 +6,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/AliceSync/go-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/model"
 )
 
 func TestSiblingDirectoriesRemainPrivate(t *testing.T) {

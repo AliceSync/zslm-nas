@@ -66,7 +66,7 @@ def stamp(s):
     return email.utils.parsedate_to_datetime(s).timestamp()
 
 
-def get_indexes(root, keys, cached=False):
+def get_indexes(root, keys, cached=False, sections=COMPONENTS, add_missing=False):
     all_records = {}
     for suite in SUITES:
         prefix = BASE + ("debian-security/" if suite.endswith("-security") else "debian/")
@@ -84,13 +84,17 @@ def get_indexes(root, keys, cached=False):
         require(suite == "trixie" or until, "missing expiry")
         print(suite, datetime.datetime.fromtimestamp(date, datetime.timezone.utc),
               hashlib.sha256(signed.read_bytes()).hexdigest(), flush=True)
-        for section in COMPONENTS:
+        for section in sections:
             idx = section + "/binary-amd64/Packages.xz"
             match = re.search(r"(?m)^ ([a-f0-9]{64}) +(\d+) " + re.escape(idx) + "$", text)
             require(match, f"missing signed {idx}")
             part = root / dist / idx
             if not cached:
                 download(prefix + dist + idx, part, int(match[2]), match[1])
+            elif add_missing and section == "contrib" and not part.exists():
+                # Pinned by this cached InRelease. Never mix archive dates.
+                url = prefix + dist + section + "/binary-amd64/by-hash/SHA256/" + match[1]
+                download(url, part, int(match[2]), match[1])
             require(valid(part, int(match[2]), match[1]), "index mismatch")
             raw = lzma.decompress(part.read_bytes())
             # Keep only the subset of fields needed for signed .deb lookups.
@@ -106,7 +110,7 @@ def get_indexes(root, keys, cached=False):
     return all_records
 
 
-def solve(root, keys, seed, suites):
+def solve(root, keys, seed, suites, sections=COMPONENTS):
     # The local mirror need not contain any .deb yet. Simulate with the signed
     # indexes before fetching the resulting versioned dependency closure.
     with tempfile.TemporaryDirectory() as tmp:
@@ -117,7 +121,7 @@ def solve(root, keys, seed, suites):
         (base/"apt.conf").write_text(f'Dir::Etc::Parts "{base}/empty";\n'
                                      'Dir::Etc::main "/dev/null";\n')
         (base/"sources.list").write_text("".join(
-            f"deb [signed-by={keys} by-hash=no] file:{root} {suite} main non-free-firmware\n"
+            f"deb [signed-by={keys} by-hash=no] file:{root} {suite} {' '.join(sections)}\n"
             for suite in suites))
         env = dict(os.environ, APT_CONFIG=str(base/"apt.conf"), LC_ALL="C")
         flags = ["apt-get", "-o", f"Dir::State={base}", "-o", f"Dir::State::status={base}/status",
@@ -140,6 +144,7 @@ def main():
     p.add_argument("--no-firmware", action="store_true")
     p.add_argument("--builder", action="store_true", help="also cache Debian image building tools")
     p.add_argument("--seed", type=Path, help="extract a verified Debian root for the QEMU builder")
+    p.add_argument("--zfs-lab", action="store_true", help="include Debian contrib and OpenZFS/DKMS for an isolated storage lab only")
     p.add_argument("--wifi-lab", action="store_true", help="include hostapd for isolated virtual wireless tests")
     p.add_argument("--verify-only", action="store_true", help="never use the network")
     p.add_argument("--use-indexes", action="store_true", help="reuse signed unexpired local indexes")
@@ -157,7 +162,9 @@ def main():
     require(root.stat().st_uid == os.getuid() and not root.stat().st_mode & 0o022,
             "mirror must be a private directory (chmod 700)")
     require(not any(f.is_symlink() for f in root.rglob("*")), "links in mirror")
-    records = get_indexes(root, keys, args.verify_only or args.use_indexes)
+    sections = COMPONENTS + (("contrib",) if args.zfs_lab else ())
+    records = get_indexes(root, keys, args.verify_only or args.use_indexes, sections,
+                          add_missing=args.zfs_lab and args.use_indexes and not args.verify_only)
     script = (REPO / "scripts/make-image.sh").read_text()
     packages = re.search(r"(?m)^packages=(.+)$", script)[1]
     def base_names(selection):
@@ -188,9 +195,11 @@ def main():
         wanted += re.search(r"(?m)common\).*?install (firmware-.+?) ;;", script)[1].split()
     if args.wifi_lab and not builder:
         wanted.append("hostapd")
+    if args.zfs_lab:
+        wanted += ["zfs-dkms", "zfsutils-linux", "linux-headers-amd64"]
     def resolve(selection):
         resolved = []
-        for name, version in solve(root, keys, selection, SUITES):
+        for name, version in solve(root, keys, selection, SUITES, sections):
             found = next((records[(name,version,s)] for s in SUITES if (name,version,s) in records), None)
             require(found, f"unverified package {name}={version}")
             add(found)
@@ -224,7 +233,7 @@ def main():
         # package versions or extra firmware for a separate lab.
         hashes = {path: digest for _, path, _, digest in files.values()}
         for suite in SUITES:
-            for suffix in ("InRelease", *(c + "/binary-amd64/Packages.xz" for c in COMPONENTS)):
+            for suffix in ("InRelease", *(c + "/binary-amd64/Packages.xz" for c in sections)):
                 path = f"dists/{suite}/{suffix}"
                 with (root / path).open("rb") as stream:
                     hashes[path] = hashlib.file_digest(stream, "sha256").hexdigest()

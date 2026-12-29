@@ -1,13 +1,13 @@
 #!/bin/sh
 # PID 1 of the read-only installer. No systemd units, shell, SSH or HTTP.
 set -eu
-export PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 HOME=/run/gnas
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 HOME=/run/zslm-nas-installer
 umask 077
 stop() {
-    echo 'Go NAS installer stopped. Check the display, keyboard and installation medium. Power off to retry.'
+    echo 'ZSLM NAS installer stopped. Check the display, keyboard and installation medium. Power off to retry.'
     while :; do sleep 60; done
 }
-[ "$$" -eq 1 ] && [ -s /run/gnas/source ] || exit 1
+[ "$$" -eq 1 ] && [ -s /run/zslm-nas-installer/source ] || exit 1
 trap stop EXIT
 mount -t tmpfs -o mode=1777,nosuid,nodev,size=128m tmpfs /tmp
 mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /etc/udev/rules.d
@@ -21,9 +21,12 @@ done
 udevadm trigger --type=subsystems --action=add
 udevadm trigger --type=devices --action=add
 udevadm settle --timeout=30 || :
-echo 'Go NAS: opening installer ...'
-cd /run/gnas
+echo 'ZSLM NAS: opening installer ...'
+cd /run/zslm-nas-installer
 if ./installer; then
     sync
     /bin/busybox poweroff -f
+elif [ "$?" = 42 ]; then
+    sync
+    /bin/busybox reboot -f
 fi

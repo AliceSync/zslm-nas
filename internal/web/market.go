@@ -12,12 +12,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AliceSync/go-nas/gnapp"
-	"github.com/AliceSync/go-nas/internal/host"
-	"github.com/AliceSync/go-nas/internal/market"
-	"github.com/AliceSync/go-nas/internal/model"
-	"github.com/AliceSync/go-nas/internal/secure"
-	"github.com/AliceSync/go-nas/internal/vault"
+	"github.com/AliceSync/zslm-nas/gnapp"
+	"github.com/AliceSync/zslm-nas/internal/host"
+	"github.com/AliceSync/zslm-nas/internal/market"
+	"github.com/AliceSync/zslm-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/vault"
 )
 
 func (s *Server) market(ctx context.Context, v market.Request) (market.Reply, error) {
@@ -32,6 +32,7 @@ func (s *Server) market(ctx context.Context, v market.Request) (market.Reply, er
 }
 
 type storeInfo struct {
+	Retained  []market.Retained         `json:"retained,omitempty"`
 	Suspended []string                  `json:"suspended,omitempty"`
 	Schedules map[string]scheduleStatus `json:"schedules,omitempty"`
 	Apps      []market.Listing          `json:"apps"`
@@ -57,6 +58,7 @@ func (s *Server) storeInfo(ctx context.Context, a session) (storeInfo, error) {
 			info.Suspended = append(info.Suspended, gnapp.Fingerprint(key))
 		}
 		info.Apps = list.Apps
+		info.Retained = list.Retained
 	}
 	for _, v := range list.Apps {
 		if v.Installed == nil {
@@ -89,6 +91,7 @@ func (s *Server) storeInfo(ctx context.Context, a session) (storeInfo, error) {
 			if g.Output != "" && !data.Can(a.User, g.Output, model.Browse|model.Create) {
 				g.Output = ""
 			}
+			v.Location = market.Location{}
 			v.Package = *v.Installed
 			v.Update = false
 			info.Apps = append(info.Apps, v)
@@ -99,15 +102,15 @@ func (s *Server) storeInfo(ctx context.Context, a session) (storeInfo, error) {
 }
 
 type storeChange struct {
-	Action   string         `json:"action"`
-	ID       string         `json:"id"`
-	Password string         `json:"password"`
-	Confirm  string         `json:"confirm"`
-	Key      string         `json:"key"`
-	Path     string         `json:"path"`
-	Digest   string         `json:"digest"`
-	Grant    model.AppGrant `json:"grant"`
-	Revision uint64         `json:"revision"`
+	Location market.Location `json:"location"`
+	Action   string          `json:"action"`
+	ID       string          `json:"id"`
+	Confirm  string          `json:"confirm"`
+	Key      string          `json:"key"`
+	Path     string          `json:"path"`
+	Digest   string          `json:"digest"`
+	Grant    model.AppGrant  `json:"grant"`
+	Revision uint64          `json:"revision"`
 }
 
 func (s *Server) bundle(ctx context.Context, in storeChange, a session) (any, error) {
@@ -212,7 +215,7 @@ func (s *Server) storeAPI(w http.ResponseWriter, r *http.Request, a session) (re
 		return nil, e
 	}
 	if in.Action != "inspect" {
-		if e := s.confirm(a, in.Password); e != nil {
+		if e := s.alive(a); e != nil {
 			return nil, e
 		}
 	}
@@ -237,6 +240,12 @@ func (s *Server) storeAPI(w http.ResponseWriter, r *http.Request, a session) (re
 		return success, s.runSchedule(ctx, in.ID, in.Digest, time.Now())
 	case "grant":
 		return success, s.grant(ctx, in, a)
+	case "move-data", "return-data":
+		if s.store.Snapshot().Revision != in.Revision {
+			return nil, vault.ErrChanged
+		}
+		_, err := s.market(ctx, market.Request{Action: in.Action, ID: in.ID, Digest: in.Digest, Location: in.Location})
+		return success, err
 	case "trust", "untrust", "suspend", "restore", "forget", "install", "uninstall", "start", "stop":
 	default:
 		return nil, os.ErrPermission
@@ -244,6 +253,9 @@ func (s *Server) storeAPI(w http.ResponseWriter, r *http.Request, a session) (re
 	// Installation, replacement and removal always invalidate the former grant.
 	// If there is a crash between the two stores, the generation/digest binding
 	// leaves a newly installed program disabled and without authority.
+	if in.Action == "install" && !slices.Contains([]string{"", "read", "write", "none"}, in.Grant.Private) {
+		return nil, os.ErrPermission
+	}
 	if in.Action == "start" && !s.store.Snapshot().AppAllowed(a.User, in.ID, in.Digest) {
 		return nil, errors.New("请先完成使用授权")
 	}
@@ -258,7 +270,7 @@ func (s *Server) storeAPI(w http.ResponseWriter, r *http.Request, a session) (re
 				if d.Apps == nil {
 					d.Apps = map[string]model.AppGrant{}
 				}
-				d.Apps[in.ID] = model.AppGrant{Digest: in.Digest, Generation: secure.Random(16)}
+				d.Apps[in.ID] = model.AppGrant{Private: in.Grant.Private, Digest: in.Digest, Generation: secure.Random(16)}
 			}
 			return nil
 		})
@@ -363,12 +375,12 @@ func (s *Server) runApp(w http.ResponseWriter, r *http.Request, a session) (resu
 	if !allowed() {
 		return nil, os.ErrPermission
 	}
-	out, e := s.market(r.Context(), market.Request{Action: "call", ID: in.ID, Digest: in.Digest, Generation: g.Generation, Call: &req})
+	out, e := s.market(r.Context(), market.Request{Action: "call", ID: in.ID, Digest: in.Digest, Generation: g.Generation, Private: g.Private, Call: &req})
 	if e != nil {
 		return nil, e
 	}
 	p := out.Page
-	if p == nil || p.Validate() != nil || p.Save || len(p.Data) > 0 || !allowed() {
+	if p == nil || p.Validate() != nil || p.SaveConfig || len(p.Config) != 0 || p.Save || len(p.Data) > 0 || !allowed() {
 		return nil, os.ErrPermission
 	}
 	tracks, err := mediaEntries(p, entries, a.User, s.store.Snapshot())
@@ -385,6 +397,9 @@ func (s *Server) runApp(w http.ResponseWriter, r *http.Request, a session) (resu
 		p.Export = nil
 	} else if in.Action == "export" {
 		return nil, errors.New("应用未提供导出内容")
+	}
+	if p.Notify && allowed() {
+		s.appNotification(a.User, in.ID)
 	}
 	return struct {
 		*gnapp.Page

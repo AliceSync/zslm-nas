@@ -17,18 +17,20 @@ import (
 )
 
 const (
-	relayHost   = "relay.gonas.test:9445"
+	relayHost   = "relay.zslmnas.test:9445"
 	relayTCP    = "127.0.0.1:9445"
 	resolverTCP = "127.0.0.1:19451"
 	proxyTCP    = "127.0.0.1:19452"
+	mailTCP     = "127.0.0.1:19454"
 	fileTCP     = "127.0.0.1:19453"
-	fileHost    = "fixture.gonas.example.com"
+	fileHost    = "fixture.zslmnas.example.com"
 	virtualIP   = "93.184.216.34"
-	aptContent  = "Go NAS isolated APT data\n"
+	aptContent  = "ZSLM NAS isolated APT data\n"
 	samplePath  = "/local/relay-sample.bin"
 )
 
 type fixture struct {
+	alerts
 	password                         string
 	sample                           string
 	doh, links, answers, apt, ranges atomic.Int64
@@ -46,6 +48,8 @@ func (f *fixture) connect(w http.ResponseWriter, r *http.Request) {
 		target = relayTCP
 	case resolverTCP:
 		target = resolverTCP
+	case virtualIP + ":465":
+		target = mailTCP
 	case virtualIP + ":443":
 		target = fileTCP
 	default:
@@ -101,7 +105,7 @@ func (f *fixture) dns(w http.ResponseWriter, r *http.Request) {
 	}
 	name := strings.ToLower(strings.Join(parts, "."))
 	answer := []byte{192, 0, 2, 44}
-	if name == "relay.gonas.test" {
+	if name == "relay.zslmnas.test" {
 		answer = []byte{127, 0, 0, 1}
 	}
 	if name == fileHost {
@@ -110,7 +114,7 @@ func (f *fixture) dns(w http.ResponseWriter, r *http.Request) {
 	resp := append([]byte(nil), q[:pos+5]...)
 	resp[2], resp[3] = 0x81, 0x80
 	clear(resp[6:12])
-	if name != "relay.gonas.test" && name != "probe.gonas.test" && name != fileHost {
+	if name != "relay.zslmnas.test" && name != "probe.zslmnas.test" && name != fileHost {
 		resp[3] |= 3
 	} else if binary.BigEndian.Uint16(q[pos+1:]) == 1 {
 		f.answers.Add(1)
@@ -123,11 +127,19 @@ func (f *fixture) dns(w http.ResponseWriter, r *http.Request) {
 }
 
 // This numeric IP is input to the CONNECT policy only. connect() always
-// sends accepted traffic to one of its three fixed loopback listeners.
+// sends accepted traffic to one of its fixed loopback listeners.
 func (f *fixture) files(w http.ResponseWriter, r *http.Request) {
 	if r.Host != fileHost || r.TLS == nil || r.TLS.ServerName != fileHost ||
-		r.Method != "GET" || r.Header.Get("Proxy-Authorization") != "" {
+		r.Header.Get("Proxy-Authorization") != "" {
 		w.WriteHeader(403)
+		return
+	}
+	if r.Method == "POST" {
+		f.push(w, r)
+		return
+	}
+	if r.Method != "GET" {
+		w.WriteHeader(405)
 		return
 	}
 	switch r.URL.Path {
@@ -149,6 +161,7 @@ func (f *fixture) files(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *fixture) serve() {
+	f.mailServer()
 	// Distinct blocks expose ordering mistakes at every Range boundary.
 	var sample strings.Builder
 	for _, block := range []string{"a", "b", "c", "d"} {

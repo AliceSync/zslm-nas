@@ -10,7 +10,7 @@ k=$(find "$lab/seed/boot" -name 'vmlinuz-*-amd64' -type f -printf '%f\n' | sort 
 [[ $k =~ ^vmlinuz-[0-9a-z.+-]+-amd64$ ]]
 [[ ! -L $lab/seed && ! -e $lab/initrd ]]
 install -m0755 "$(dirname "$0")/builder-init.sh" "$lab/seed/builder-init"
-printf '%s %s\n' "${GONAS_IMAGE_GIB:-16}" "${GONAS_FIRMWARE:-common}" >"$lab/seed/settings"
+printf '%s %s\n' "${ZSLMNAS_IMAGE_GIB:-16}" "${ZSLMNAS_FIRMWARE:-common}" >"$lab/seed/settings"
 install -m0600 "$lab/seed/boot/$k" "$lab/vmlinuz"
 cd "$lab/seed"
 depmod -b "$PWD" "${k#vmlinuz-}"

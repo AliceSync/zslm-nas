@@ -48,7 +48,7 @@ func newCanvas(dir string) (*canvas, error) {
 		return nil, err
 	}
 	bad := errors.New("invalid installer font")
-	if !strings.HasPrefix(string(data[:min(len(data), 9)]), "GNASFONT1") {
+	if !strings.HasPrefix(string(data[:min(len(data), 9)]), "ZSLMFONT1") {
 		return nil, bad
 	}
 	c := &canvas{RGBA: image.NewRGBA(image.Rect(0, 0, width, height)), font: make(map[int]map[rune]letter)}
@@ -191,5 +191,5 @@ func (c *canvas) logo(x, y int, light bool) {
 	c.box(x+7, y+13, 24, 4, 2, bg)
 	c.box(x+7, y+21, 24, 4, 2, bg)
 	c.box(x+23, y+10, 8, 8, 4, 0xff9854)
-	c.text(x+50, y+3, 26, fg, "Go NAS")
+	c.text(x+50, y+3, 26, fg, "作死Nas")
 }

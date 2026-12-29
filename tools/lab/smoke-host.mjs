@@ -37,8 +37,8 @@ const image = work+'/verified.img'
 const monitor = (...args) => execFileSync('python3', ['-I', root+'tools/lab/monitor.py', vm, ...args],
   {encoding:'utf8', timeout:30000}).trim()
 const pass = () => randomBytes(24).toString('hex')
-const web = pass(), system = pass(), sample = '晴海存储测试 '+pass()
-let identity, fsid, mdid, child, port
+const web = pass(), sample = '作死Nas存储测试 '+pass()
+let identity, fsid, mdid, child, port, alternate
 
 function prepare() {
   const fs = statfsSync(work)
@@ -67,10 +67,10 @@ function blank() {
   }
 }
 
-async function certificate() {
+async function certificate(endpoint=port) {
   // Trust on first boot of the checksum-verified local image. The browser
   // allows only its SPKI exception. Pin the same certificate on both boots.
-  const socket = connect({host,port,rejectUnauthorized:false,minVersion:'TLSv1.2'})
+  const socket = connect({host,port:endpoint,rejectUnauthorized:false,minVersion:'TLSv1.2'})
   try {
     await once(socket, 'secureConnect', {signal:AbortSignal.timeout(5000)})
     const cert = socket.getPeerX509Certificate()
@@ -116,7 +116,7 @@ async function browser(verify) {
 function makeTestCD() {
   // Only GRUB and its disk marker are copied from the verified release.
   // No guest OS, network, installation hooks or disk-writing commands.
-  const iso = resolve(dirname(source),'go-nas-'+version+'-install-amd64.iso')
+  const iso = resolve(dirname(source),'zslm-nas-'+version+'-install-amd64.iso')
   assert(lstatSync(iso).isFile())
   copyFileSync(iso,work+'/install.iso',constants.COPYFILE_EXCL)
   assert.equal(execFileSync('sha256sum',['install.iso'],{cwd:work,encoding:'utf8'}).split(' ')[0],
@@ -131,9 +131,9 @@ function makeTestCD() {
   writeFileSync(work+'/cd/boot/grub/grub.cfg',[
     'set default=0', 'set timeout=-1', 'set menu_color_normal=white/black',
     'set menu_color_highlight=white/blue',
-    "menuentry 'Go NAS lab - isolated guest online - Enter to power off' {",
+    "menuentry 'ZSLM NAS lab - isolated guest online - Enter to power off' {",
     '  halt','}',''].join('\n'))
-  run(['-as','mkisofs','-R','-V','GONAS_LAB','-b',grub+'/eltorito.img','-no-emul-boot',
+  run(['-as','mkisofs','-R','-V','ZSLMNAS_LAB','-b',grub+'/eltorito.img','-no-emul-boot',
     '-boot-load-size','4','-boot-info-table','--grub2-boot-info','-o','lab.iso','cd'])
   const cd = readFileSync(work+'/lab.iso')
   assert(cd.length<12*2**20 && cd.toString('ascii',32769,32774)==='CD001')
@@ -145,27 +145,80 @@ async function webSSH({js,click,until,shot,show,session}) {
   assert.equal(session.ssh,'gna-labowner')
   await click('#dock [data-do=launch]')
   await click('#popup [data-act=terminal]')
-  await click('.app-terminal [data-act=connect]')
-  await show('dialog[open] [name=password]')
-  await js(`const f=document.querySelector('dialog[open] form')
-    if(f.elements.name.value!==arguments[0]||!f.elements.name.readOnly)throw Error('wrong SSH account')
-    f.elements.password.value=arguments[1];f.requestSubmit()`,session.ssh,web)
   await show('.app-terminal .term-input')
+  assert(!(await js('return !!document.querySelector("dialog[open] [name=password]")')),'unexpected SSH password dialog')
   const line = text => js(`const e=document.querySelector('.app-terminal .term-input')
     e.value=arguments[0]
     e.dispatchEvent(new Event('input'))
     e.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',cancelable:true}))`,text)
   const output = 'document.querySelector(".app-terminal .terminal").textContent'
-  await until('return /password:/i.test('+output+')',40)
-  await line(system)
   await until('return /gna-labowner@[^ ]+.*\\$/.test('+output+')',40)
   await line("printf 'USER=%s UID=%s\\n' \"$(id -un)\" \"$(id -u)\"")
   await until('return /USER=gna-labowner UID=[1-9][0-9]{3,}/.test('+output+')',30)
-  assert(!(await js('return '+output+'.includes(arguments[0])',system)), 'unexpected password echo')
   await shot('web-ssh')
+  await line('sudo -k -p "Verify account: " id')
+  await until('return '+output+'.trimEnd().endsWith("Verify account:")',30)
+  await line(web)
+  await until('return '+output+'.includes("uid=0(root)")',45)
+  assert(!(await js('return '+output+'.includes(arguments[0])',web)), 'unexpected password echo')
   await line('exit')
   await until('return document.querySelector(".app-terminal .term-input").disabled',30)
   console.log('OK Web SSH logged in as the administrator’s non-root system account')
+}
+
+// Use explicit QEMU forwardings, never the raw guest URLs, which could
+// accidentally point at unrelated host services. Browser cookies are scoped
+// to the pinned local host. Only the new guest listener may confirm a trial.
+async function checkPorts({js,send,show,click,until}) {
+  const status = () => js('return fetch("/api/entrance").then(r=>r.json())')
+  const trial = async next => {
+    if (!await js('return !!document.querySelector(".app-settings")')) await click('#dock [data-app=settings]')
+    await click('.app-settings [data-act=ports]')
+    await show('dialog[open] input[name=port]')
+    await js(`const f=document.querySelector("dialog[open] form")
+      f.elements.port.value=arguments[0]
+      f.elements.port.dispatchEvent(new Event("input"))
+      if(f.elements.password)throw Error("unexpected password prompt")
+      f.elements.from443.checked=false
+      f.requestSubmit()`,next)
+    await show('dialog[open] footer a[target=_blank]')
+    const dest = await js('return document.querySelector("dialog[open] footer a").href')
+    assert.equal(dest,'https://'+host+(next===443?'':':'+next)+'/#web-port')
+    const candidate = await status()
+    assert(candidate.trialId && candidate.trial.port===next && !candidate.reached)
+    return candidate.trialId
+  }
+  const confirm = async (external,next,id) => {
+    assert.deepEqual(await certificate(external),identity)
+    const url = 'https://'+host+':'+external
+    await send('url',{url:url+'/#web-port'})
+    await show('dialog[open] [data-act=cancelPort]')
+    assert.equal(await js('return document.querySelector("dialog[open] .codebox").innerText'),url)
+    const candidate = await status()
+    assert(candidate.reached && candidate.trialId===id && candidate.trial.port===next)
+    await click('dialog[open] button[type=submit]')
+    await until('return !document.querySelector("dialog[open]") && !location.hash')
+    const result = await status()
+    assert(result.port===next && !result.trial && !result.from443)
+  }
+  const primary = await send('window')
+  const first = await trial(10443)
+  await click('dialog[open] [data-act=cancelPort]')
+  await until('return !document.querySelector("dialog[open]")')
+  assert(!(await status()).trial)
+  const second = await trial(10443)
+  assert.notEqual(second,first)
+  const {handle} = await send('window/new',{type:'tab'})
+  await send('window',{handle})
+  await confirm(alternate,10443,second)
+  const back = await trial(443)
+  await send('window',undefined,'DELETE')
+  await send('window',{handle:primary})
+  // Force a fresh navigation instead of changing only the URL fragment.
+  await send('url',{url:'about:blank'})
+  await confirm(port,443,back)
+  await show('.app-dashboard')
+  console.log('OK two-tab settings, cancellation, NAT-aware confirmation, 10443 without redirect and return to 443')
 }
 
 async function nestedVM({js,send,shot,click,show,until,session}) {
@@ -173,7 +226,7 @@ async function nestedVM({js,send,shot,click,show,until,session}) {
   const cd = makeTestCD()
   const sha = createHash('sha256').update(cd).digest('hex')
   const code = await js(`return fetch('/api/files?path=%2Flocal%2Flab.iso',{
-      method:'PUT',headers:{'X-Go-NAS':'1','X-CSRF-Token':arguments[1],'Content-Type':'application/octet-stream'},
+      method:'PUT',headers:{'X-ZSLM-NAS':'1','X-CSRF-Token':arguments[1],'Content-Type':'application/octet-stream'},
       body:Uint8Array.from(atob(arguments[0]),x=>x.charCodeAt(0))
     }).then(r=>r.status)`,cd.toString('base64'),session.csrf)
   assert([200,201,204].includes(code),'CD upload failed')
@@ -187,9 +240,10 @@ async function nestedVM({js,send,shot,click,show,until,session}) {
   const fill = async fields => js(`const f=document.querySelector("dialog[open] form")
     for(const [k,v] of Object.entries(arguments[0]))f.elements[k].value=v
     if(!f.checkValidity())throw Error("invalid lab form")
-    f.requestSubmit()`,{...fields,password:web})
+    if(f.elements.password)throw Error("unexpected password prompt")
+    f.requestSubmit()`,fields)
   const completed = async () => {
-    await until('return !document.querySelector("dialog[open] [name=password]") || !!document.querySelector("dialog[open] .form-error")?.innerText',180)
+    await until('return !document.querySelector("dialog[open] button[type=submit]") || !!document.querySelector("dialog[open] .form-error")?.innerText',180)
     const error = await js('return document.querySelector("dialog[open] .form-error")?.innerText')
     if (error) throw Error(error)
   }
@@ -205,16 +259,16 @@ async function nestedVM({js,send,shot,click,show,until,session}) {
   await shot('vm-running')
   // This path runs only in the new, private, checksum-verified QEMU child.
   const power = () => js(`return fetch('/api/power',{method:'POST',
-    headers:{'Content-Type':'application/json','X-Go-NAS':'1','X-CSRF-Token':arguments[1]},
-    body:JSON.stringify({action:'poweroff',confirm:'POWEROFF',password:arguments[0]})
-    }).then(async r=>[r.status,await r.json()])`,web,session.csrf)
+    headers:{'Content-Type':'application/json','X-ZSLM-NAS':'1','X-CSRF-Token':arguments[0]},
+    body:JSON.stringify({action:'poweroff',confirm:'POWEROFF'})
+    }).then(async r=>[r.status,await r.json()])`,session.csrf)
   assert.deepEqual(await certificate(),identity)
   assert.equal(monitor('status'),'running')
   const [status,result] = await power()
   assert(status===400 && result.error?.includes('关闭所有运行中或暂停的虚拟机'),'expected host power guard')
   console.log('OK NAS shutdown rejected while the guest was running')
   await click('.app-vm [data-act=console]')
-  await show('dialog[open] [name=password]')
+  await show('dialog[open] button[type=submit]')
   await fill({})
   await completed()
   await show('.vnc-view canvas')
@@ -270,7 +324,7 @@ async function verify(reboot) {
       await js('document.querySelector(arguments[0]).click()',sel)
     }
     const state = () => js('return fetch("/api/session").then(r=>r.json())')
-    const inventory = () => js('return fetch("/api/host?op=inventory").then(r=>r.json())')
+    const inventory = (op='inventory') => js('return fetch("/api/host?op="+arguments[0]).then(r=>r.json())',op)
     await show('#login .welcome')
     const init = await state()
     assert(init.managed && !init.demo && init.setup === !reboot && init.version === version)
@@ -278,15 +332,26 @@ async function verify(reboot) {
       await show('#login .enroll')
       await shot('setup')
     }
+    const capture = name => {
+      monitor('shot',name+'.png')
+      copyFileSync(vm+'/'+name+'.png',lab+'/'+name+'.png',constants.COPYFILE_EXCL)
+    }
+    capture(reboot?'reboot-login':'login')
+    if (!reboot) {
+      // A blank login line must not switch to a separate screen.
+      monitor('key','ret')
+      await wait(1400)
+      capture('login-enter')
+    }
     await js(`const f=document.querySelector("#login .welcome")
       f.elements.user.value="labowner"
       f.elements.password.value=arguments[0]
-      if(arguments[2]){
+      if(arguments[1]){
         if(f.elements.token)throw Error("unexpected setup code")
         f.elements.repeat.value=arguments[0]
-        f.elements.systemPassword.value=f.elements.repeatSystem.value=arguments[1]
+        if(f.elements.systemPassword||f.elements.repeatSystem)throw Error('unexpected separate SSH password')
       }
-      f.requestSubmit()`,web,system,!reboot)
+      f.requestSubmit()`,web,!reboot)
     await until('return document.querySelector("#login")?.hidden')
     if (!reboot) {
       await send('refresh',{})
@@ -295,16 +360,30 @@ async function verify(reboot) {
     const session = await state()
     assert.equal(session.role,'admin')
     assert.equal(session.setup,false)
-    if (withVM) return nestedVM({js,send,shot,click,show,until,session})
+    if (withVM) {
+      await checkPorts({js,send,show,click,until})
+      await click('#dock [data-do=launch]')
+      await click('#popup [data-act=storage]')
+      await click('.app-storage [data-act=prepareZFS]')
+      await show('dialog[open] [name=names]')
+      assert.equal(await js('return document.querySelector("dialog[open] [name=names]").value'),
+        'linux-headers-amd64 zfs-dkms zfsutils-linux')
+      await click('dialog[open] footer [data-act=close]')
+      await until('return !document.querySelector("dialog[open]")')
+      await click('.app-system [data-act=closeWin]')
+      await click('.app-storage [data-act=closeWin]')
+      console.log('OK OpenZFS setup from storage, three package names and cancellation without installation')
+      return nestedVM({js,send,shot,click,show,until,session})
+    }
     await click('#dock [data-do=launch]')
     await click('#popup [data-act=storage]')
     await show('.app-storage [data-act=create]')
     if (!reboot) {
       const disks = (await inventory()).disks
       const data = disks.filter(d=>!d.blocked).sort((a,b)=>a.serial.localeCompare(b.serial))
-      assert.deepEqual(data.map(d=>d.serial),['GONAS-DATA-1','GONAS-DATA-2'])
+      assert.deepEqual(data.map(d=>d.serial),['ZSLMNAS-DATA-1','ZSLMNAS-DATA-2'])
       assert(data.every(d=>d.size===20*2**30 && d.sequence && /^vd[ab]$/.test(d.name)))
-      assert(disks.some(d=>d.serial==='GONAS-QEMU-01' && d.blocked && d.mounts.includes('/')))
+      assert(disks.some(d=>d.serial==='ZSLMNAS-QEMU-01' && d.blocked && d.mounts.includes('/')))
       console.log('OK browser enrollment, refresh, protected system and two new QEMU disks')
       await shot('inventory')
       await click('.app-storage [data-act=create]')
@@ -316,8 +395,8 @@ async function verify(reboot) {
       const phrase = await js('return document.querySelector("dialog[open] .mono").innerText')
       assert.match(phrase,/^ERASE testmd [0-9A-F]{6}$/)
       const txt = await js('return document.querySelector("dialog[open]").innerText')
-      assert(txt.includes('GONAS-DATA-1') && txt.includes('GONAS-DATA-2') &&
-        !txt.includes('GONAS-QEMU') && txt.includes('RAID 1'))
+      assert(txt.includes('ZSLMNAS-DATA-1') && txt.includes('ZSLMNAS-DATA-2') &&
+        !txt.includes('ZSLMNAS-QEMU') && txt.includes('RAID 1'))
       assert.deepEqual(await certificate(),identity)
       assert.equal(monitor('status'),'running')
       blank()
@@ -332,10 +411,16 @@ async function verify(reboot) {
     let r, lastState
     const end = Date.now()+1800_000
     for (;;) {
-      r = await inventory()
+      r = await inventory('monitor')
       const ar = r.arrays?.[0]
       const stage = ar?.sync || 'starting'
       if (stage !== lastState) console.log('RAID synchronization:',stage)
+      if (!lastState && !reboot && stage === 'resync') {
+        await until('return document.querySelector(".app-storage [data-pool=testmd]")?.innerText.includes("初次同步")',45)
+        assert.equal(await js('return !!document.querySelector(".app-storage [data-pool=testmd] [data-act=folder]")'),false)
+        await click('.app-storage [data-pool=testmd] summary')
+        await shot('sync')
+      }
       lastState = stage
       if (ar && ar.degraded===0 && ar.sync==='idle' && r.volumes?.[0]?.mounted) break
       assert(Date.now()<end,'RAID synchronization or mount timed out')
@@ -343,6 +428,8 @@ async function verify(reboot) {
     }
     assert.equal(r.arrays.length,1)
     assert.equal(r.volumes.length,1)
+    await show('.app-storage [data-pool=testmd] [data-act=folder]')
+    console.log('OK desktop updated automatically after the array became available')
     const a = r.arrays[0], vol = r.volumes[0]
     assert(vol.name==='testmd' && vol.fsid && vol.uuid && vol.uuid===a.uuid)
     assert(r.members.testmd.length===2 && r.members.testmd.every(d=>d.state==='matched'))
@@ -355,7 +442,7 @@ async function verify(reboot) {
     const path = '/testmd/qemu-check.txt'
     if (!reboot) {
       const code = await js(`return fetch('/api/files?path='+encodeURIComponent(arguments[0]),{
-        method:'PUT',headers:{'X-Go-NAS':'1','X-CSRF-Token':arguments[1],
+        method:'PUT',headers:{'X-ZSLM-NAS':'1','X-CSRF-Token':arguments[1],
         'Content-Type':'application/octet-stream'},body:arguments[2]}).then(r=>r.status)`,path,session.csrf,sample)
       assert([200,201,204].includes(code))
     }
@@ -363,7 +450,8 @@ async function verify(reboot) {
       .then(r=>r.ok?r.text():null)`,path)
     assert(content===sample,'file readback mismatch')
     console.log('OK stored bytes match')
-    await click('.app-storage [data-pool=testmd] summary')
+    if (!await js('return !!document.querySelector(".app-storage [data-pool=testmd] details[open]")'))
+      await click('.app-storage [data-pool=testmd] summary')
     await wait(600)
     await shot(reboot?'after-reboot':'ready')
     console.log(reboot?'OK original administrator, MD and ext4 identities, members, mount and file after reboot':
@@ -376,9 +464,17 @@ async function boot(reboot) {
   listener.listen(0,host)
   await once(listener,'listening')
   port = listener.address().port
+  if (withVM) {
+    const extra = createServer()
+    extra.listen(0,host)
+    await once(extra,'listening')
+    alternate = extra.address().port
+    await new Promise(resolve=>extra.close(resolve))
+  }
   await new Promise(resolve => listener.close(resolve))
-  const env = {...process.env,GONAS_VM_PORT:String(port),GONAS_VM_DISPLAY:'none',
-    GONAS_VM_BUS:'nvme',GONAS_VM_DATA:withVM?'0':'2',GONAS_VM_FIRMWARE:'uefi',GONAS_VM_SSH:''}
+  const env = {...process.env,ZSLMNAS_VM_PORT:String(port),ZSLMNAS_VM_DISPLAY:'none',
+    ZSLMNAS_VM_ALT:withVM?String(alternate):'',ZSLMNAS_VM_HTTP:'',
+    ZSLMNAS_VM_BUS:'nvme',ZSLMNAS_VM_DATA:withVM?'0':'2',ZSLMNAS_VM_FIRMWARE:'uefi',ZSLMNAS_VM_SSH:''}
   child = spawn(root+'scripts/qemu.sh',reboot?['boot',vm]:['raw',vm,image],
     {env,stdio:['ignore','ignore','inherit']})
   const exited = once(child,'exit')

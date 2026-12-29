@@ -1,5 +1,5 @@
 import {$,$$,state,admin,demo,api,esc,icon,tile,register,apps,openApp,attempt,notice,hideAll,closePopup,popup,menuItem,field,action,view,roleName,signOut} from './core.js'
-import {avatar} from './icons.js'
+import {avatar,setAvatar} from './icons.js'
 import {dashboard,sync,showAlerts} from './overview.js'
 import {files,trash} from './files.js'
 import {storage,services,plugins,downloads,virtual} from './system.js'
@@ -12,11 +12,11 @@ import {terminal} from './console.js'
 
 register('dashboard','系统概览',[820,608],dashboard)
 register('files','文件管理',[965,620],files)
-register('storage','存储管理',[950,624],storage,true)
+register('storage','存储管理',[950,720],storage,true)
 register('downloads','下载中心',[820,550],downloads,true)
-register('market','应用商店',[928,635],market)
+register('market','应用商店',[928,775],market)
 register('shares','文件共享',[790,625],shares)
-register('system','系统管理',[899,695],appliance,true)
+register('system','系统管理',[920,760],appliance,true)
 register('remote','远程访问',[836,638],remote,true)
 register('plugins','存储工具',[905,600],plugins,true)
 register('vm','虚拟机',[910,615],virtual,true)
@@ -25,7 +25,7 @@ register('services','系统服务',[890,610],services,true)
 register('policy','用户与权限',[952,634],policy,true)
 register('events','活动日志',[816,585],events)
 register('trash','回收站',[810,550],trash)
-register('settings','设置',[786,552],settings)
+register('settings','设置',[786,665],settings)
 
 const get=id=>state.apps.get(id)
 const titles=ids=>ids.filter(id=>apps().includes(get(id)))
@@ -57,13 +57,14 @@ function accountMenu(anchor){
   ${menuItem('settings','settings','个人设置')}${admin()?menuItem('policy','users','用户与权限'):''}${menuItem('events','log','活动日志')}<hr>${menuItem('logout','logout','退出登录')}`,anchor,id=>id==='logout'?signOut():openApp(id),'account-pop')
 }
 function showAbout(){
- view('关于 Go NAS',`<div class="about"><img src="/logo.svg" alt=""><h2>Go NAS · 晴海</h2><p>v${esc(state.me.version)} · MIT License</p></div>
- <p>${demo()?'当前为本机演示。磁盘、系统状态、终端、服务和虚拟机为模拟数据。临时文件、账户权限与内置插件可以实际操作。退出演示程序后数据会清理。':'本机管理界面由 Go NAS 提供。建议定期验证独立备份，并将管理网络与其他网络隔离。'}</p>
+ view('关于 作死Nas',`<div class="about"><img src="/logo.svg" alt=""><h2>作死Nas</h2><p>v${esc(state.me.version)} · MIT License</p><p>非盈利组织作死联萌 · zslm.org</p></div>
+ <p>${demo()?'当前为本机演示。磁盘、系统状态、终端、服务和虚拟机为模拟数据。临时文件、账户权限与内置插件可以实际操作。退出演示程序后数据会清理。':'本机管理界面由 作死Nas 提供。建议定期验证独立备份，并将管理网络与其他网络隔离。'}</p>
  <p class="muted">双击窗口标题栏可最大化。按 Alt + M 最小化，Alt + 空格打开全部应用。</p>`)
 }
 function desktop(){
+ setAvatar(state.me.avatar)
  $('#login').hidden=true;$('#desktop').hidden=false
- $('#bar').innerHTML=`<div><button class="brand" data-do="home" title="显示桌面"><img src="/logo.svg" alt="">Go NAS</button><b></b>
+ $('#bar').innerHTML=`<div><button class="brand" data-do="home" title="显示桌面"><img src="/logo.svg" alt="">作死Nas</button><b></b>
    <button data-do="launch" class="popup-trigger launch-top">${icon('grid',15)}应用${icon('chevron',13)}</button>
    <button data-do="windows" class="popup-trigger window-top">窗口</button>
    ${state.me.remote?'<button data-do="about" class="demo-label">远程访问</button>':demo()?'<button data-do="about" class="demo-label">演示模式</button>':''}</div>
@@ -114,12 +115,13 @@ function desktop(){
  $('#area').addEventListener('contextmenu',e=>{
    if(e.target.closest('.win'))return
    e.preventDefault()
-   popup(menuItem('dashboard','dashboard','系统概览')+menuItem('files','folder','打开文件管理')+'<hr>'+menuItem('settings','settings','桌面设置')+menuItem('about','info','关于 Go NAS'),e,id=>id==='about'?showAbout():openApp(id))
+   popup(menuItem('dashboard','dashboard','系统概览')+menuItem('files','folder','打开文件管理')+'<hr>'+menuItem('settings','settings','桌面设置')+menuItem('about','info','关于 作死Nas'),e,id=>id==='about'?showAbout():openApp(id))
  })
  document.addEventListener('keydown',e=>{
    if(e.altKey&&e.code==='Space'&&!$('dialog[open]')){e.preventDefault();launcher($('.launch-top'))}
  })
  openApp('dashboard')
+ if(state.me.ports&&location.hash==='#web-port')import('./ports.js').then(m=>m.configurePort()).catch(e=>notice(e.message,true))
  refreshApps().catch(()=>{})
  setInterval(()=>{if(!document.hidden)sync(true).catch(()=>{})},3000)
  document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync(true).catch(()=>{})})
@@ -132,25 +134,23 @@ function desktop(){
  document.addEventListener('keydown',touched)
 }
 
-function login(needOTP=false,prior){
+function login(needOTP=false,prior,challenge={}){
  const setup=state.me.setup,managed=setup&&state.me.managed
  const area=$('#login')
  area.hidden=false
  area.innerHTML=`<form class="welcome glass ${managed?'enroll':''}">
-  <div class="login-logo"><img src="/logo.svg" alt="">Go NAS</div>
+  <div class="login-logo"><img src="/logo.svg" alt="">作死Nas</div>
   <h1>${setup?'设置你的 NAS':needOTP?'双因素验证':'欢迎回来'}</h1>
-  <p>${setup?'请核对主机的 HTTPS 证书指纹。首个完成注册的人将成为管理员，请在可信网络中操作。':needOTP?'输入动态口令或一次性恢复码。':'登录晴海存储桌面'}</p>
+  <p>${setup?'请核对主机的 HTTPS 证书指纹。首个完成注册的人将成为管理员，请在可信网络中操作。':needOTP?(challenge.emailOTP?(challenge.sent?'请输入邮箱收到的 6 位验证码或一次性恢复码。':'邮件暂未送达，请使用恢复码或稍后重试。'):'输入动态口令或一次性恢复码。'):'登录作死Nas 桌面'}</p>
   ${needOTP?field('验证码','otp','','text','autocomplete="one-time-code" required autofocus'):`<label class="field"><span>${setup?'管理员名称':'账户'}</span><input autocomplete="username" name="user" placeholder="小写字母开头" pattern="[a-z][a-z0-9_\\-]{0,30}" required></label>
-   <label class="field"><span>${managed?'网页登录密码':'密码'}</span><input type="password" name="password" placeholder="${setup?'至少 12 个字符':'请输入密码'}" autocomplete="${setup?'new-password':'current-password'}" required></label>`}
+   <label class="field"><span>${managed?'管理员密码':'密码'}</span><input type="password" name="password" placeholder="${setup?'至少 8 个字符':'请输入密码'}" autocomplete="${setup?'new-password':'current-password'}" ${setup?'minlength="8"':''} required></label>`}
   ${setup?field('再次输入密码','repeat','','password','required'):''}
-  ${managed?`<div class="enroll-sub">${icon('terminal',17)}系统管理员 · SSH 与 sudo</div>
-  ${field('独立系统密码','systemPassword','','password','required minlength="12" maxlength="128" placeholder="至少 12 个字符，与网页密码不同"')}
-  ${field('确认系统密码','repeatSystem','','password','required')}
+  ${managed?`<div class="enroll-sub">${icon('terminal',17)}此密码也用于 SSH 和 sudo，可在设置中改用独立密码。</div>
   <div class="enroll-wide">${field('SSH 公钥（可选）','publicKey','','text','maxlength="512" placeholder="ssh-ed25519 …"')}</div>`:''}
   <div class="form-error" role="alert"></div><button class="btn primary" type="submit">${setup?'完成初始化':'登录'}${icon('arrow',18)}</button>
   ${demo()?action('进入本机演示','demo','play','flat'):''}
   ${needOTP?action('返回登录','back','left','flat'):''}
-  <small>Go NAS · v${esc(state.me.version)} ${demo()?'· 本机演示':'· HTTPS'}</small>
+  <small>作死联萌 · zslm.org · v${esc(state.me.version)} ${demo()?'· 本机演示':'· HTTPS'}</small>
  </form>`
  const form=$('form',area)
  async function submit(data){
@@ -158,7 +158,7 @@ function login(needOTP=false,prior){
   btn.disabled=true
   try{
    const me=await api(setup?'setup':'login',data)
-   if(me.needOTP){login(true,data);return}
+   if(me.needOTP){login(true,{...data,challenge:me.challenge},me);return}
    state.me=me;form.reset();area.replaceChildren()
    sessionStorage.removeItem('loggedOut')
    desktop()
@@ -169,11 +169,6 @@ function login(needOTP=false,prior){
   e.preventDefault()
   const data=Object.fromEntries(new FormData(form))
   if(setup){if(data.password!==data.repeat){$('.form-error',form).textContent='两次密码不一致';return}delete data.repeat}
-  if(managed){
-   const message=data.systemPassword!==data.repeatSystem?'两次系统密码不一致':data.systemPassword===data.password?'请使用独立的系统密码':''
-   if(message){$('.form-error',form).textContent=message;return}
-   delete data.repeatSystem
-  }
   submit({...prior,...data})
  }
  $('[data-act=demo]',form)?.addEventListener('click',()=>submit({demo:true}))

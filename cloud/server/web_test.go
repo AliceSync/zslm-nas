@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 func otp(secret string, step int64) string {
@@ -54,7 +54,7 @@ func TestPanelLifecycle(t *testing.T) {
 			r.AddCookie(session)
 		}
 		r.Header.Set("Content-Type", "application/json")
-		r.Header.Set("X-Go-NAS", "1")
+		r.Header.Set("X-ZSLM-NAS", "1")
 		r.Header.Set("Origin", origin)
 		r.Header.Set("X-CSRF-Token", csrf)
 		r.Header.Set("Sec-Fetch-Site", site)
@@ -79,7 +79,7 @@ func TestPanelLifecycle(t *testing.T) {
 		return result
 	}
 	addr = "192.0.2.33:2500"
-	if call(200, nil)["secret"] != nil {
+	if first := call(200, nil); first["secret"] != nil || first["qr"] != nil {
 		t.Fatal("MFA seed exposed to remote setup")
 	}
 	call(403, object{"action": "setup"})
@@ -87,7 +87,11 @@ func TestPanelLifecycle(t *testing.T) {
 	site = "same-site"
 	call(403, nil)
 	site = "same-origin"
-	secret := call(200, nil)["secret"].(string)
+	enrollment := call(200, nil)
+	secret := enrollment["secret"].(string)
+	if len(enrollment["qr"].(string)) < 1000 {
+		t.Fatal("no offline enrollment symbol")
+	}
 	pw := secure.Random(24)
 	step := time.Now().Unix() / 30
 	initial := otp(secret, step-1)
@@ -105,7 +109,7 @@ func TestPanelLifecycle(t *testing.T) {
 	call(403, setup) // replay of the setup code
 	data := call(200, nil)
 	csrf = data["csrf"].(string)
-	if data["secret"] != nil || data["account"] != "manager" {
+	if data["secret"] != nil || data["qr"] != nil || data["account"] != "manager" {
 		t.Fatal("panel leaked a secret")
 	}
 	addr = "192.0.2.33:2501"

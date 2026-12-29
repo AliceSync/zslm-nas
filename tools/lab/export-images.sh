@@ -5,7 +5,7 @@ set -euo pipefail
 umask 022
 export LC_ALL=C
 [[ $EUID != 0 && $# == 2 && ! -e $2 && ! -L $2 && -f $1/stage.fs && ! -L $1/stage.fs ]]
-grep -qx 'GO-NAS-BUILDER-EXIT=0' "$1/guest.log"
+grep -qx 'ZSLM-NAS-BUILDER-EXIT=0' "$1/guest.log"
 mkdir -- "$2"
 for file in system.img install.iso; do
     sum=$(awk -v path="/stage/output/$file" '$2==path {print $1}' "$1/guest.log")

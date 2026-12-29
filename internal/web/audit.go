@@ -22,6 +22,7 @@ type Event struct {
 	OK     bool      `json:"ok"`
 }
 type audit struct {
+	event  func(Event)
 	mu     sync.Mutex
 	file   string
 	recent []Event
@@ -98,6 +99,9 @@ func (a *audit) record(who, source, action, target string, ok bool) {
 	defer a.mu.Unlock()
 	ev := Event{time.Now().UTC(), auditField(who, 64), auditField(source, 64), auditField(action, 96), auditField(target, 4224), ok}
 	a.add(ev)
+	if a.event != nil {
+		defer a.event(ev)
+	}
 	if st, e := os.Stat(a.file); e == nil && st.Size() > 8<<20 {
 		if e = os.Rename(a.file, a.file+".1"); e != nil {
 			log.Print("audit rotation: ", e)

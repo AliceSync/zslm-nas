@@ -23,10 +23,10 @@ func (m *Machine) power(ctx context.Context, req Request) error {
 	if m.appliance == nil || req.Action != "reboot" && req.Action != "poweroff" || req.Confirm != strings.ToUpper(req.Action) {
 		return os.ErrPermission
 	}
-	if !m.storageMu.TryLock() {
-		return errors.New("存储操作正在进行")
+	if err := m.storageOps.enter(ctx); err != nil {
+		return err
 	}
-	defer m.storageMu.Unlock()
+	defer m.storageOps.leave()
 	if !m.vmMu.TryLock() {
 		return errors.New("虚拟机操作正在进行")
 	}

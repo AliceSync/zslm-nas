@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 fail() { printf '%s\n' "$1" >&2; exit 1; }
 usage='用法  ./install.sh --check | --name relay.example.net --zone nas.example.net [--listen :443] [--admin 127.0.0.1:9444 --admin-name localhost:9444] | --upgrade'
 case ${1:-} in -h|--help) echo "$usage"; exit;; esac
-files=(GO-LICENSE LICENSE README.md VERSION go-nas-server go-nas-server.service install.sh uninstall.sh)
+files=(GO-LICENSE LICENSE README.md VERSION install.sh uninstall.sh zslm-nas-server zslm-nas-server.service)
 for file in "${files[@]}" SHA256SUMS; do
     [[ -f "$file" && ! -L "$file" && -s "$file" ]] || fail "缺少或不接受 $file"
 done
@@ -18,7 +18,7 @@ case "$(uname -s):$(uname -m):$arch" in
     Linux:x86_64:amd64|Linux:aarch64:arm64) ;;
     *) fail '请下载与本机架构对应的 Linux 安装包';;
 esac
-if [[ $# == 1 && $1 == --check ]]; then echo "Go NAS Server $version / $arch 校验通过"; exit; fi
+if [[ $# == 1 && $1 == --check ]]; then echo "作死Nas Server $version / $arch 校验通过"; exit; fi
 upgrade=no
 opts=()
 if [[ $# == 1 && $1 == --upgrade ]]; then
@@ -38,7 +38,7 @@ fi
 for tool in getent groupadd useradd systemctl runuser install flock; do
     command -v "$tool" >/dev/null || fail "缺少 $tool"
 done
-svc=go-nas-server
+svc=zslm-nas-server
 state=/var/lib/$svc
 exe=/usr/local/bin/$svc
 unit=/etc/systemd/system/$svc.service
@@ -66,7 +66,7 @@ if [[ $upgrade == no ]]; then
 fi
 [[ ! -L $state && $(stat -c '%u:%g:%a' "$state") == "$uid:$gid:700" ]] || fail '状态目录所有者或权限错误'
 if [[ ! -d /usr/local/bin ]]; then install -d -m755 /usr/local/bin; fi
-work=$(mktemp -d /run/go-nas-server.XXXXXXXX)
+work=$(mktemp -d /run/zslm-nas-server.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 trap 'exit 1' INT HUP TERM
 if [[ -f $unit && -f $exe ]]; then
@@ -80,13 +80,13 @@ put() {
     mv -fT -- "$tmp" "$2"
 }
 deploy() {
-    put go-nas-server "$exe" 755 || return 1
+    put zslm-nas-server "$exe" 755 || return 1
     if [[ $upgrade == no ]]; then
         runuser -u "$svc" -- "$exe" init "${opts[@]}" || return 1
     else
         runuser -u "$svc" -- "$exe" info || return 1
     fi
-    put go-nas-server.service "$unit" 644 || return 1
+    put zslm-nas-server.service "$unit" 644 || return 1
     systemctl daemon-reload && systemctl enable "$svc" && systemctl restart "$svc" || return 1
     sleep 2
     systemctl is-active --quiet "$svc"
@@ -101,6 +101,6 @@ if ! deploy; then
         rm -f -- "$exe"
         rmdir -- "$state" 2>/dev/null || true
     fi
-    fail '启动失败，请检查端口、配置及 journalctl -u go-nas-server。修复后用 --upgrade 保留已创建的配置。'
+    fail '启动失败，请检查端口、配置及 journalctl -u zslm-nas-server。修复后用 --upgrade 保留已创建的配置。'
 fi
-echo "Go NAS Server $version 已启动。通过 SSH 本地端口转发访问管理页，先核对指纹。"
+echo "作死Nas Server $version 已启动。通过 SSH 本地端口转发访问管理页，先核对指纹。"

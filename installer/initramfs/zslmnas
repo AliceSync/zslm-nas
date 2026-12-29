@@ -1,0 +1,48 @@
+# Sourced by Debian initramfs-tools when boot=zslmnas. Never probe for or
+# fall back to an installed OS. In particular, do not assemble host arrays.
+mount_top() { :; }
+mount_premount() { :; }
+mount_bottom() { :; }
+
+zslmnas_fail() {
+    echo "ZSLM NAS: $1. Power off and check the installation medium." >/dev/console
+    while :; do sleep 60; done
+}
+
+mountroot() {
+    dir=/run/zslm-nas-installer
+    mkdir -p "$dir"
+    mount -t tmpfs -o exec,nosuid,nodev,mode=0700,size=80m tmpfs "$dir" || zslmnas_fail 'cannot prepare RAM'
+    cp -a /zslmnas/. "$dir/" || zslmnas_fail 'incomplete installer'
+    mkdir "$dir/media"
+    modprobe loop
+    modprobe iso9660
+    modprobe squashfs
+    # A hybrid USB stick may also have several partitions. Only consider the
+    # whole device. Keep its major:minor for exclusion in the disk picker.
+    echo 'ZSLM NAS: locating installation medium ...' >/dev/console
+    tries=0
+    while [ "$tries" -lt 30 ]; do
+        udevadm settle --timeout=3 || :
+        found=
+        for d in /sys/class/block/*; do
+            [ ! -e "$d/partition" ] || continue
+            name=${d##*/}
+            case "$name" in loop*|ram*|md*|dm-*|zram*) continue;; esac
+            [ -b "/dev/$name" ] || continue
+            [ "$(blkid -p -s LABEL -o value "/dev/$name" 2>/dev/null)" = ZSLMNAS_LIVE ] || continue
+            [ -z "$found" ] || zslmnas_fail 'multiple ZSLM NAS media'
+            found=$d
+        done
+        [ -z "$found" ] || break
+        tries=$((tries+1))
+        sleep 1
+    done
+    [ -n "$found" ] || zslmnas_fail 'medium not found'
+    cat "$found/dev" >"$dir/source" || zslmnas_fail 'unknown medium'
+    mount -t iso9660 -o ro,nosuid,nodev,noexec "/dev/${found##*/}" "$dir/media" || zslmnas_fail 'cannot read medium'
+    echo 'ZSLM NAS: checking system image ...' >/dev/console
+    (cd "$dir/media/live" && sha256sum -c "$dir/system.sha256") || zslmnas_fail 'image verification failed'
+    mount -t squashfs -o loop,ro "$dir/media/live/system.squashfs" "$rootmnt" || zslmnas_fail 'cannot mount verified system'
+    [ -x "$dir/start" ] && [ -x "$dir/installer" ] && [ -x "$rootmnt/bin/sh" ] || zslmnas_fail 'incomplete system'
+}

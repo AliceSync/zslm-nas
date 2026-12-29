@@ -7,7 +7,7 @@ export LC_ALL=C TZ=UTC
 umask 022
 out=${1:-dist}
 version=$(./scripts/version.sh)
-name=go-nas-$version-source
+name=zslm-nas-$version-source
 mkdir -p "$out"
 out=$(realpath -e -- "$out")
 tmp=$(mktemp -d)
@@ -15,7 +15,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 # List all allowed source locations, including dotfiles required by forks.
 {
     printf '%s\0' .gitignore go.mod README.md LICENSE CONTRIBUTING.md SECURITY.md
-    for f in .github/workflows/{release,cloud-release}.yml installer/start installer/initramfs/gonas \
+    for f in .github/workflows/{release,cloud-release}.yml installer/start installer/initramfs/zslmnas \
         packaging/{control,preinst,postinst,prerm,postrm,GO-LICENSE}; do
         printf '%s\0' "$f"
     done
@@ -25,7 +25,7 @@ trap 'rm -rf -- "$tmp"' EXIT
         -o -name '*.md' -o -name '*.sh' -o -name '*.service' \) -print0
     find tools/lab -type f -name '*.go' -print0
     find docs -type f \( -name '*.md' -o -name '*.png' \) -print0
-    find packaging -type f \( -name '*.service' -o -name '*.timer' -o -name '*.socket' -o -name '*.slice' \) -print0
+    find packaging -type f \( -name '*.service' -o -name '*.timer' -o -name '*.socket' -o -name '*.slice' -o -name 'tty1.conf' \) -print0
     find scripts tests tools installer -type f \( -name '*.md' -o -name '*.sh' -o -name '*.py' -o -name '*.mjs' -o -name '*.cfg' \) -print0
     find website -type f \( -name '*.html' -o -name '*.css' -o -name '*.js' -o -name '*.svg' -o -name '*.md' \) -print0
 } >"$tmp/input"

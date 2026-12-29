@@ -7,9 +7,10 @@ import (
 	"os"
 	"time"
 
-	"github.com/AliceSync/go-nas/internal/appliance"
-	"github.com/AliceSync/go-nas/internal/host"
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/appliance"
+	"github.com/AliceSync/zslm-nas/internal/host"
+	"github.com/AliceSync/zslm-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 func (s *Server) osCall(ctx context.Context, action, user string) (appliance.Status, error) {
@@ -31,29 +32,71 @@ func (s *Server) system(ctx context.Context, in appliance.Request) (appliance.St
 		reply.System.Settings.Network.Password = ""
 	}
 	switch in.Action {
-	case "network", "network-keep", "network-restore", "status", "monitor", "settings", "upgrade", "driver", "check", "activate":
+	case "network", "network-keep", "network-restore", "status", "monitor", "settings", "upgrade", "driver", "check", "package-plan", "package-apply", "activate":
 		s.maintenance.record(*reply.System)
 	}
 	return *reply.System, nil
 }
-func (s *Server) activate(a session, secret, key string) (appliance.Status, error) {
-	if !a.Admin || !s.managed {
-		return appliance.Status{}, os.ErrPermission
-	}
-	if _, e := appliance.Credentials(secret, key); e != nil {
-		return appliance.Status{}, e
-	}
+func (s *Server) activate(a session, action, secret, key string, pending bool) (appliance.Status, error) {
 	s.systemMu.Lock()
 	defer s.systemMu.Unlock()
-	if _, ok := s.valid(a.ID, false); !ok {
-		return appliance.Status{}, errExpired
+	return s.applyIdentity(a, action, secret, key, pending)
+}
+
+// Serialized with admin role changes, password resets and OS account revocation.
+func (s *Server) applyIdentity(a session, action, secret, key string, pending bool) (appliance.Status, error) {
+	var zero appliance.Status
+	if !a.Admin || !s.managed {
+		return zero, os.ErrPermission
 	}
-	if s.store.Snapshot().Users[a.User].Password.Check(secret) {
-		return appliance.Status{}, errors.New("请使用不同于网页密码的独立系统密码")
+	if err := s.alive(a); err != nil {
+		return zero, err
+	}
+	u := s.store.Snapshot().Users[a.User]
+	if pending && !u.PendingSSH {
+		return zero, nil
+	}
+	if action != "public-key" {
+		if _, err := appliance.Credentials(secret, key); err != nil {
+			return zero, err
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	return s.system(ctx, appliance.Request{Action: "activate", User: a.User, Secret: secret, Key: key})
+	st, err := s.system(ctx, appliance.Request{Action: action, User: a.User, Secret: secret, Key: key})
+	if err != nil || action == "public-key" {
+		return st, err
+	}
+	separate := action != "sync" && !u.Password.Check(secret)
+	err = s.store.Update(func(d *model.State) error {
+		current := d.Users[a.User]
+		if current.Revision != a.Revision || current.Role != "admin" || current.Disabled {
+			return errExpired
+		}
+		current.SeparateSSH = separate
+		current.PendingSSH = false
+		d.Users[a.User] = current
+		return nil
+	})
+	if err != nil {
+		if _, e := s.osCall(ctx, "revoke", a.User); e != nil {
+			return zero, errors.New("系统账户状态未保存且停用失败，请在本机核对")
+		}
+	}
+	return st, err
+}
+
+func publicReport(st appliance.Status, a session) appliance.Status {
+	if p := st.Report.Plan; p != nil {
+		if p.Owner != secure.Digest(a.ID) || st.Report.Kind != "package-plan" || st.Report.Status != "ok" || !time.Now().Before(p.Until) {
+			st.Report.Plan = nil
+		} else {
+			plan := *p
+			plan.Owner = ""
+			st.Report.Plan = &plan
+		}
+	}
+	return st
 }
 func (s *Server) systemAPI(w http.ResponseWriter, r *http.Request, a session) (any, error) {
 	if !a.Admin {
@@ -73,23 +116,25 @@ func (s *Server) systemAPI(w http.ResponseWriter, r *http.Request, a session) (a
 		if r.URL.Query().Get("view") == "identity" {
 			return s.osCall(r.Context(), "whoami", a.User)
 		}
-		return s.osCall(r.Context(), "status", a.User)
+		st, e := s.osCall(r.Context(), "status", a.User)
+		return publicReport(st, a), e
 	}
 	var in struct {
-		Action   string             `json:"action"`
-		TrialID  string             `json:"trialId"`
-		Password string             `json:"password"`
-		Secret   string             `json:"systemPassword"`
-		Key      string             `json:"publicKey"`
-		Settings appliance.Settings `json:"settings"`
-		Driver   string             `json:"driver"`
-		Confirm  string             `json:"confirm"`
+		PlanID    string              `json:"planId"`
+		Selection appliance.Selection `json:"selection"`
+		Action    string              `json:"action"`
+		TrialID   string              `json:"trialId"`
+		Secret    string              `json:"systemPassword"`
+		Key       string              `json:"publicKey"`
+		Settings  appliance.Settings  `json:"settings"`
+		Driver    string              `json:"driver"`
+		Confirm   string              `json:"confirm"`
 	}
 	if err := input(w, r, &in); err != nil {
 		return nil, err
 	}
 	if in.Action != "check" {
-		if err := s.confirm(a, in.Password); err != nil {
+		if err := s.alive(a); err != nil {
 			return nil, err
 		}
 	}
@@ -118,11 +163,10 @@ func (s *Server) systemAPI(w http.ResponseWriter, r *http.Request, a session) (a
 		ctx, done := context.WithTimeout(context.Background(), 90*time.Second)
 		defer done()
 		out, err = s.system(ctx, appliance.Request{Action: in.Action, User: a.User, Settings: in.Settings, TrialID: in.TrialID})
-	case "activate":
-		if secure.Same(in.Secret, in.Password) {
-			return nil, errors.New("请设置与网页登录不同的密码")
-		}
-		out, err = s.activate(a, in.Secret, in.Key)
+	case "activate", "public-key":
+		out, err = s.activate(a, in.Action, in.Secret, in.Key, false)
+	case "package-plan", "package-apply":
+		out, err = s.system(r.Context(), appliance.Request{Action: in.Action, User: a.User, Owner: secure.Digest(a.ID), PlanID: in.PlanID, Selection: in.Selection})
 	case "settings", "check", "upgrade", "driver":
 		if in.Action == "upgrade" && in.Confirm != "UPDATE" || in.Action == "driver" && in.Confirm != "INSTALL" {
 			return nil, errors.New("请核对系统维护确认短语")
@@ -135,5 +179,5 @@ func (s *Server) systemAPI(w http.ResponseWriter, r *http.Request, a session) (a
 		return nil, os.ErrPermission
 	}
 	s.audit.record(a.User, ip(r), "系统 · "+in.Action, in.Driver, err == nil)
-	return out, err
+	return publicReport(out, a), err
 }

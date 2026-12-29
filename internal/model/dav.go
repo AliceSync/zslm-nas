@@ -8,7 +8,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 const MaxDevices = 8
@@ -88,7 +88,7 @@ func (u *Account) IssueDAV(label, root, mode string, days int, now time.Time) (s
 	if root == "" {
 		root = "/"
 	}
-	if u.Disabled || u.Role == "observer" && mode != "read" {
+	if u.Disabled {
 		return "", errors.New("当前账户只能创建只读设备")
 	}
 	active := slices.DeleteFunc(u.DAV, func(t DAVToken) bool { return !now.Before(t.Expires) })

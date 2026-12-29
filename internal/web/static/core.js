@@ -31,12 +31,12 @@ export function join(path,name){
 export const state={me:{},overview:null,apps:new Map(),windows:new Map(),layer:10}
 export const admin=()=>state.me.role==='admin'
 export const demo=()=>!!state.me.demo
-export const roleName=role=>({admin:'管理员',member:'成员',observer:'观察员'}[role]||role)
+export const roleName=role=>({admin:'管理员',member:'用户'}[role]||role)
 export const needsPass=()=>!(demo()&&state.me.user==='alice')
 export const humanPath=p=>p==='/'?'我的文件':p==='/local'?'本地存储':p==='/ocean'&&demo()?'海洋存储':p.split('/').pop()
 export const paths=()=>state.overview?.volumes||[]
 export const defaultDir=()=>paths().find(v=>v.name==='ocean')?.path||paths()[0]?.path||'/'
-export const roleLabels={admin:'管理员',member:'成员',observer:'观察员'}
+export const roleLabels={admin:'管理员',member:'用户'}
 
 let background=new AbortController()
 export async function signOut(){
@@ -48,7 +48,7 @@ export async function signOut(){
 export async function api(path,body,opts={}){
   const data=body!==undefined
   const method=opts.method||(data?'POST':'GET')
-  const headers={'X-Go-NAS':'1','X-CSRF-Token':state.me.csrf||'',...opts.headers}
+  const headers={'X-ZSLM-NAS':'1','X-CSRF-Token':state.me.csrf||'',...opts.headers}
   if(opts.background)headers['X-Background']='1'
   if(data&&!opts.raw)headers['Content-Type']='application/json'
   const res=await fetch('/api/'+path,{method,headers,credentials:'same-origin',body:data?(opts.raw?body:JSON.stringify(body)):undefined,signal:opts.signal||(opts.background?background.signal:undefined),keepalive:!!opts.keepalive})
@@ -72,7 +72,7 @@ export function expire(){
   location.reload()
 }
 export const hostInfo=(op,name='')=>api('host?op='+op+'&name='+encodeURIComponent(name))
-export const hostAction=(request,password='')=>api('host',{request,password})
+export const hostAction=(request,password)=>api('host',{request,password})
 export function notice(text,error=false){
   const el=document.createElement('div')
   el.className='toast'+(error?' bad':'')
@@ -101,7 +101,7 @@ export function select(label,name,choices,selected='',extra=''){
 }
 export const check=(text,name,on=false,value='yes',extra='')=>`<label class="check"><input type="checkbox" name="${name}" value="${esc(value)}" ${on?'checked':''} ${extra}>${esc(text)}</label>`
 export const passField=()=>needsPass()?`<input hidden type="text" autocomplete="username" value="${esc(state.me.user)}"><label class="field"><span>确认当前账户密码</span><input type="password" name="password" autocomplete="current-password" required maxlength="256"></label>`:''
-export const strongField=(label='设置密码')=>field(label,'newPassword','','password','required minlength="12" maxlength="256" placeholder="至少 12 个字符"')
+export const strongField=(label='设置密码')=>field(label,'newPassword','','password','required minlength="8" maxlength="256" placeholder="至少 8 个字符"')
 
 // Dialog body is built only by app templates. Values from the API must be
 // escaped before interpolation. Never evaluate server-provided HTML.

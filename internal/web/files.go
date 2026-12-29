@@ -8,8 +8,8 @@ import (
 	"path"
 	"strings"
 
-	"github.com/AliceSync/go-nas/internal/model"
-	"github.com/AliceSync/go-nas/internal/vault"
+	"github.com/AliceSync/zslm-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/vault"
 )
 
 var safeTypes = map[string]string{
@@ -140,13 +140,12 @@ func (s *Server) fileAPI(w http.ResponseWriter, r *http.Request, a session) (any
 		return map[string]int64{"bytes": n}, e
 	}
 	var in struct {
-		Action   string `json:"action"`
-		Path     string `json:"path"`
-		To       string `json:"to"`
-		ID       string `json:"id"`
-		ETag     string `json:"etag"`
-		Confirm  string `json:"confirm"`
-		Password string `json:"password"`
+		Action  string `json:"action"`
+		Path    string `json:"path"`
+		To      string `json:"to"`
+		ID      string `json:"id"`
+		ETag    string `json:"etag"`
+		Confirm string `json:"confirm"`
 	}
 	if e := input(w, r, &in); e != nil {
 		return nil, e
@@ -170,7 +169,7 @@ func (s *Server) fileAPI(w http.ResponseWriter, r *http.Request, a session) (any
 			if in.Confirm != "PURGE" {
 				return nil, errors.New("需要输入 PURGE 确认永久删除")
 			}
-			if err := s.confirm(a, in.Password); err != nil {
+			if err := s.alive(a); err != nil {
 				return nil, err
 			}
 		}

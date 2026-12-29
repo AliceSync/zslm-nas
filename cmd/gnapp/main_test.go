@@ -9,7 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/AliceSync/go-nas/gnapp"
+	"github.com/AliceSync/zslm-nas/gnapp"
+	"github.com/AliceSync/zslm-nas/internal/testapp"
 )
 
 func TestPublisherManifest(t *testing.T) {
@@ -84,17 +85,7 @@ func TestKeygenAndFileSafety(t *testing.T) {
 }
 
 func TestPublisherWorkflow(t *testing.T) {
-	exe, e := os.Executable()
-	if e != nil {
-		t.Fatal(e)
-	}
-	program, e := os.ReadFile(exe)
-	if e != nil {
-		t.Fatal(e)
-	}
-	if gnapp.Executable(program) != nil {
-		t.Skip("requires a static Linux amd64 test binary")
-	}
+	exe := testapp.Wordcount(t)
 	dir := t.TempDir()
 	key, bundle := filepath.Join(dir, "test.key"), filepath.Join(dir, "app.gnapp")
 	must := func(args ...string) {

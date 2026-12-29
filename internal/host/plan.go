@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 var (
@@ -36,15 +36,19 @@ func selectDisks(req Request, disks []Disk) ([]Disk, int64, error) {
 	n := len(req.Disks)
 	data := 0
 	switch req.Level {
-	case "1":
+	case "single", "zfs":
+		if n == 1 {
+			data = 1
+		}
+	case "1", "zfs-mirror":
 		if n == 2 {
 			data = 1
 		}
-	case "5":
+	case "5", "zfs-raidz1":
 		if n >= 3 {
 			data = n - 1
 		}
-	case "6":
+	case "6", "zfs-raidz2":
 		if n >= 4 {
 			data = n - 2
 		}
@@ -54,7 +58,7 @@ func selectDisks(req Request, disks []Disk) ([]Disk, int64, error) {
 		}
 	}
 	if data == 0 || n > 16 {
-		return nil, 0, errors.New("RAID 1 需 2 盘，5 至少 3 盘，6 至少 4 盘，10 至少 4 盘且为偶数，最多 16 盘")
+		return nil, 0, errors.New("单盘需 1 盘，镜像需 2 盘，单校验至少 3 盘，双校验至少 4 盘，RAID 10 至少 4 盘且为偶数，最多 16 盘")
 	}
 	selected := make([]Disk, 0, n)
 	for _, d := range disks {

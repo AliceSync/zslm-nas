@@ -1,9 +1,9 @@
 # 静态官网
 
-从项目根目录执行。第一个参数为尚不存在的输出目录，第二个参数为提供发行附件的 GitHub 仓库。省略仓库时优先使用 `GITHUB_REPOSITORY`，否则为 `AliceSync/go-nas`。
+从项目根目录执行。第一个参数为尚不存在的输出目录，第二个参数为提供发行附件的 GitHub 仓库。省略仓库时优先使用 `GITHUB_REPOSITORY`，否则为 `AliceSync/zslm-nas`。
 
 ```sh
-./scripts/build-site.sh dist/website AliceSync/go-nas
+./scripts/build-site.sh dist/website AliceSync/zslm-nas
 python3 -m http.server --bind 127.0.0.1 --directory dist/website 8080
 ```
 

@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/AliceSync/go-nas/cloud/protocol"
-	"github.com/AliceSync/go-nas/internal/netcfg"
+	"github.com/AliceSync/zslm-nas/cloud/protocol"
+	"github.com/AliceSync/zslm-nas/internal/netcfg"
 )
 
 // Only inspect a bounded ClientHello with the Go TLS parser. Never send a

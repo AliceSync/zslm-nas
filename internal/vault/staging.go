@@ -7,10 +7,10 @@ import (
 	"regexp"
 	"sync/atomic"
 
-	"github.com/AliceSync/go-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/model"
 )
 
-const stagingName = ".gonas-staging"
+const stagingName = ".zslmnas-staging"
 
 var stagedName = regexp.MustCompile("^(pending|copy)-[0-9a-f]{32}$")
 

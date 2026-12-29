@@ -1,4 +1,4 @@
-name: Go NAS 手动发行
+name: 作死Nas 手动发行
 on:
   workflow_dispatch:
     inputs:
@@ -19,7 +19,7 @@ on:
 
 permissions: {}
 concurrency:
-  group: go-nas-release
+  group: zslm-nas-release
   cancel-in-progress: false
 
 jobs:
@@ -58,7 +58,7 @@ jobs:
       - name: Build selected distribution
         env:
           MODE: ${{ inputs.package }}
-          GONAS_BUILDER: github
+          ZSLMNAS_BUILDER: github
         run: ./scripts/dist.sh "$MODE" dist/release
       - name: Install ISO in a disposable QEMU guest and verify first boot
         if: inputs.package == 'full'
@@ -66,7 +66,7 @@ jobs:
           set -euo pipefail
           version=$(./scripts/version.sh)
           ./tools/lab/verify-images.sh dist/release
-          iso=go-nas-$version-install-amd64.iso
+          iso=zslm-nas-$version-install-amd64.iso
           digest=$(awk -v name="$iso" '$2==name {print $1}' dist/release/SHA256SUMS)
           python3 -I -u tools/lab/smoke-iso.py "dist/release/$iso" "$digest"
       - name: Record the artifact name for release-only retries

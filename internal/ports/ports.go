@@ -1,0 +1,326 @@
+// Package ports owns the NAS HTTPS and redirect listeners. A change is
+// published only after a local administrator confirms via the new listener.
+package ports
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/AliceSync/zslm-nas/internal/secure"
+)
+
+const trialTime = 2 * time.Minute
+
+type Config struct {
+	Port    int  `json:"port"`
+	From443 bool `json:"from443"`
+}
+
+func (c Config) validate() error {
+	if c.Port != 443 && (c.Port < 1024 || c.Port > 65535) || c.Port == 443 && c.From443 {
+		return errors.New("请选择 443 或 1024 至 65535 的 HTTPS 端口，默认端口无需额外跳转")
+	}
+	return nil
+}
+
+type Status struct {
+	Config
+	Trial    *Config   `json:"trial,omitempty"`
+	TrialID  string    `json:"trialId,omitempty"`
+	Deadline time.Time `json:"deadline,omitzero"`
+	HTTP     bool      `json:"http"`
+	Warning  string    `json:"warning,omitempty"`
+}
+type endpoint struct {
+	net.Listener
+	server *http.Server
+}
+type Manager struct {
+	mu      sync.RWMutex
+	file    string
+	host    string
+	cert    tls.Certificate
+	app     http.Handler
+	active  map[int]*endpoint
+	status  Status
+	timer   *time.Timer
+	closed  bool
+	errs    chan error
+	changed chan struct{}
+	listen  func(int) (net.Listener, error)
+}
+
+func New(dir string, cert tls.Certificate) *Manager {
+	h, _ := os.Hostname()
+	return &Manager{file: filepath.Join(dir, "entrance.json"), cert: cert, host: h,
+		active: make(map[int]*endpoint), errs: make(chan error, 1), changed: make(chan struct{}, 1),
+		listen: func(port int) (net.Listener, error) { return net.Listen("tcp", ":"+strconv.Itoa(port)) }}
+}
+
+func (m *Manager) Start(app http.Handler) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || m.app != nil {
+		return os.ErrInvalid
+	}
+	m.app = app
+	c := Config{Port: 443}
+	if err := secure.Load(m.file, &c); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("管理入口配置: %w", err)
+	}
+	if err := c.validate(); err != nil {
+		return err
+	}
+	if err := m.bind(c.Port); err != nil {
+		if c.Port == 443 {
+			return err
+		}
+		log.Printf("管理端口 %d 不可用，回退到 443: %v", c.Port, err)
+		m.status.Warning = "上次配置的端口被占用，临时使用 443。请重新保存入口设置。"
+		c = Config{Port: 443}
+		if err := m.bind(c.Port); err != nil {
+			return err
+		}
+	}
+	if c.From443 {
+		if err := m.bind(443); err != nil {
+			c.From443 = false
+			m.status.Warning = "443 端口被占用，未启动 HTTPS 跳转。"
+		}
+	}
+	m.status.Config = c
+	if err := m.bind(80); err != nil {
+		log.Printf("未启用端口 80 跳转: %v", err)
+	} else {
+		m.status.HTTP = true
+	}
+	return nil
+}
+
+func (m *Manager) Errors() <-chan error     { return m.errs }
+func (m *Manager) Changed() <-chan struct{} { return m.changed }
+func (m *Manager) Status() Status {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	s := m.status
+	if s.Trial != nil {
+		t := *s.Trial
+		s.Trial = &t
+	}
+	return s
+}
+
+func (m *Manager) bind(p int) error {
+	if m.active[p] != nil {
+		return nil
+	}
+	l, err := m.listen(p)
+	if err != nil {
+		return fmt.Errorf("无法监听 TCP %d，请检查是否已被占用", p)
+	}
+	srv := &http.Server{ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 5 * time.Minute, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 32 << 10}
+	ep := &endpoint{l, srv}
+	srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		m.mu.RLock()
+		s := m.status
+		active := m.active[p] == ep && !m.closed
+		m.mu.RUnlock()
+		if !active {
+			http.Error(w, "入口已关闭", http.StatusServiceUnavailable)
+			return
+		}
+		if p == s.Port || s.Trial != nil && p == s.Trial.Port {
+			m.app.ServeHTTP(w, r)
+			return
+		}
+		if p == 80 || p == 443 && s.From443 {
+			m.redirect(w, r, s.Port)
+			return
+		}
+		http.NotFound(w, r)
+	})
+	if p != 80 {
+		srv.TLSConfig = &tls.Config{Certificates: []tls.Certificate{m.cert}, MinVersion: tls.VersionTLS12}
+	}
+	m.active[p] = ep
+	go func() {
+		var err error
+		if p == 80 {
+			err = srv.Serve(l)
+		} else {
+			err = srv.ServeTLS(l, "", "")
+		}
+		m.mu.RLock()
+		active := m.active[p] == ep && !m.closed
+		m.mu.RUnlock()
+		if active {
+			select {
+			case m.errs <- err:
+			default:
+			}
+		}
+	}()
+	return nil
+}
+
+// Limit redirection to safe navigation. Never forward credentials or accept a
+// redirect target via Host, forwarded headers, an absolute URI or a query.
+func (m *Manager) redirect(w http.ResponseWriter, r *http.Request, port int) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	if r.Method != "GET" && r.Method != "HEAD" {
+		http.Error(w, "HTTPS required", http.StatusMethodNotAllowed)
+		return
+	}
+	if r.URL.IsAbs() || r.URL.Host != "" {
+		http.Error(w, "Bad request", 400)
+		return
+	}
+	local, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr)
+	if !ok {
+		http.Error(w, "Bad request", 400)
+		return
+	}
+	name := local.IP.String()
+	h, _, err := net.SplitHostPort(r.Host)
+	if err != nil {
+		h = strings.Trim(r.Host, "[]")
+	}
+	// Preserve verified DNS names and the machine hostname, e.g. nas.local.
+	h = strings.ToLower(h)
+	if h != "" && len(h) <= 253 && strings.IndexFunc(h, func(c rune) bool { return !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '.' || c == '-') }) < 0 {
+		if _, e := netip.ParseAddr(h); e != nil && (strings.EqualFold(h, m.host) || strings.EqualFold(h, m.host+".local") || h == "localhost" && local.IP.IsLoopback() || m.cert.Leaf != nil && m.cert.Leaf.VerifyHostname(h) == nil) {
+			name = h
+		}
+	}
+	if port != 443 {
+		name = net.JoinHostPort(name, strconv.Itoa(port))
+	} else if strings.Contains(name, ":") {
+		name = "[" + name + "]"
+	}
+	w.Header().Set("Location", "https://"+name+"/")
+	w.WriteHeader(http.StatusTemporaryRedirect)
+}
+
+func (m *Manager) Try(c Config) error {
+	if err := c.validate(); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || m.app == nil {
+		return os.ErrClosed
+	}
+	if m.status.Trial != nil {
+		return errors.New("请先确认或取消现有的端口试用")
+	}
+	if err := m.bind(c.Port); err != nil {
+		return err
+	}
+	if c.From443 {
+		if err := m.bind(443); err != nil {
+			m.prune()
+			return err
+		}
+	}
+	m.status.Trial = &c
+	m.status.TrialID = secure.Random(16)
+	m.status.Deadline = time.Now().Add(trialTime)
+	m.timer = time.AfterFunc(trialTime, func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if m.status.Trial == &c && !m.closed {
+			m.finish()
+		}
+	})
+	return nil
+}
+
+// An old settings tab must never confirm or cancel a later trial, even
+// if another administrator chose the same port with different redirects.
+func (m *Manager) Confirm(localPort int, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || m.status.Trial == nil || m.status.TrialID != id || time.Now().After(m.status.Deadline) {
+		return errors.New("本轮端口试用已失效，请重新打开设置")
+	}
+	if m.status.Trial.Port != localPort {
+		return errors.New("请在两分钟内通过新端口打开本机管理页面并确认")
+	}
+	if err := secure.Save(m.file, m.status.Trial); err != nil {
+		return err
+	}
+	m.status.Config = *m.status.Trial
+	m.status.Warning = ""
+	m.finish()
+	select {
+	case m.changed <- struct{}{}:
+	default:
+	}
+	return nil
+}
+func (m *Manager) Cancel(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed || m.status.Trial == nil || m.status.TrialID != id {
+		return errors.New("本轮端口试用已失效，请重新打开设置")
+	}
+	m.finish()
+	return nil
+}
+func (m *Manager) finish() {
+	m.timer.Stop()
+	m.status.Trial = nil
+	m.status.TrialID = ""
+	m.status.Deadline = time.Time{}
+	m.prune()
+}
+func (m *Manager) prune() {
+	for p, ep := range m.active {
+		if p == 80 || p == m.status.Port || p == 443 && m.status.From443 {
+			continue
+		}
+		delete(m.active, p)
+		ep.Listener.Close()
+		go retire(ep)
+	}
+}
+func retire(ep *endpoint) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := ep.server.Shutdown(ctx); err != nil {
+		ep.server.Close()
+	}
+}
+func (m *Manager) Close() {
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
+	m.closed = true
+	if m.timer != nil {
+		m.timer.Stop()
+	}
+	eps := m.active
+	m.active = nil
+	m.mu.Unlock()
+	var wg sync.WaitGroup
+	for _, ep := range eps {
+		ep.Listener.Close()
+		wg.Go(func() { retire(ep) })
+	}
+	wg.Wait()
+}

@@ -19,6 +19,9 @@ const (
 	wipefs     = "/usr/sbin/wipefs"
 	blkid      = "/usr/sbin/blkid"
 	mdadm      = "/usr/sbin/mdadm"
+	zpool      = "/usr/sbin/zpool"
+	zfs        = "/usr/sbin/zfs"
+	umount     = "/usr/bin/umount"
 	mkfs       = "/usr/sbin/mkfs.ext4"
 	mount      = "/usr/bin/mount"
 	smartctl   = "/usr/sbin/smartctl"
@@ -84,5 +87,8 @@ func available(file string) bool {
 
 func features() Features {
 	_, e := os.Stat("/dev/kvm")
-	return Features{RAID: available(mdadm) && available(mkfs) && available(wipefs) && available(blkid), SMART: available(smartctl), Libvirt: available(virsh), KVM: e == nil}
+	ext4 := available(mkfs) && available(wipefs) && available(blkid)
+	f := Features{Single: ext4, RAID: ext4 && available(mdadm), SMART: available(smartctl), Libvirt: available(virsh), KVM: e == nil}
+	f.detectZFS()
+	return f
 }

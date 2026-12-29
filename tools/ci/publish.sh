@@ -27,4 +27,4 @@ notes=$(printf '%s\n\n%s\n\n%s\n\n%s' "$description" \
     '下载前核对仓库与版本，使用 SHA256SUMS 校验。安装系统会清空所选磁盘。' \
     '首次注册即可成为管理员。请在可信网络上立即完成初始化。' \
     "[安装指南](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/INSTALL.md) · [源码构建](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/BUILD.md)")
-gh release create "$tag" "${args[@]}" --target "$GITHUB_SHA" --title "Go NAS $tag" --notes "$notes" "$out"/*
+gh release create "$tag" "${args[@]}" --target "$GITHUB_SHA" --title "作死Nas $tag" --notes "$notes" "$out"/*

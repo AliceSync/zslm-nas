@@ -17,20 +17,23 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 type Account struct {
-	Role      string          `json:"role"`
-	Groups    []string        `json:"groups"`
-	Disabled  bool            `json:"disabled"`
-	Downloads bool            `json:"downloads,omitempty"`
-	Revision  uint64          `json:"revision"`
-	Password  secure.Password `json:"password"`
-	DAV       []DAVToken      `json:"dav,omitempty"`
-	MFA       string          `json:"mfa,omitempty"`
-	LastStep  int64           `json:"lastStep,omitempty"`
-	Recovery  []string        `json:"recovery,omitempty"`
+	EmailOTP    bool            `json:"emailOTP,omitempty"`
+	SeparateSSH bool            `json:"separateSSH,omitempty"`
+	PendingSSH  bool            `json:"pendingSSH,omitempty"`
+	Role        string          `json:"role"`
+	Groups      []string        `json:"groups"`
+	Disabled    bool            `json:"disabled"`
+	Downloads   bool            `json:"downloads,omitempty"`
+	Revision    uint64          `json:"revision"`
+	Password    secure.Password `json:"password"`
+	DAV         []DAVToken      `json:"dav,omitempty"`
+	MFA         string          `json:"mfa,omitempty"`
+	LastStep    int64           `json:"lastStep,omitempty"`
+	Recovery    []string        `json:"recovery,omitempty"`
 }
 
 type Rule struct {
@@ -93,8 +96,39 @@ func Open(file string) (*Store, error) {
 	if enrolled && len(data.Users) == 0 {
 		return nil, errState
 	}
-	if err := data.validate(); err != nil {
+	// Preserve the effective read-only ceiling when importing an early
+	// development policy. Future grants cannot override this inherited deny.
+	migrated := false
+	for name, u := range data.Users {
+		if u.Role != "observer" {
+			continue
+		}
+		u.Role = "member"
+		u.Downloads = false
+		u.DAV = nil
+		u.Revision++
+		data.Users[name] = u
+		i := slices.IndexFunc(data.Rules, func(r Rule) bool { return r.Subject == "user:"+name && r.Path == "/" })
+		if i < 0 {
+			i = len(data.Rules)
+			data.Rules = append(data.Rules, Rule{Subject: "user:" + name, Path: "/"})
+		}
+		r := &data.Rules[i]
+		r.Allow &= Browse | Read
+		r.Deny |= Write | Create | Delete
+		if r.Allow == 0 {
+			r.SelfOnly = false
+		}
+		migrated = true
+	}
+	if err := data.Validate(); err != nil {
 		return nil, err
+	}
+	if migrated {
+		data.Revision++
+		if err := secure.Save(file, &data); err != nil {
+			return nil, err
+		}
 	}
 	if len(data.Users) > 0 && !enrolled {
 		if err = s.markEnrolled(); err != nil {
@@ -150,7 +184,7 @@ func (s *Store) Update(update func(*State) error) error {
 	if err = update(&next); err != nil {
 		return err
 	}
-	if err = next.validate(); err != nil {
+	if err = next.Validate(); err != nil {
 		return err
 	}
 	if len(s.Snapshot().Users) > 0 && len(next.Users) == 0 {
@@ -185,7 +219,7 @@ func Clean(p string) bool {
 		return false
 	}
 	for _, part := range parts {
-		if len(part) > 240 || strings.HasPrefix(part, ".gonas-") || strings.TrimSpace(part) == "" {
+		if len(part) > 240 || strings.HasPrefix(part, ".zslmnas-") || strings.TrimSpace(part) == "" {
 			return false
 		}
 		for _, r := range part {
@@ -209,16 +243,22 @@ func (u Account) CanDownload() bool {
 }
 
 func validAccount(u Account) bool {
+	if (u.PendingSSH || u.SeparateSSH) && u.Role != "admin" || u.PendingSSH && u.SeparateSSH {
+		return false
+	}
 	if u.Downloads && u.Role != "member" {
 		return false
 	}
 	if u.Revision == 0 || !u.Password.Valid() || !validDevices(u.DAV) {
 		return false
 	}
-	if u.MFA == "" {
+	if u.EmailOTP && (u.MFA != "" || u.LastStep != 0) {
+		return false
+	}
+	if u.MFA == "" && !u.EmailOTP {
 		return u.LastStep == 0 && len(u.Recovery) == 0
 	}
-	if !secure.ValidSecret(u.MFA) || u.LastStep <= 0 || len(u.Recovery) > 8 {
+	if !u.EmailOTP && (!secure.ValidSecret(u.MFA) || u.LastStep <= 0) || len(u.Recovery) > 8 {
 		return false
 	}
 	for i, hash := range u.Recovery {
@@ -229,7 +269,9 @@ func validAccount(u Account) bool {
 	return true
 }
 
-func (s *State) validate() error {
+// Validate checks the complete candidate policy without publishing it. Use
+// before an external side effect that cannot be rolled back by Store.Update.
+func (s *State) Validate() error {
 	if s.Schema != 1 || s.Users == nil || s.Plugins == nil {
 		return errors.New("策略文件版本或结构错误")
 	}
@@ -245,7 +287,7 @@ func (s *State) validate() error {
 	}
 	admin := false
 	for k, u := range s.Users {
-		if !Name(k) || (u.Role != "admin" && u.Role != "member" && u.Role != "observer") || !validAccount(u) {
+		if !Name(k) || (u.Role != "admin" && u.Role != "member") || !validAccount(u) {
 			return fmt.Errorf("无效账户 %q", k)
 		}
 		if u.Role == "admin" && !u.Disabled {
@@ -384,9 +426,6 @@ func (s *State) resolve(who, p string, why *Decision) Access {
 	if why != nil {
 		why.Granted = allow
 		why.Denied = deny
-	}
-	if u.Role == "observer" {
-		allow &= Browse | Read
 	}
 	return allow &^ deny
 }

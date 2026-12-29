@@ -11,7 +11,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/AliceSync/go-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/model"
 )
 
 // Pages follow the filesystem's native order. The cursor is made from a

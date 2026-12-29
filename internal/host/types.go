@@ -8,8 +8,8 @@ import (
 	"net"
 	"time"
 
-	"github.com/AliceSync/go-nas/internal/appliance"
-	"github.com/AliceSync/go-nas/internal/market"
+	"github.com/AliceSync/zslm-nas/internal/appliance"
+	"github.com/AliceSync/zslm-nas/internal/market"
 )
 
 type API interface {
@@ -19,6 +19,8 @@ type API interface {
 }
 
 type Request struct {
+	Health  *HealthPolicy      `json:"health,omitempty"`
+	Port    int                `json:"port,omitempty"`
 	Market  *market.Request    `json:"market,omitempty"`
 	System  *appliance.Request `json:"system,omitempty"`
 	Op      string             `json:"op"`
@@ -32,6 +34,7 @@ type Request struct {
 }
 
 type Reply struct {
+	Health   *HealthReport             `json:"health,omitempty"`
 	Market   *market.Reply             `json:"market,omitempty"`
 	System   *appliance.Status         `json:"system,omitempty"`
 	Disks    []Disk                    `json:"disks,omitempty"`
@@ -73,6 +76,8 @@ type Array struct {
 }
 
 type Volume struct {
+	Protection    string    `json:"protection,omitempty"`
+	PoolState     string    `json:"poolState,omitempty"`
 	Name          string    `json:"name"`
 	Level         string    `json:"level"`
 	Disks         []Disk    `json:"disks"`
@@ -117,8 +122,13 @@ type VM struct {
 	Engine  string `json:"engine,omitempty"`
 }
 type Features struct {
-	RAID    bool `json:"raid"`
-	SMART   bool `json:"smart"`
-	Libvirt bool `json:"libvirt"`
-	KVM     bool `json:"kvm"`
+	Single     bool `json:"single"`
+	ZFS        bool `json:"zfs"`
+	ZFSTools   bool `json:"zfsTools"`
+	ZFSModule  bool `json:"zfsModule"`
+	ZFSBlocked bool `json:"zfsBlocked,omitempty"`
+	RAID       bool `json:"raid"`
+	SMART      bool `json:"smart"`
+	Libvirt    bool `json:"libvirt"`
+	KVM        bool `json:"kvm"`
 }

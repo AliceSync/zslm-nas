@@ -63,3 +63,17 @@ test('only a unique, healthy array with the same physical members offers a mount
  }
  assert.equal(memberInfo({...pool,uuid:''},[{...md,uuid:''}],report).canMount,false)
 })
+
+test('single disks and ZFS match hardware without inventing an MD identity',()=>{
+ for(const level of ['single','zfs','zfs-mirror']){
+  const n=level==='zfs-mirror'?2:1
+  const v={...pool,level,fsid:'15',uuid:level==='single'?'':'14',disks:pool.disks.slice(0,n)}
+  const members={bay:report.bay.slice(0,n)}
+  const ok=memberInfo(v,[],members)
+  assert.equal(ok.canMount,true)
+  assert.equal(ok.warning,'')
+  assert.equal(memberInfo(v,[],{}).canMount,false)
+  assert.equal(memberInfo({...v,fsid:''},[],members).canMount,false)
+  assert.equal(memberInfo({...v,stage:'retiring'},[],members).canMount,false)
+ }
+})

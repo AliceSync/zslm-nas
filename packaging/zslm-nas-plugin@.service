@@ -1,0 +1,49 @@
+[Unit]
+Description=ZSLM NAS isolated %i worker
+After=zslm-nas.service
+PartOf=zslm-nas.service
+ConditionPathExists=/run/zslm-nas-plugins/broker.sock
+
+[Service]
+Type=simple
+User=gn-%i
+Group=gn-%i
+RootDirectory=/usr/lib/zslm-nas/empty
+BindReadOnlyPaths=/run/zslm-nas-plugins:/broker
+ExecStart=/usr/bin/zslm-nas worker %i
+Environment=GOMEMLIMIT=128MiB GOMAXPROCS=2
+Restart=on-failure
+RestartSec=8s
+TimeoutStopSec=12s
+NoNewPrivileges=yes
+UMask=0077
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateNetwork=yes
+PrivateDevices=yes
+DevicePolicy=closed
+PrivateIPC=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @mount @reboot @swap @module @raw-io
+SystemCallErrorNumber=EPERM
+LimitCORE=0
+LimitNOFILE=128
+TasksMax=48
+MemoryMax=192M
+CPUQuota=50%

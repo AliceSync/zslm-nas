@@ -4,12 +4,13 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
-	"github.com/AliceSync/go-nas/internal/host"
-	"github.com/AliceSync/go-nas/internal/plugin"
-	"github.com/AliceSync/go-nas/internal/vault"
+	"github.com/AliceSync/zslm-nas/internal/host"
+	"github.com/AliceSync/zslm-nas/internal/plugin"
+	"github.com/AliceSync/zslm-nas/internal/vault"
 )
 
 // Health notices are for interactive use only. Never use a cached observation
@@ -55,6 +56,15 @@ func (s *Server) notices(ctx context.Context, visible []vault.Entry) []alert {
 	if s.managed {
 		rows = s.maintenance.appendTo(rows)
 	}
+	if update := s.releases.view(); update.Available {
+		detail := "请在系统管理中查看发行说明。暂未找到包含安装包和校验清单的新版本。"
+		if update.InstallerURL != "" {
+			detail = "可查看 v" + update.Installer + " 的安装包。请在系统管理中查看发行说明，独立核验后再升级。"
+		}
+		rows = append(rows, alert{"blue", "作死Nas " + update.Latest + " 已发布", detail, "system"})
+	} else if update.Problem != "" {
+		rows = append(rows, alert{"orange", "作死Nas 版本检查未完成", update.Problem, "system"})
+	}
 	if share := s.store.Snapshot().Media; share != nil && !s.demo {
 		if m := s.media.Status(); m.Share != nil && (!m.Running || !m.Discovery || m.Warning != "") {
 			rows = append(rows, alert{"orange", "DLNA 服务异常", "请在文件共享中检查监听地址、发现服务和授权目录。", "shares"})
@@ -62,7 +72,7 @@ func (s *Server) notices(ctx context.Context, visible []vault.Entry) []alert {
 	}
 	for id, g := range s.store.Snapshot().Apps {
 		if g.Every > 0 && s.schedules.status(id, g).Result == "error" {
-			rows = append(rows, alert{"orange", "应用计划未完成", "请在商店中检查 " + id + " 的运行成员、权限和最近一次结果。", "market"})
+			rows = append(rows, alert{"orange", "应用 " + id + " 的计划未完成", "请在商店中检查运行成员、权限和最近一次结果。", "market"})
 		}
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].Level == "red" && rows[j].Level != "red" })
@@ -87,8 +97,21 @@ func assess(h host.Reply, offline bool, visible []vault.Entry, plugins []plugin.
 		add("red", "本地存储不可用", "请检查本地数据目录权限、主机代理与卷身份。", "storage")
 	}
 	if offline {
-		add("red", "无法读取阵列状态", "请确认主机代理正在运行并检查服务日志。", "storage")
+		add("red", "无法读取存储状态", "请确认主机代理正在运行并检查服务日志。", "storage")
 	} else {
+		if r := h.Health; r != nil {
+			if r.Problem != "" {
+				add("orange", "磁盘健康采样异常", r.Problem, "storage")
+			}
+			for _, d := range r.Readings {
+				switch {
+				case d.State == "failed" || d.Unresolved:
+					add("red", "磁盘 "+d.Name+" 报告故障", d.Detail+"。请核对序列号、检查备份并安排更换。", "storage")
+				case d.State == "warning":
+					add("orange", "磁盘 "+d.Name+" 健康告警", d.Detail, "storage")
+				}
+			}
+		}
 		for _, v := range h.Volumes {
 			var a *host.Array
 			matches := 0
@@ -99,14 +122,24 @@ func assess(h host.Reply, offline bool, visible []vault.Entry, plugins []plugin.
 				}
 			}
 			title := "卷 " + v.Name
+			md := v.Level != "single" && !strings.HasPrefix(v.Level, "zfs")
 			switch {
-			case v.Stage != "ready" && v.Stage != "formatted":
+			case v.Protection != "":
+				add("red", title+" 已进入保护", v.Protection+"。文件服务已暂停，请核对硬件和备份后手动恢复。", "storage")
+			case v.Stage == "retiring" || v.Stage == "retired":
+				add("red", title+" 正在移除", "若长时间未完成，请核对主机代理日志和残留签名。", "storage")
+			case !md && v.PoolState != "" && v.PoolState != "ONLINE":
+				add("red", title+" ZFS 状态异常", v.PoolState+"。请检查存储池和备份。", "storage")
+			case v.Stage != "ready" && v.Stage != "formatted" && v.Stage != "syncing":
 				add("red", title+" 初始化未完成", "请核对任务进度与代理日志。操作中断后请依照恢复文档检查，避免重复创建。", "storage")
-			case matches > 1:
+			case md && matches > 1:
 				add("red", title+" 身份冲突", "多个阵列使用相同的 UUID。请离线核对所有成员和备份。", "storage")
-			case a == nil:
+			case md && a == nil:
 				add("red", title+" 未组装", "内核未报告对应的 MD 阵列。请核对成员磁盘与 UUID，不要重新创建阵列。", "storage")
-			case a.Degraded > 0:
+			case md && v.Stage == "syncing" && a.Level == "raid"+v.Level && len(a.Disks) == len(v.Disks) && a.OnlineState() &&
+				(a.Degraded == 0 || v.Level == "5" && a.Degraded == 1) && (a.Sync == "recover" || a.Sync == "resync"):
+				add("blue", title+" 正在初次同步", "同步完成并核验所有成员前，文件服务保持关闭。可在存储管理中查看进度。", "storage")
+			case md && a.Degraded > 0:
 				msg := fmt.Sprintf("RAID %s 有 %d 个成员未正常工作。", v.Level, a.Degraded)
 				if v.Mounted {
 					msg += "请减少写入并核实独立备份。"
@@ -114,12 +147,12 @@ func assess(h host.Reply, offline bool, visible []vault.Entry, plugins []plugin.
 					msg += "暂不挂载，请核实成员与独立备份。"
 				}
 				add("red", title+" 已降级", msg, "storage")
-			case a.Degraded < 0 || a.Level != "raid"+v.Level || len(a.Disks) != len(v.Disks) || !a.WritableState():
+			case md && (a.Degraded < 0 || a.Level != "raid"+v.Level || len(a.Disks) != len(v.Disks) || !a.OnlineState()):
 				add("red", title+" 状态异常", "阵列状态、级别或成员数量与记录不符。请核对后再操作。", "storage")
 			case v.IdentityIssue != "":
 				add("red", title+" 身份不匹配", v.IdentityIssue, "storage")
 			case !v.Mounted || !online[v.Name]:
-				add("orange", title+" 尚未就绪", "阵列已找到，文件服务尚未开放。请核对文件系统身份、权限与挂载状态。", "storage")
+				add("orange", title+" 尚未就绪", "文件服务尚未开放。请核对文件系统身份、权限与挂载状态。", "storage")
 			}
 		}
 	}

@@ -13,11 +13,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/AliceSync/go-nas/internal/model"
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
-const binName = ".gonas-trash"
+const binName = ".zslmnas-trash"
 
 type Trashed struct {
 	ID   string    `json:"id"`

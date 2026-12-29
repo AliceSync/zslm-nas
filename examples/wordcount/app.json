@@ -1,7 +1,7 @@
 {
   "id": "wordcount",
   "name": "字数统计",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "publisher": "本地示例",
   "summary": "选择一份 UTF-8 文本，统计字符、行数和空白分词数，可导出纯文本报告。",
   "permissions": ["list", "read", "create"]

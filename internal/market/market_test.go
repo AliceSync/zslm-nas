@@ -11,16 +11,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/AliceSync/go-nas/gnapp"
+	"github.com/AliceSync/zslm-nas/gnapp"
+	"github.com/AliceSync/zslm-nas/internal/testapp"
 )
 
 func TestTrustImportRollbackAndTamper(t *testing.T) {
-	body, e := os.ReadFile("/proc/self/exe")
+	body, e := os.ReadFile(testapp.Wordcount(t))
 	if e != nil {
 		t.Fatal(e)
-	}
-	if gnapp.Executable(body) != nil {
-		t.Skip("requires a static test binary")
 	}
 	ctx := context.Background()
 	m := New(t.TempDir()+"/market", false)
@@ -58,7 +56,7 @@ func TestTrustImportRollbackAndTamper(t *testing.T) {
 	if _, e = m.Import(bytes.NewReader(two), gnapp.Hash(one)); e == nil {
 		t.Fatal("changed between preview and import")
 	}
-	install := Request{Action: "install", ID: "example", Digest: gnapp.Hash(one), Confirm: "INSTALL example"}
+	install := Request{Action: "install", ID: "example", Digest: gnapp.Hash(one)}
 	if _, e = m.Do(ctx, install); e != nil {
 		t.Fatal(e)
 	}
@@ -153,8 +151,8 @@ func TestBuiltinStateAndServiceLimits(t *testing.T) {
 			p = a.Package
 		}
 	}
-	req(Request{Action: "install", ID: p.ID, Digest: p.Digest, Confirm: "INSTALL " + p.ID}, true)
-	r := Request{Action: "call", ID: p.ID, Digest: p.Digest, Generation: "abc", Call: &gnapp.Request{App: p.ID, Action: "add", Input: "hello", User: "alice"}}
+	req(Request{Action: "install", ID: p.ID, Digest: p.Digest}, true)
+	r := Request{Action: "call", ID: p.ID, Digest: p.Digest, Generation: "abc", Private: "write", Call: &gnapp.Request{App: p.ID, Action: "add", Input: "hello", User: "alice"}}
 	req(r, false)
 	req(Request{Action: "start", ID: p.ID, Digest: p.Digest}, true)
 	if len(req(r, true).Page.Rows) != 1 {

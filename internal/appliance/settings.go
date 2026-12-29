@@ -10,8 +10,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/AliceSync/go-nas/internal/netcfg"
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/netcfg"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 // Sources is also checked against the installer template. The update worker
@@ -19,13 +19,13 @@ import (
 const Sources = `Types: deb
 URIs: https://deb.debian.org/debian
 Suites: trixie trixie-updates
-Components: main non-free-firmware
+Components: main contrib non-free-firmware
 Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
 
 Types: deb
 URIs: https://security.debian.org/debian-security
 Suites: trixie-security
-Components: main non-free-firmware
+Components: main contrib non-free-firmware
 Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
 `
 
@@ -79,10 +79,10 @@ func (m *Engine) applyProxy(profile netcfg.Profile) error {
 		}
 	}
 	settings := []struct{ name, value string }{
-		{"/etc/apt/apt.conf.d/90go-nas-proxy", apt},
-		{"/etc/environment.d/90-go-nas-proxy.conf", env},
-		{"/etc/profile.d/go-nas-proxy.sh", shell},
-		{"/etc/systemd/system.conf.d/90-go-nas-proxy.conf", "[Manager]\n"},
+		{"/etc/apt/apt.conf.d/90zslm-nas-proxy", apt},
+		{"/etc/environment.d/90-zslm-nas-proxy.conf", env},
+		{"/etc/profile.d/zslm-nas-proxy.sh", shell},
+		{"/etc/systemd/system.conf.d/90-zslm-nas-proxy.conf", "[Manager]\n"},
 	}
 	if p != "" {
 		settings[3].value += "DefaultEnvironment=" + strings.Join(proxies(p, profile.Bypass), " ") + "\n"
@@ -143,6 +143,7 @@ func (m *Engine) configure(next Settings, trial bool) error {
 	keepSecret := false
 	if trial {
 		next.Mode = old.Mode
+		next.Schedule = old.Schedule
 		next.Drivers = old.Drivers
 		// Never carry a saved password across a change in proxy authority or account.
 		if old.Network.User != "" && next.Network.User == old.Network.User && next.Proxy == old.Proxy && next.Network.Password == "" {
@@ -164,7 +165,7 @@ func (m *Engine) configure(next Settings, trial bool) error {
 	}
 	change := !reflect.DeepEqual(old.NetworkProfile(), cfg.NetworkProfile()) || old.Download() != cfg.Download()
 	if !change {
-		return secure.Save(m.file("system.json"), cfg)
+		return m.saveSettings(old, cfg)
 	}
 	n := networkTrial{ID: secure.Random(16), Until: time.Now().Unix() + 120, Old: old}
 	if e = secure.Save(m.file(trialFile), n); e != nil {
@@ -172,7 +173,7 @@ func (m *Engine) configure(next Settings, trial bool) error {
 	}
 	if e = m.installNetwork(cfg); e != nil {
 		if err := m.installNetwork(old); err != nil {
-			return errors.New("网络回滚未完成，请在本机控制台检查 go-nas-agent 和 go-nas-net")
+			return errors.New("网络回滚未完成，请在本机控制台检查 zslm-nas-agent 和 zslm-nas-net")
 		}
 		if err := m.removeTrial(); err != nil {
 			return err
@@ -234,7 +235,7 @@ func (m *Engine) installNetwork(cfg Settings) error {
 		return e
 	}
 	if p.Active() {
-		if _, e := m.quick(context.Background(), systemctl, "restart", "go-nas-net.service"); e != nil {
+		if _, e := m.quick(context.Background(), systemctl, "restart", "zslm-nas-net.service"); e != nil {
 			return errors.New("网络服务未就绪，请检查本机 DNS 与代理端口是否被占用")
 		}
 	}
@@ -245,7 +246,7 @@ func (m *Engine) installNetwork(cfg Settings) error {
 		return e
 	}
 	if !p.Active() {
-		if _, e := m.quick(context.Background(), systemctl, "stop", "go-nas-net.service"); e != nil {
+		if _, e := m.quick(context.Background(), systemctl, "stop", "zslm-nas-net.service"); e != nil {
 			return e
 		}
 	}
@@ -254,7 +255,7 @@ func (m *Engine) installNetwork(cfg Settings) error {
 	}
 	// The connector re-reads the current profile from the authenticated socket.
 	// Do not restart it synchronously while its local API is waiting on this lock.
-	_, e := m.quick(context.Background(), systemctl, "try-restart", "--no-block", "go-nas-link.service")
+	_, e := m.quick(context.Background(), systemctl, "try-restart", "--no-block", "zslm-nas-link.service")
 	return e
 }
 func (m *Engine) rollback(aborted bool) error {

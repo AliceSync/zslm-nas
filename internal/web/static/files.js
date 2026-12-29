@@ -202,7 +202,7 @@ function uploadFile(file,p,progress,setAbort){
  return new Promise((resolve,reject)=>{
   const xhr=new XMLHttpRequest()
   xhr.open('PUT','/api/files?path='+pathURL(p))
-  xhr.setRequestHeader('X-Go-NAS','1');xhr.setRequestHeader('X-CSRF-Token',state.me.csrf)
+  xhr.setRequestHeader('X-ZSLM-NAS','1');xhr.setRequestHeader('X-CSRF-Token',state.me.csrf)
   xhr.upload.onprogress=e=>progress(e.loaded)
   xhr.onabort=()=>reject(Error('上传已取消'))
   xhr.onerror=()=>reject(Error('上传连接中断'))
@@ -509,7 +509,7 @@ export async function trash(w){
   const v=list[Number(b.closest('tr').dataset.key)],del=act==='purge'
   const done=await dialog(del?'永久删除':'还原文件',`<p class="selectable">${esc(v.path)}</p>`+
     (del?hint('文件及其内容将永久删除。请输入 PURGE 确认。','warning')+field('确认短语','confirm','','text','required'):hint('恢复至原始位置。如果原目录已不存在，请先重建目录。')),
-   {danger:del,pass:del,ok:del?'永久删除':'还原',submit:x=>run(act,'',{id:v.id,confirm:x.confirm||'',password:x.password||''})})
+   {danger:del,ok:del?'永久删除':'还原',submit:x=>run(act,'',{id:v.id,confirm:x.confirm||''})})
   if(done){await load();await state.windows.get('files')?.refresh?.();sync(true)}
  }
  w.refresh=()=>load()

@@ -18,5 +18,5 @@ fetch() {
 fetch debian-archive-keyring/debian-archive-keyring_2025.1_all.deb 9ea7778e443144ca490668737a8ab22dd3e748bb99e805e22ec055abeb3c7fac
 fetch debootstrap/debootstrap_1.0.141_all.deb 8c02cb8ad712eb67afb0d23fab175c562804cc97eda70b70cb0f3bc2a21732d7
 export DEBOOTSTRAP_DIR="$tools/usr/share/debootstrap" PATH="$tools/usr/sbin:$PATH"
-export GONAS_DEBIAN_KEYRING="$tools/usr/share/keyrings/debian-archive-keyring.gpg"
+export ZSLMNAS_DEBIAN_KEYRING="$tools/usr/share/keyrings/debian-archive-keyring.gpg"
 ./scripts/qemu-builder.sh "$work/input" "$work/output"

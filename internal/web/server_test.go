@@ -15,10 +15,22 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AliceSync/go-nas/internal/host"
-	"github.com/AliceSync/go-nas/internal/model"
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/host"
+	"github.com/AliceSync/zslm-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/notify"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
+
+func TestAgentDuringRestart(t *testing.T) {
+	client := host.NewClient(filepath.Join(t.TempDir(), "control.sock"))
+	_, err := client.Do(t.Context(), host.Request{Op: "inventory"})
+	if code, text := status(err); code != 503 || text != host.ErrUnavailable.Error() {
+		t.Fatalf("absent control socket: %d %q (%v)", code, text, err)
+	}
+	if code, _ := status(os.ErrNotExist); code != 404 {
+		t.Fatal("a genuinely missing file must still be 404")
+	}
+}
 
 type browser struct {
 	t               *testing.T
@@ -49,7 +61,7 @@ func (b *browser) call(code int, method, path string, in any, h ...string) []byt
 		b.t.Fatal(e)
 	}
 	req.Header.Set("Content-Type", content)
-	req.Header.Set("X-Go-NAS", "1")
+	req.Header.Set("X-ZSLM-NAS", "1")
 	req.Header.Set("X-CSRF-Token", b.csrf)
 	if strings.HasPrefix(path, "/dav") && b.dav != "" {
 		req.SetBasicAuth("tester", b.dav)
@@ -86,13 +98,16 @@ func parse(t *testing.T, body []byte) map[string]any {
 const testPW = "random test passphrase with spaces"
 
 func fixture(t *testing.T, setup bool) (*Server, *httptest.Server, *browser) {
+	return fixtureNotify(t, setup, nil)
+}
+func fixtureNotify(t *testing.T, setup bool, sender notify.Transport) (*Server, *httptest.Server, *browser) {
 	t.Helper()
 	dir := t.TempDir()
 	volumes := filepath.Join(dir, "mnt")
 	if e := os.MkdirAll(filepath.Join(volumes, "local/data"), 0700); e != nil {
 		t.Fatal(e)
 	}
-	s, e := New(Config{Dir: dir, Volumes: volumes, Host: host.NewDemo(volumes)})
+	s, e := New(Config{Notifications: sender, Dir: dir, Volumes: volumes, Host: host.NewDemo(volumes)})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -116,7 +131,7 @@ func TestOriginAndAuthentication(t *testing.T) {
 	}
 	b.call(401, "GET", "/api/files", nil)
 	b.call(403, "POST", "/api/login", credential{Demo: true}, "Origin", "https://untrusted.example")
-	b.call(403, "POST", "/api/setup", credential{Demo: true}, "X-Go-NAS", "")
+	b.call(403, "POST", "/api/setup", credential{Demo: true}, "X-ZSLM-NAS", "")
 	b.call(401, "POST", "/api/login", credential{Demo: true})
 	b.call(400, "POST", "/api/setup", credential{User: "root", Password: testPW})
 	b.call(400, "POST", "/api/setup", credential{User: "tester", Password: "bad"})
@@ -163,7 +178,7 @@ func TestWebFileManagementAndDAV(t *testing.T) {
 		t.Error("HTML rendered inline")
 	}
 	b.call(401, "PROPFIND", "/dav/", nil, "Depth", "1")
-	out := parse(t, b.call(200, "POST", "/api/account", map[string]string{"action": "dav", "password": testPW, "mode": "inherit"}))
+	out := parse(t, b.call(200, "POST", "/api/account", map[string]string{"action": "dav", "mode": "inherit"}))
 	b.dav = out["token"].(string)
 	raw := b.call(207, "PROPFIND", "/dav/local/sub/", nil, "Depth", "1")
 	if !strings.Contains(string(raw), "/dav/local/sub/file.txt") {
@@ -176,7 +191,7 @@ func TestWebFileManagementAndDAV(t *testing.T) {
 	b.call(400, "MOVE", "/dav/local/sub/dav.txt", nil, "Destination", "https://foreign.example/dav/local/away")
 	b.call(201, "COPY", "/dav/local/sub/dav.txt", nil, "Destination", b.base+"/dav/local/another.txt")
 	b.call(204, "DELETE", "/dav/local/sub/dav.txt", nil)
-	b.call(200, "POST", "/api/account", map[string]string{"action": "revokeDAV", "password": testPW})
+	b.call(200, "POST", "/api/account", map[string]string{"action": "revokeDAV"})
 	b.call(401, "GET", "/dav/local/another.txt", nil)
 	for _, file := range []string{"policy.json", "audit.jsonl"} {
 		data, e := os.ReadFile(filepath.Join(s.dir, file))
@@ -192,7 +207,7 @@ func TestPolicyAndRevocation(t *testing.T) {
 	change := func(fields map[string]any) {
 		t.Helper()
 		fields["revision"] = s.store.Snapshot().Revision
-		fields["password"] = testPW
+
 		raw := admin.call(200, "POST", "/api/policy", fields)
 		if bytes.Contains(raw, []byte("Salt")) || bytes.Contains(raw, []byte("password")) {
 			t.Fatal("private state disclosed")
@@ -229,7 +244,8 @@ func TestPolicyAndRevocation(t *testing.T) {
 	member.call(403, "POST", "/api/downloads", map[string]any{"action": "add", "url": "https://example.com/file", "sha256": secure.Digest("content"), "path": "/local/file"})
 	change(map[string]any{"action": "updateUser", "name": "reader", "role": "member", "disabled": true})
 	member.call(401, "GET", "/api/files?path=/local", nil)
-	admin.call(401, "POST", "/api/host", map[string]any{"request": host.Request{Op: "service", Name: "ssh.service", Action: "stop"}, "password": "wrong"})
+	admin.call(200, "POST", "/api/host", map[string]any{"request": host.Request{Op: "service", Name: "ssh.service", Action: "stop"}})
+	admin.call(401, "POST", "/api/host", map[string]any{"request": host.Request{Op: "commit"}, "password": "wrong"})
 	admin.call(403, "POST", "/api/host", map[string]any{"request": host.Request{Op: "plugin", Name: "verify", Action: "start"}})
 	admin.call(200, "POST", "/api/logout", nil)
 	admin.call(401, "GET", "/api/overview", nil)
@@ -288,7 +304,7 @@ func TestStaleWebAndDAVConditions(t *testing.T) {
 	for _, op := range []string{"move", "trash", "copy", "sha256"} {
 		b.call(409, "POST", "/api/files", map[string]string{"action": op, "path": p, "to": "/local/new", "etag": tag})
 	}
-	b.dav = parse(t, b.call(200, "POST", "/api/account", map[string]string{"action": "dav", "password": testPW, "mode": "inherit"}))["token"].(string)
+	b.dav = parse(t, b.call(200, "POST", "/api/account", map[string]string{"action": "dav", "mode": "inherit"}))["token"].(string)
 	newTag := parse(t, b.call(200, "GET", "/api/stat?path="+p, nil))["etag"].(string)
 	b.call(412, "PUT", "/dav"+p, "bad", "If-None-Match", `W/"`+newTag+`"`)
 	b.call(412, "PUT", "/dav"+p, "bad", "If-Match", `W/"`+newTag+`"`)
@@ -300,7 +316,7 @@ func TestStaleWebAndDAVConditions(t *testing.T) {
 	b.call(201, "MOVE", "/dav"+p, nil, "If-Match", `"other", "`+newTag+`"`, "Destination", "/dav/local/new")
 }
 
-func TestPurgeRequiresConfirmationAndPassword(t *testing.T) {
+func TestPurgeRequiresConfirmation(t *testing.T) {
 	_, _, b := fixture(t, true)
 	target := "/local/temporary"
 	b.call(200, "PUT", "/api/files?path="+target, "preserve")
@@ -308,8 +324,6 @@ func TestPurgeRequiresConfirmationAndPassword(t *testing.T) {
 	body := map[string]any{"action": "purge", "id": out["id"]}
 	b.call(400, "POST", "/api/files", body)
 	body["confirm"] = "PURGE"
-	b.call(401, "POST", "/api/files", body)
-	body["password"] = testPW
 	if list := b.call(200, "GET", "/api/trash?paged=1", nil); !bytes.Contains(list, []byte(target)) {
 		t.Fatal("missing item after denied purge")
 	}

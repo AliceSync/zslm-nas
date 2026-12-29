@@ -1,0 +1,118 @@
+#!/bin/bash
+# Test-only bootstrap and serial console driver. Never run on the host.
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C HOME=/root
+[[ $EUID == 0 && $(cat /sys/class/dmi/id/sys_vendor) == QEMU && ! -e /dev/vdb ]]
+[[ $(blkid -s LABEL -o value /dev/vda) == ZSLMNAS_BUILD ]]
+if [[ ${1:-} == /stage/output ]]; then
+    [[ " $(cat /proc/cmdline) " == *' zslmnas_build=1 '* && $(findmnt -n -o SOURCE /stage) == /dev/vda ]]
+    # Deliberately provision all prerequisites before the test. The second
+    # boot has neither a network adapter nor an archive or input share.
+    read -r packages </inputs/packages
+    debootstrap --arch=amd64 --variant=minbase --merged-usr --force-check-gpg \
+        --keyring=/usr/share/keyrings/debian-archive-keyring.gpg \
+        --include="$packages" trixie /stage "$ZSLMNAS_DEBIAN_MIRROR"
+    dest=/stage/root/lab
+    install -d -m 0700 "$dest"
+    install -m 0700 /inputs/build-images.sh "$dest/guest"
+    install -m 0700 /inputs/install.sh "$dest/"
+    install -m 0600 /inputs/zslm-nas.deb /inputs/digest "$dest/"
+    printf '/dev/vda / ext4 defaults 0 1\n' >/stage/etc/fstab
+    printf 'debian-test\n' >/stage/etc/hostname
+    printf '127.0.0.1 localhost\n127.0.1.1 debian-test\n::1 localhost\n' >/stage/etc/hosts
+    cd /stage/etc/systemd/system
+    ln -s /dev/null serial-getty@ttyS0.service
+    cat >dedicated-lab.service <<'UNIT'
+[Unit]
+ConditionKernelCommandLine=zslmnas_dedicated_lab=1
+After=systemd-user-sessions.service
+
+[Service]
+Type=simple
+ExecStart=/bin/bash /root/lab/guest check
+TTYPath=/dev/ttyS0
+TTYReset=yes
+StandardInput=tty-force
+StandardOutput=tty
+StandardError=tty
+UNIT
+    mkdir -p multi-user.target.wants
+    ln -s ../dedicated-lab.service multi-user.target.wants/
+    exit 0
+fi
+[[ $1 == check && " $(cat /proc/cmdline) " == *' zslmnas_dedicated_lab=1 '* ]]
+[[ $(findmnt -n -o SOURCE /) == /dev/vda && $(tty) == /dev/ttyS0 && -d /run/systemd/system ]]
+trap 'rc=$?; echo "ZSLM-NAS-DEDICATED-EXIT=$rc"; systemctl --no-block poweroff' EXIT
+trap 'echo "console check failed at line $LINENO" >&2' ERR
+cd /root/lab
+read -r digest <digest
+# debootstrap can leave an empty sources.list. Keep the exact bytes of
+# that file, and exercise both legacy and deb822 drop-ins without a NIC.
+printf '%s\n' 'deb http://deb.debian.org/debian trixie main' >/etc/apt/sources.list.d/lab.list
+printf '%s\n' 'Types: deb' 'URIs: https://deb.debian.org/debian' 'Suites: trixie-updates' \
+    'Components: main' >/etc/apt/sources.list.d/lab.sources
+(cd /etc/apt; sha256sum sources.list sources.list.d/lab.list sources.list.d/lab.sources) >apt-before
+(cd /etc/ssh; sha256sum sshd_config) >ssh-before
+if ./install.sh --dedicated ./zslm-nas.deb "$(printf '%064d' 0)" 2>failed; then exit 1; fi
+grep -q 'package digest mismatch' failed || { cat failed; exit 1; }
+(cd /etc/apt; sha256sum --strict -c /root/lab/apt-before)
+(cd /etc/ssh; sha256sum --strict -c /root/lab/ssh-before)
+[[ ! -e /etc/zslm-nas && ! -e /usr/bin/zslm-nas && ! -e /var/backups/zslm-nas-before-install ]]
+echo 'PASS  wrong package digest, original SSH and APT files unchanged'
+# Conflicting local storage policy must stop conversion before any changes.
+guard=/etc/systemd/system-generators/zfs-mount-generator
+mkdir -p /etc/systemd/system-generators
+ln -s /dev/null "$guard"
+if ./install.sh --dedicated ./zslm-nas.deb "$digest" 2>failed; then exit 1; fi
+grep -q 'check existing ZFS generator' failed || { cat failed; exit 1; }
+(cd /etc/apt; sha256sum --strict -c /root/lab/apt-before)
+(cd /etc/ssh; sha256sum --strict -c /root/lab/ssh-before)
+[[ ! -e /etc/zslm-nas && ! -e /usr/bin/zslm-nas && ! -e /var/backups/zslm-nas-before-install ]]
+[[ $(readlink "$guard") == /dev/null ]]
+unlink "$guard"
+echo 'PASS  conflicting ZFS generator blocked before conversion'
+./install.sh --dedicated ./zslm-nas.deb "$digest"
+test "$(readlink /etc/systemd/system-generators/zfs-mount-generator)" = /dev/null
+for unit in zfs-import-cache zfs-import-scan zfs-mount zfs-mount@ zfs-share; do
+    policy=/etc/systemd/system/$unit.service.d/90-zslm-nas.conf
+    test -f "$policy" && test ! -L "$policy" || exit 1
+    test "$(stat -c '%u:%g:%a' "$policy")" = 0:0:644
+    printf '[Unit]\nConditionPathExists=!/etc/zslm-nas/appliance\n' | cmp -s - "$policy"
+done
+echo 'PASS  ZFS managed import policy'
+test -z "$(dpkg --audit)"
+runuser -u nobody -- /usr/lib/zslm-nas/preflight
+for unit in zslm-nas-agent.service zslm-nas.service zslm-nas-link.service ssh.service zslm-nas-maintain.timer; do
+    systemctl is-enabled --quiet "$unit"
+    systemctl is-active --quiet "$unit"
+done
+for timer in apt-daily.timer apt-daily-upgrade.timer; do
+    [[ $(systemctl is-enabled "$timer") == disabled ]]
+done
+test -s /usr/share/doc/zslm-nas/DEBIAN-PACKAGES
+(cd /var/backups/zslm-nas-before-install; sha256sum --strict -c /root/lab/apt-before /root/lab/ssh-before)
+test ! -e /etc/apt/sources.list
+test ! -e /etc/apt/sources.list.d/lab.list
+test ! -e /etc/apt/sources.list.d/lab.sources
+[[ $(grep -c '^URIs: https://' /etc/apt/sources.list.d/zslm-nas.sources) == 2 ]]
+sshd -T -C user=root,host=localhost,addr=127.0.0.1 >effective
+grep -qx 'permitrootlogin no' effective
+grep -qx 'denyusers root' effective
+grep -qx 'allowgroups zslm-nas-admin' effective
+visudo -cs
+echo 'PASS  native dpkg, preflight, backup, signed HTTPS sources, timers, services, sudoers and root policy'
+issue=/run/issue.d/50-zslm-nas.issue
+cert=/var/lib/zslm-nas/cert.pem
+for i in {1..90}; do [[ -s $cert && -s $issue ]] && break; sleep 1; done
+fp=$(openssl x509 -in "$cert" -noout -sha256 -fingerprint | cut -d= -f2 | tr -d :)
+[[ $fp =~ ^[0-9A-F]{64}$ ]]
+grep -Fq "$fp" "$issue"
+grep -Fq 'First setup' "$issue"
+printf 'GET /api/session HTTP/1.1\r\nHost: localhost\r\nX-ZSLM-NAS: 1\r\nConnection: close\r\n\r\n' |
+    timeout 30 openssl s_client -quiet -connect 127.0.0.1:443 -servername localhost \
+        -verify_hostname localhost -CAfile "$cert" -verify_return_error >session
+grep -q '^HTTP/1.1 200' session
+grep -q '"setup":true' session
+grep -q '"managed":true' session
+ss -H -ltn 'sport = :80' | grep -q ':80'
+echo 'PASS  console fingerprint, port 80, verified HTTPS 443 and unclaimed system'

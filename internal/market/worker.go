@@ -11,14 +11,13 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/AliceSync/go-nas/gnapp"
-	"github.com/AliceSync/go-nas/internal/appsvc"
-	"github.com/AliceSync/go-nas/internal/model"
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/gnapp"
+	"github.com/AliceSync/zslm-nas/internal/appsvc"
+	"github.com/AliceSync/zslm-nas/internal/model"
 )
 
 const maxWorkers = 32
-const socketPath = "/run/go-nas-agent/apps/"
+const socketPath = "/run/zslm-nas-agent/apps/"
 
 type worker struct {
 	stateKey string
@@ -32,7 +31,7 @@ type worker struct {
 func unit(ctx context.Context, action, token string) error {
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	unit := "go-nas-app@" + token
+	unit := "zslm-nas-app@" + token
 	args := []string{action, unit + ".socket"}
 	if action == "stop" {
 		args = append(args, unit+".service")
@@ -111,28 +110,12 @@ func (m *Manager) get(ctx context.Context, id, token string) (*worker, error) {
 	return w, nil
 }
 func (m *Manager) prepare(ctx context.Context, w *worker, p Package) error {
-	body, e := m.program(p)
+	cache, e := m.installedCode(p)
 	if e != nil {
 		return e
 	}
-	// The executable is copied only when its content changes. All per-user
-	// roots have their own immutable hard link. No state directory is mounted.
-	cache := m.path("code-" + p.SHA256)
-	if st, e := os.Lstat(cache); e != nil || !st.Mode().IsRegular() || st.Mode().Perm() != 0555 || st.Size() != p.Bytes {
-		if e = m.room(len(body)); e != nil {
-			return e
-		}
-		if e = secure.Replace(cache, body); e != nil {
-			return e
-		}
-		if e = os.Chmod(cache, 0555); e != nil {
-			return e
-		}
-	}
-	cached, e := os.ReadFile(cache)
-	if e != nil || gnapp.Hash(cached) != p.SHA256 {
-		return errPolicy
-	}
+	// Only the verified executable is linked into a user-specific sandbox.
+	// Neither personal data nor configuration is mounted into the process.
 	root := m.path("work", w.name)
 	if e = os.RemoveAll(root); e != nil {
 		return e
@@ -155,7 +138,7 @@ func (m *Manager) prepare(ctx context.Context, w *worker, p Package) error {
 	}
 	return nil
 }
-func (m *Manager) invoke(ctx context.Context, p Package, generation string, r gnapp.Request, check bool) (gnapp.Page, error) {
+func (m *Manager) invoke(ctx context.Context, p Package, generation string, location Location, private string, r gnapp.Request, check bool) (gnapp.Page, error) {
 	// Do not put account names in unit names, journals or filesystem paths.
 	token := gnapp.Hash([]byte(p.ID + "\x00" + p.Digest + "\x00" + r.User + "\x00" + generation))[:24]
 	w, e := m.get(ctx, p.ID, token)
@@ -164,14 +147,29 @@ func (m *Manager) invoke(ctx context.Context, p Package, generation string, r gn
 	}
 	defer w.mu.Unlock()
 	w.stateKey = stateID(p.ID, r.User)
-	state := m.path("state", w.stateKey)
+	var config, data pinned
 	if !check {
-		r.Data, e = os.ReadFile(state)
-		if e != nil && !errors.Is(e, os.ErrNotExist) {
+		config, e = m.dirFor(p.ID, Location{}, true, true)
+		if e != nil {
 			return gnapp.Page{}, e
 		}
-		if len(r.Data) > gnapp.MaxState {
-			return gnapp.Page{}, errLimit
+		defer config.Close()
+		r.Config, e = config.load(w.stateKey)
+		if e != nil || len(r.Config) > gnapp.MaxConfig {
+			return gnapp.Page{}, errPolicy
+		}
+		if private == "read" || private == "write" {
+			data, e = m.dirFor(p.ID, location, false, private == "write" && location.Generation == "")
+			if e != nil && (location.Generation != "" || !os.IsNotExist(e)) {
+				return gnapp.Page{}, e
+			}
+			if e == nil {
+				defer data.Close()
+				r.Data, e = data.load(w.stateKey)
+				if e != nil {
+					return gnapp.Page{}, e
+				}
+			}
 		}
 	}
 	var page gnapp.Page
@@ -211,15 +209,20 @@ func (m *Manager) invoke(ctx context.Context, p Package, generation string, r gn
 		return gnapp.Page{}, gnapp.ErrResponse
 	}
 	if page.Save {
-		if len(page.Data) > len(r.Data) {
-			if e = m.room(len(page.Data)); e != nil {
-				return gnapp.Page{}, e
-			}
+		if private != "write" || data.File == nil {
+			return gnapp.Page{}, errors.New("应用未获得个人数据写入权限，请在应用设置中调整")
 		}
-		if e = secure.Replace(state, page.Data); e != nil {
+		if e = data.save(w.stateKey, page.Data); e != nil {
 			return gnapp.Page{}, e
 		}
 	}
+	if page.SaveConfig {
+		if e = config.save(w.stateKey, page.Config); e != nil {
+			return gnapp.Page{}, e
+		}
+	}
+	page.Config = nil
+	page.SaveConfig = false
 	page.Data = nil
 	page.Save = false
 	return page, nil
@@ -230,7 +233,7 @@ func (m *Manager) call(ctx context.Context, s registry, v Request) (Reply, error
 		return Reply{}, errBlocked
 	}
 	r := v.Call
-	if r == nil || r.App != p.ID || !model.Name(r.User) || r.Action == "ping" || r.Data != nil || r.Validate() != nil {
+	if r == nil || r.App != p.ID || !model.Name(r.User) || r.Action == "ping" || r.Data != nil || r.Config != nil || r.Validate() != nil {
 		return Reply{}, os.ErrPermission
 	}
 	if r.Action == "tick" && (!slices.Contains(p.Permissions, "background") || r.Input != "" || r.Item != "" || r.Selected != "" || len(r.Content) != 0) {
@@ -239,7 +242,7 @@ func (m *Manager) call(ctx context.Context, s registry, v Request) (Reply, error
 	if (len(r.Files) > 0 || r.More) && !slices.Contains(p.Permissions, "list") || (r.Selected != "" || len(r.Content) > 0) && !slices.Contains(p.Permissions, "read") || strings.Contains(r.Selected, "/") {
 		return Reply{}, os.ErrPermission
 	}
-	page, e := m.invoke(ctx, p.Package, v.Generation, *r, false)
+	page, e := m.invoke(ctx, p.Package, v.Generation, s.Locations[p.ID], v.Private, *r, false)
 	if e != nil {
 		return Reply{}, e
 	}

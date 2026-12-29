@@ -16,34 +16,36 @@ import (
 	"sync"
 	"time"
 
-	"github.com/AliceSync/go-nas/internal/appliance"
-	"github.com/AliceSync/go-nas/internal/market"
+	"github.com/AliceSync/zslm-nas/internal/appliance"
+	"github.com/AliceSync/zslm-nas/internal/market"
 )
 
 type Demo struct {
-	market  *market.Manager
-	system  appliance.Demo
-	mu      sync.Mutex
-	base    string
-	plans   planner
-	disks   []Disk
-	arrays  []Array
-	volumes []Volume
-	units   []Service
-	vms     []VM
+	health   HealthReport
+	market   *market.Manager
+	system   appliance.Demo
+	mu       sync.Mutex
+	base     string
+	plans    planner
+	removals removals
+	disks    []Disk
+	arrays   []Array
+	volumes  []Volume
+	units    []Service
+	vms      []VM
 }
 
 func NewDemo(base string) *Demo {
-	d := &Demo{base: base, market: market.New(filepath.Join(base, ".gonas-market"), true)}
+	d := &Demo{health: HealthReport{Policy: defaultHealth()}, base: base, market: market.New(filepath.Join(base, ".zslmnas-apps"), true).WithVolumes(func(name string) (*os.File, error) { return openAppRoot(base, name, true) })}
 	for i, name := range []string{"sda", "sdb", "sdc", "sdd", "sde", "sdf"} {
-		disk := Disk{Name: name, Model: "Harumi Archive 4T", Bus: "sata", Size: 4000787030016, Device: fmt.Sprintf("8:%d", 16*i), Sequence: fmt.Sprint(i + 1), Serial: fmt.Sprintf("DEMO-4028-%02d", i+1), Sector: 512}
+		disk := Disk{Name: name, Model: "ZSLM Archive 4T", Bus: "sata", Size: 4000787030016, Device: fmt.Sprintf("8:%d", 16*i), Sequence: fmt.Sprint(i + 1), Serial: fmt.Sprintf("DEMO-4028-%02d", i+1), Sector: 512}
 		if i < 2 {
 			disk.Blocked = "已加入演示阵列"
 			disk.FSType = "linux_raid_member"
 		}
 		d.disks = append(d.disks, disk)
 	}
-	d.disks = append(d.disks, Disk{Name: "nvme0n1", Model: "Harumi System", Size: 512110190592, Serial: "DEMO-SYS", Sector: 512, Mounts: []string{"/", "/boot"}, Bus: "nvme", Device: "259:0", Blocked: "系统盘"})
+	d.disks = append(d.disks, Disk{Name: "nvme0n1", Model: "ZSLM System", Size: 512110190592, Serial: "DEMO-SYS", Sector: 512, Mounts: []string{"/", "/boot"}, Bus: "nvme", Device: "259:0", Blocked: "系统盘"})
 	d.arrays = []Array{{Device: "md0", UUID: newID(), Level: "raid1", State: "clean", Disks: []string{"sda", "sdb"}, Size: 4000000000000, Sync: "idle"}}
 	d.volumes = []Volume{{Name: "ocean", Level: "1", Disks: append([]Disk(nil), d.disks[:2]...), UUID: d.arrays[0].UUID, Stage: "ready", Mounted: true, Created: time.Now().Add(-36 * time.Hour)}}
 	for _, n := range services {
@@ -58,7 +60,7 @@ func NewDemo(base string) *Demo {
 func (d *Demo) Do(ctx context.Context, r Request) (Reply, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	f := &Features{RAID: true, SMART: true, Libvirt: true}
+	f := &Features{Single: true, ZFS: true, ZFSTools: true, ZFSModule: true, RAID: true, SMART: true, Libvirt: true}
 	switch r.Op {
 	case "power":
 		if r.Action == "reboot" && r.Confirm == "REBOOT" || r.Action == "poweroff" && r.Confirm == "POWEROFF" {
@@ -77,8 +79,27 @@ func (d *Demo) Do(ctx context.Context, r Request) (Reply, error) {
 		}
 		st, e := d.system.Do(*r.System)
 		return Reply{System: &st}, e
-	case "inventory", "health":
-		return inventoryReply(slices.Clone(d.disks), slices.Clone(d.arrays), slices.Clone(d.volumes), f)
+	case "inventory", "monitor", "health", "smart-scan", "smart-settings":
+		if r.Op == "smart-settings" {
+			if r.Health == nil || !r.Health.valid() {
+				return Reply{}, os.ErrInvalid
+			}
+			d.health.Policy = *r.Health
+		}
+		if d.health.Checked.IsZero() || r.Op == "smart-scan" {
+			now := time.Now().UTC()
+			d.health.Checked = now
+			d.health.Previous = slices.Clone(d.health.Readings)
+			d.health.Readings = nil
+			for i, disk := range d.disks {
+				temp, hours := 33+i, int64(243+i*12)
+				d.health.Readings = append(d.health.Readings, Reading{Name: disk.Name, Serial: disk.Serial, At: now, Temperature: &temp, Hours: &hours, State: "ok", Detail: "模拟设备 · 健康"})
+			}
+		}
+		reply, err := inventoryReply(slices.Clone(d.disks), slices.Clone(d.arrays), slices.Clone(d.volumes), f)
+		report := d.health
+		reply.Health = &report
+		return reply, err
 	case "plan":
 		for _, v := range d.volumes {
 			if v.Name == r.Name {
@@ -98,7 +119,11 @@ func (d *Demo) Do(ctx context.Context, r Request) (Reply, error) {
 		if e = os.Mkdir(filepath.Join(d.base, p.Name, "data"), 0700); e != nil {
 			return Reply{}, e
 		}
-		a := Array{Device: fmt.Sprintf("md%d", len(d.arrays)), UUID: newID(), Level: "raid" + p.Level, State: "clean", Size: p.Capacity, Sync: "idle"}
+		number := 0
+		for slices.ContainsFunc(d.arrays, func(a Array) bool { return a.Device == fmt.Sprintf("md%d", number) }) {
+			number++
+		}
+		a := Array{Device: fmt.Sprintf("md%d", number), UUID: newID(), Level: "raid" + p.Level, State: "clean", Size: p.Capacity, Sync: "idle"}
 		for _, disk := range p.Disks {
 			a.Disks = append(a.Disks, disk.Name)
 			for i, v := range d.disks {
@@ -108,8 +133,55 @@ func (d *Demo) Do(ctx context.Context, r Request) (Reply, error) {
 				}
 			}
 		}
-		d.arrays = append(d.arrays, a)
-		d.volumes = append(d.volumes, Volume{Name: p.Name, Level: p.Level, Stage: "ready", Disks: p.Disks, Mounted: true, UUID: a.UUID, Created: time.Now()})
+		vol := Volume{Name: p.Name, Level: p.Level, Stage: "ready", Disks: p.Disks, Mounted: true, UUID: a.UUID, FSID: newID(), Created: time.Now()}
+		if p.Level == "single" || isZFS(p.Level) {
+			if p.Level == "single" {
+				vol.UUID = ""
+			} else {
+				vol.PoolState = "ONLINE"
+			}
+			for i, disk := range d.disks {
+				if slices.Contains(a.Disks, disk.Name) {
+					d.disks[i].FSType = "ext4"
+					if isZFS(p.Level) {
+						d.disks[i].FSType = "zfs_member"
+					}
+					d.disks[i].Blocked = "已加入存储池"
+				}
+			}
+		} else {
+			d.arrays = append(d.arrays, a)
+		}
+		d.volumes = append(d.volumes, vol)
+		return Reply{}, nil
+	case "delete-plan", "delete":
+		index := slices.IndexFunc(d.volumes, func(v Volume) bool { return v.Name == r.Name })
+		if index < 0 || !volumeName.MatchString(r.Name) || r.Name == "local" {
+			return Reply{}, errPlan
+		}
+		v := d.volumes[index]
+		if used, err := d.market.UsesVolume(r.Name); err != nil || used {
+			return Reply{}, errors.New("请先迁出此卷上的应用数据")
+		}
+		dir := filepath.Join(d.base, r.Name)
+		if err := emptyContents(dir); err != nil {
+			return Reply{}, err
+		}
+		plan, err := d.removals.authorize(time.Now(), r, v, v.Disks, dir)
+		if err != nil || plan != nil {
+			return Reply{Plan: plan}, err
+		}
+		if err = os.Rename(dir, filepath.Join(d.base, ".zslmnas-retired-"+newID())); err != nil {
+			return Reply{}, err
+		}
+		for i, disk := range d.disks {
+			if slices.ContainsFunc(v.Disks, func(old Disk) bool { return overlaps(old, disk) }) {
+				d.disks[i].Blocked = ""
+				d.disks[i].FSType = ""
+			}
+		}
+		d.volumes = slices.Delete(d.volumes, index, index+1)
+		d.arrays = slices.DeleteFunc(d.arrays, func(a Array) bool { return a.UUID == v.UUID })
 		return Reply{}, nil
 	case "smart":
 		for _, v := range d.disks {
@@ -177,7 +249,7 @@ func (d *Demo) Install(_ context.Context, v VM, iso io.Reader) error {
 			return os.ErrExist
 		}
 	}
-	temp, e := os.MkdirTemp("", "gonas-iso-")
+	temp, e := os.MkdirTemp("", "zslmnas-iso-")
 	if e != nil {
 		return e
 	}

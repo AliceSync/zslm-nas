@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily Debian updates for ZSLM NAS
+ConditionPathExists=/etc/zslm-nas/appliance
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+AccuracySec=1s
+Persistent=no
+Unit=zslm-nas-maintain@daily.service
+
+[Install]
+WantedBy=timers.target

@@ -8,14 +8,14 @@ import (
 	"regexp"
 	"syscall"
 
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 // A marker is published by the root agent in its own RuntimeDirectory only
 // after checking the array, filesystem and directory identities. Device and
 // inode have the same meaning inside the web service's mount namespace. A
 // missing mount must never silently redirect writes onto the system disk.
-const RuntimeDir = "/run/go-nas-agent"
+const RuntimeDir = "/run/zslm-nas-agent"
 
 var volumeName = regexp.MustCompile("^[a-z][a-z0-9_]{0,14}$")
 var ErrVolume = errors.New("存储卷尚未通过主机身份检查")
@@ -71,6 +71,28 @@ func (r Registry) Verify(vol string, data *os.File) error {
 	info, e := data.Stat()
 	if e != nil || !r.Match(vol, info, os.Geteuid(), os.Getegid()) {
 		return ErrVolume
+	}
+	return nil
+}
+
+// HasMarker is only used to retract a stale publication. It does not
+// authorize access, which always requires Match on a live descriptor.
+func (r Registry) HasMarker(vol string) bool {
+	if r == "" || !volumeName.MatchString(vol) || vol == "local" {
+		return false
+	}
+	_, err := os.Lstat(r.file(vol))
+	return !os.IsNotExist(err)
+}
+
+// Revoke closes the publication gate before a remount or detachment. A later
+// mount must validate the hardware and filesystem before issuing a new stamp.
+func (r Registry) Revoke(vol string) error {
+	if !volumeName.MatchString(vol) || vol == "local" || r == "" {
+		return ErrVolume
+	}
+	if err := os.Remove(r.file(vol)); err != nil && !os.IsNotExist(err) {
+		return err
 	}
 	return nil
 }

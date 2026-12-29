@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/AliceSync/go-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/model"
 )
 
 func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, a session) (any, error) {
@@ -15,14 +15,13 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, a session) (an
 		return s.media.Status(), nil
 	}
 	var in struct {
-		Password string            `json:"password"`
 		Revision uint64            `json:"revision"`
 		Share    *model.MediaGrant `json:"share"`
 	}
 	if e := input(w, r, &in); e != nil {
 		return nil, e
 	}
-	if e := s.confirm(a, in.Password); e != nil {
+	if e := s.alive(a); e != nil {
 		return nil, e
 	}
 	op, target := "停用 DLNA", ""

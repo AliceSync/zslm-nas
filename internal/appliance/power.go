@@ -5,7 +5,7 @@ import (
 	"errors"
 	"os"
 
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 // Power is called only after the host agent has excluded storage/VM jobs.
@@ -34,7 +34,7 @@ func (m *Engine) power(ctx context.Context, action string) error {
 	if e != nil || r.Status == "running" || r.Status == "queued" {
 		return errors.New("存在未结束的系统维护，请稍后再试")
 	}
-	for _, unit := range []string{manualUnit, "go-nas-maintain@daily.service"} {
+	for _, unit := range []string{manualUnit, "zslm-nas-maintain@daily.service"} {
 		state, e := m.quick(ctx, systemctl, "show", "--property=ActiveState", "--value", unit)
 		if e != nil || state != "inactive" && state != "failed" {
 			return errors.New("维护服务忙或状态未知")
@@ -42,15 +42,15 @@ func (m *Engine) power(ctx context.Context, action string) error {
 	}
 	// A volatile boot marker prevents a timer race between releasing the
 	// maintenance lock and systemd actually stopping the services.
-	if e = secure.Replace(m.path("/run/go-nas-agent/power-pending"), []byte(action+"\n")); e != nil {
+	if e = secure.Replace(m.path("/run/zslm-nas-agent/power-pending"), []byte(action+"\n")); e != nil {
 		return e
 	}
 	if _, e = m.quick(ctx, systemctl, "--no-block", action); e != nil {
-		_ = os.Remove(m.path("/run/go-nas-agent/power-pending"))
+		_ = os.Remove(m.path("/run/zslm-nas-agent/power-pending"))
 	}
 	return e
 }
 func (m *Engine) stopping() bool {
-	_, e := os.Lstat(m.path("/run/go-nas-agent/power-pending"))
+	_, e := os.Lstat(m.path("/run/zslm-nas-agent/power-pending"))
 	return !errors.Is(e, os.ErrNotExist)
 }

@@ -1,10 +1,11 @@
 import {$,api,action,field,check,dialog,esc,copyText,tool,icon,hint,pill,state,demo,openApp,notice} from './core.js'
 
+import {sendCode} from './profile.js'
 const stamp=t=>t?new Date(t*1000).toLocaleString('zh-CN',{hour12:false}):'—'
 const localTime=t=>{if(!t)return '';const d=new Date(t*1000);return new Date(+d-d.getTimezoneOffset()*60000).toISOString().slice(0,16)}
 const states={off:'已停用',connecting:'正在连接',pending:'等待管理员审批',confirm:'待确认访问入口',online:'在线',blocked:'需要处理',retry:'等待重连'}
 const line=(k,v,copy='')=>`<div class="net-row"><span>${esc(k)}</span><strong class="selectable">${esc(v||'—')}</strong>${copy?tool('copy','复制'+k,'copy',`data-value="${esc(copy)}"`):''}</div>`
-const otp=()=>state.me.mfa?field('动态口令','otp','','text','inputmode="numeric" maxlength="6" pattern="[0-9]{6}" required'):''
+const otp=()=>state.me.mfa?field(state.me.emailOTP?'邮件验证码':'动态口令','otp','','text','inputmode="numeric" maxlength="6" pattern="[0-9]{6}" required'):''
 const labels={bind:'连接服务端',stage:'预存备用凭据',switch:'切换凭据',start:'重新连接',stop:'暂停连接',forget:'解除绑定',authorize:'确认访问入口'}
 const area=(label,name)=>`<label class="field"><span>${label}</span><textarea spellcheck="false" autocomplete="off" name="${name}" rows="4" maxlength="44000"></textarea></label>`
 
@@ -21,7 +22,7 @@ export async function remote(w){
    let text=`<div class="page os-pane">
     <div class="relay-banner">
      <div class="line">${icon('cloud',23)}<h2>自建中继</h2>${pill(states[d.state]||'未知',ready?'green':d.state==='blocked'?'red':'blue')}</div>
-     <p>${esc(d.detail||'连接自己的 Go NAS Server，从外部访问这台 NAS。')}</p>
+     <p>${esc(d.detail||'连接自己的 作死Nas Server，从外部访问这台 NAS。')}</p>
      <div class="line wrap">${action(d.id?'连接设置':'绑定设备','bind','key','primary')}
      ${d.id?(d.enabled?action('暂停','stop','stop'):action('连接','start','play')):''}
      ${d.id&&d.enabled&&!ready?action('重新连接','start','refresh'):''}
@@ -76,11 +77,12 @@ export async function remote(w){
        (data.authorized?check('重新生成自签名证书（旧指纹失效）','generate'):'')+
        hint('没有已保存或导入的证书时，将在本机生成自签名证书。外部浏览器也需独立信任它。')
    }
-   const result=await dialog(labels[op],body+otp(),{pass:true,wide:op==='authorize'||op==='bind',danger:['forget','stop','switch'].includes(op),ok:'确认',submit:x=>{
+   const proof=state.me.emailOTP?await sendCode('relay'):null
+   const result=await dialog(labels[op],body+otp(),{wide:op==='authorize'||op==='bind',danger:['forget','stop','switch'].includes(op),ok:'确认',submit:x=>{
      const cmd={action:op}
      if(op==='bind')Object.assign(cmd,{server:x.server.trim(),id:x.id.trim(),token:x.token.trim(),pin:x.pin.trim(),next:x.next.trim(),switch:x.from?Math.floor(Date.parse(x.from)/1000):0,until:x.until?Math.floor(Date.parse(x.until)/1000):0})
      if(op==='stage')cmd.token=x.token.trim()
-     const input={command:cmd,password:x.password,otp:x.otp}
+     const input={command:cmd,challenge:proof?.challenge,otp:x.otp}
      if(op==='authorize'){
        if(!!x.cert!==!!x.key)throw Error('请同时填写证书链和私钥')
        Object.assign(input,{features:{ssh:!!x.ssh,vnc:!!x.vnc,dav:!!x.dav},address:d.address,cert:x.cert,key:x.key,generate:!!x.generate})

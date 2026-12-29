@@ -1,11 +1,13 @@
 // Offline acceptance check. Only the demo child launched here can be tested.
 // Requires a trusted, matching local Chromium + ChromeDriver. No npm packages.
 import {checkWebsite} from './website.mjs'
+import {totp} from './totp.mjs'
 import {strict as assert} from 'node:assert'
 import {spawn} from 'node:child_process'
 import {once} from 'node:events'
 import {randomBytes,createHash} from 'node:crypto'
-import {resolve} from 'node:path'
+import {resolve,join} from 'node:path'
+import {mkdir,writeFile} from 'node:fs/promises'
 import {setTimeout as delay} from 'node:timers/promises'
 
 const binary=process.env.BROWSER_BINARY||'/usr/bin/chromium'
@@ -90,12 +92,41 @@ async function menu(path,act){
   await click('tr:has(button[title="'+path+'"]) [data-act=menu]')
   await click('#popup [data-act='+act+']')
 }
+// Always a disposable, locally launched demo. Never capture credentials or forms.
+async function screenshot(name){
+  const dir=process.env.DESKTOP_SHOTS
+  if(!dir)return
+  await mkdir(dir,{recursive:true,mode:0o700})
+  await until(async()=>!(await visible('.win.active [aria-busy=true]')),'refreshing desktop')
+  await until(async()=>!(await visible('.toast')),'still displaying a temporary message')
+  await delay(450)
+  if(await js('return Array.from(document.querySelectorAll("dialog[open],input[type=password],.codebox,.toast")).some(el=>el.getClientRects().length)'))throw Error('refusing sensitive screenshot')
+  await writeFile(join(dir,name+'.png'),Buffer.from(await send('screenshot'),'base64'),{flag:'wx'})
+}
 async function test(){
-  await has('.app-dashboard','晴海 NAS')
+  await has('.app-dashboard','作死Nas')
   await has('#bar','演示模式')
+  if(process.env.DESKTOP_SHOTS){
+    await resize(1440,900)
+    await screenshot('desktop')
+    await action('dashboard','minimize')
+    await resize(1440,1000)
+    for(const [id,caption,name] of [['market','安装','store'],['storage','sda + sdb','storage'],['system','Debian 13','system'],['settings','账户','profile']]){
+      await app(id)
+      await has('.app-'+id,caption)
+      await screenshot(name)
+      await action(id,'closeWin')
+    }
+    await resize(1440,900)
+    await click('#dock [data-app=dashboard]')
+    await show('.app-dashboard.active')
+  }
   await click('#bar .bell')
-  await has('dialog','当前没有系统告警')
-  await finish()
+  await has('#notice-center','通知中心')
+  assert.equal(await visible('dialog[open]'),false)
+  assert(await js('const b=document.getElementById("notice-center").getBoundingClientRect();return b.left>innerWidth/2 && b.height<innerHeight*.8'))
+  await keys('\uE00C')
+  await until(async()=>!(await visible('#notice-center')),'notification panel did not close')
   await action('dashboard','maximize')
   await show('.app-dashboard.maximized')
   await action('dashboard','maximize')
@@ -244,6 +275,23 @@ async function test(){
   await action('downloads','folder')
   await has('.app-files .file-scroll','校验样本.txt')
   console.log('PASS  offline verified transfer')
+  if(process.env.DESKTOP_SHOTS){
+    await click('#bar [data-do=home]')
+    await click('#dock [data-app=dashboard]')
+    await show('.app-dashboard.active')
+    await action('dashboard','reload')
+  }
+  await click('#bar .bell')
+  await has('#notice-center','下载完成')
+  await has('#notice-center','文件已保存')
+  assert(!(await text('#notice-center')).includes('校验样本.txt'))
+  await screenshot('notifications')
+  await click('#notice-center [data-act=read]')
+  await until(async()=>!(await visible('#notice-center [data-act=read]')),'read receipt')
+  await click('#notice-center [data-app=downloads]')
+  await show('.app-downloads.active')
+  assert.equal(await visible('#notice-center'),false)
+  console.log('PASS  download notice, private content, read receipt and application navigation')
 
   await app('storage')
   const card='.app-storage [data-pool="ocean"]'
@@ -253,6 +301,14 @@ async function test(){
   await has(card,'SN DEMO-4028-02 · 当前 sdb')
   await click(card+' summary')
   console.log('PASS  current physical membership and original disk serials')
+  await action('storage','scanPlan')
+  await field('interval','12')
+  await finish()
+  await has('.app-storage','每 12 小时采样')
+  await action('storage','scan')
+  await action('storage','diskInfo')
+  await has('dialog','历史记录 · 1')
+  await finish()
   await action('storage','create')
   await field('name','safe')
   await check('input[value=sdc]')
@@ -268,7 +324,30 @@ async function test(){
   await field('confirm',phrase)
   await finish()
   await has('.app-storage','safe')
-  console.log('PASS  simulated RAID preview, mismatch rejection and commit')
+  console.log('PASS  scheduled SMART collection and simulated RAID preview, mismatch rejection and commit')
+  for(const [level,name] of [['single','archive'],['zfs','poolz']]){
+    await action('storage','create')
+    await field('name',name)
+    await option('dialog [name=level]',level)
+    await check('input[value=sde]')
+    await submit()
+    await show('dialog .mono')
+    await field('confirm',await text('dialog .mono'))
+    await check('[name=accept]')
+    await finish()
+    const target='.app-storage [data-pool="'+name+'"]'
+    await has(target,'已挂载')
+    await click(target+' summary')
+    await click(target+' [data-act=removePool]')
+    await show('dialog .mono')
+    const phrase=await text('dialog .mono')
+    assert(phrase.startsWith('DELETE '+name+' '))
+    await field('confirm',phrase)
+    await check('[name=accept]')
+    await finish()
+    await until(async()=>!(await visible(target)),'deletion did not refresh pool list')
+  }
+  console.log('PASS  single disk and ZFS simulation with separate remove confirmation')
 
   await app('plugins')
   const dedup='.app-plugins [data-num="1"]'
@@ -359,6 +438,22 @@ async function test(){
   console.log('PASS  account, group, inherited ACL, explicit deny and plugin access query')
 
   await app('settings')
+  await action('settings','avatar')
+  await show('dialog .avatar-upload')
+  await js(`const c=document.createElement('canvas');c.width=18;c.height=22;c.getContext('2d').fillRect(0,0,16,16);
+    const input=document.querySelector('dialog [name=image]')
+    c.toBlob(b=>{const data=new DataTransfer();data.items.add(new File([b],'icon.png',{type:'image/png'}));input.files=data.files;input.dispatchEvent(new Event('change'))})`)
+  await show('dialog .avatar-preview img')
+  await finish()
+  await until(()=>js('return document.querySelector("#bar .profile img")?.naturalWidth===192'),'saved avatar did not decode')
+  await click('.app-settings [data-tab=notifications]')
+  await action('settings','push-mail')
+  await show('dialog [name=email]')
+  await check('header [data-act=close]')
+  await action('settings','push-add')
+  await has('dialog','Bark')
+  await check('header [data-act=close]')
+  console.log('PASS  custom avatar, personal SMTP and multi-channel push forms')
   await click('.app-settings [data-tab=dav]')
   await action('settings','dav')
   await field('label','摄影设备')
@@ -385,9 +480,8 @@ async function test(){
   await show('dialog [name=sha256]')
   await check('header [data-act=close]')
   await app('terminal')
-  await action('terminal','connect')
-  await finish()
-  await has('.terminal','guest@harumi')
+  await has('.terminal','guest@zslm')
+  assert.equal(await visible('dialog[open]'),false)
   await click('.terminal')
   await keys('ls\uE007')
   await has('.terminal','ocean/')
@@ -412,7 +506,7 @@ async function test(){
   await app('files')
   await click('.app-files aside [data-path="/ocean"]')
   await browse('/ocean/影像馆')
-  await browse('/ocean/影像馆/晴海 · 夏日.png')
+  await browse('/ocean/影像馆/作死Nas · 夏日.png')
   await until(()=>js('return document.querySelector("dialog img.preview-media")?.naturalWidth>0'),'picture did not decode')
   await finish()
   console.log('PASS  real picture preview from authenticated content endpoint')
@@ -433,10 +527,32 @@ async function test(){
   await finish()
   await action('system','strategy')
   await option('dialog [name=mode]','notify')
+  await option('dialog [name=at]','07:25')
+  await check('[name=days][value=Thu]')
   await finish()
-  await has('.app-system','每天检查，由管理员安装')
+  await has('.app-system','定时检查，由管理员安装')
+  await has('.app-system','07:25')
+  await action('system','release')
+  await has('.app-system','无更新')
+  await action('system','newPackage')
+  await click('dialog [data-act=zfsPreset]')
+  assert.equal(await js('return document.querySelector("dialog [name=names]").value'),'linux-headers-amd64 zfs-dkms zfsutils-linux')
+  await field('names','nano')
+  await finish()
+  await action('system','review')
+  await has('dialog','nano')
+  await check('[name=accept]')
+  await finish()
+  await has('.app-system','已完成演示安装')
   await action('system','check')
   await has('.app-system','已完成')
+  await action('system','selectPackages')
+  await check('input[value=openssh-server]')
+  await finish()
+  await action('system','review')
+  await has('dialog','openssh-server')
+  await check('[name=accept]')
+  await finish()
   await click('.app-system [data-tab=drivers]')
   await has('.app-system','linux-image-amd64')
   await action('system','follow')
@@ -459,9 +575,39 @@ async function test(){
   await action('system','closeWin')
   console.log('PASS  dedicated host policy, firmware selection, proxy and SSH identity')
   await app('market')
+  const tasks='.app-market [data-id=gn-tasks]'
+  await click(tasks+' [data-act=install]')
+  await finish()
+  await click(tasks+' [data-act=move-data]')
+  await show('dialog[open] [name=volume]')
+  await option('dialog[open] [name=volume]','ocean')
+  await field('folder','mytasks')
+  await finish()
+  await has('#notices','个人数据目录已更新')
+  await click(tasks+' [data-act=start]')
+  await finish()
+  await click(tasks+' [data-act=launch]')
+  await fill('.app-gn-gn-tasks textarea','Retain task after uninstall')
+  await action('gn-gn-tasks','perform')
+  await has('.app-gn-gn-tasks','Retain task after uninstall')
+  await action('gn-gn-tasks','closeWin')
+  await click(tasks+' [data-act=uninstall]')
+  await field('confirm','REMOVE gn-tasks')
+  await finish()
+  await click('.app-market [data-tab=installed]')
+  await click('.app-market [data-retained=gn-tasks]')
+  await has('dialog[open]','/srv/zslm-nas/ocean/app-data/gn-tasks/mytasks/')
+  await finish()
+  await has('#notices','数据已迁回系统盘')
+  await until(async()=>!(await visible('.app-market [data-retained=gn-tasks]')),'retained entry is still visible')
+  await click('.app-market [data-tab=personal]')
+  await show('.app-market [data-state-id=gn-tasks]')
+  await click('.app-market [data-tab=all]')
+  await show(tasks+' [data-act=install]')
+  console.log('PASS  private state on data pool, uninstall, return to system disk without reinstallation')
   const notes='.app-market [data-id=gn-notes]'
   await click(notes+' [data-act=install]')
-  await field('confirm','INSTALL gn-notes')
+  assert(!await js("return document.querySelector('dialog input[name=confirm],dialog input[name=password]')!==null"),'application install must not request a phrase or password')
   await finish()
   await has(notes,'已停用')
   await click(notes+' [data-act=grant]')
@@ -485,7 +631,6 @@ async function test(){
   for(const id of ['gn-media','gn-space']){
     const card='.app-market [data-id="'+id+'"]',appId='gn-'+id
     await click(card+' [data-act=install]')
-    await field('confirm','INSTALL '+id)
     await finish()
     await has(card,'已停用')
     await click(card+' [data-act=grant]')
@@ -508,7 +653,7 @@ async function test(){
   console.log('PASS  metadata-only media and storage applications with trusted desktop playback')
   const watch='.app-market [data-id=gn-watch]'
   await click(watch+' [data-act=install]')
-  await field('confirm','INSTALL gn-watch')
+  assert(!await js("return document.querySelector('dialog input[name=confirm],dialog input[name=password]')!==null"),'application install must not request a phrase or password')
   await finish()
   await has(watch,'已停用')
   await click(watch+' [data-act=grant]')
@@ -566,7 +711,7 @@ async function test(){
   const own='.app-market [data-state-id=gn-notes]'
   await has(own,'晴空便笺')
   await click(own+' [data-act=clearData]')
-  await field('password',pass)
+  assert.equal(await visible('dialog [name=password]'),false)
   await field('confirm','ERASE gn-notes')
   await finish()
   await has('#notices','已清除本账户')
@@ -602,12 +747,46 @@ async function test(){
   await has('.file-main','使用说明.txt')
   assert.equal(await js('return [...document.querySelectorAll("#dock [data-app]")].some(e=>e.dataset.app==="terminal")'),false)
   console.log('PASS  sign-out, limited member sign-in and role-restricted UI')
+
+  // All account secrets below belong to this disposable demo process.
+  // Never take screenshots during enrollment or print the secret on errors.
+  await app('settings')
+  await action('settings','mfa')
+  await submit()
+  await show('dialog[open] svg.otp-qr')
+  const seed=await text('dialog[open] .codebox')
+  assert(await js('const n=document.querySelector("dialog[open] svg.otp-qr");return n?.getBoundingClientRect().width>=159 && n.querySelector("path").getAttribute("d").length>1000 && getComputedStyle(n).stroke==="none"'))
+  await field('otp',totp(seed.trim()))
+  await submit()
+  await has('dialog[open]','保存恢复码')
+  const recovery=(await text('dialog[open] .codebox')).match(/[a-f0-9]{20}/g)||[]
+  assert.equal(new Set(recovery).size,8,'missing recovery codes')
+  await finish()
+  await has('.app-settings','已启用 TOTP')
+  assert(!await visible('svg.otp-qr'))
+  await click('#bar [data-do=user]')
+  await click('#popup [data-act=logout]')
+  await show('#login [name=user]')
+  await fill('#login [name=user]','reader')
+  await fill('#login [name=password]',pass)
+  await click('#login [type=submit]')
+  await show('#login [name=otp]')
+  assert(!await visible('.app-dashboard'))
+  await fill('#login [name=otp]',recovery[0])
+  await click('#login [type=submit]')
+  await show('.app-dashboard')
+  await app('settings')
+  await action('settings','disableMFA')
+  await field('otp',recovery[1])
+  await finish()
+  await has('.app-settings','可选 TOTP')
+  console.log('PASS  local TOTP QR enrollment, one-time recovery login and removal')
   const errors=(await send('log',{type:'browser'})).filter(x=>x.level==='SEVERE')
   assert.deepEqual(errors,[])
   console.log('PASS  no severe browser errors')
 }
 
-const child=spawn(resolve(process.argv[2]||'dist/go-nas'),['demo','-listen','127.0.0.1:0'],{stdio:['ignore','ignore','pipe']})
+const child=spawn(resolve(process.argv[2]||'dist/zslm-nas'),['demo','-listen','127.0.0.1:0'],{stdio:['ignore','ignore','pipe']})
 const stopped=once(child,'exit')
 try{
   let logs=''

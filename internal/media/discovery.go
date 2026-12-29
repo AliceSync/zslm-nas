@@ -13,12 +13,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/AliceSync/go-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/model"
 )
 
 const (
 	group         = "239.255.255.250:1900"
-	serverName    = "Linux/6 UPnP/1.0 GoNAS/1.0"
+	serverName    = "Linux/6 UPnP/1.0 ZslmNAS/1.0"
 	deviceURN     = "urn:schemas-upnp-org:device:MediaServer:1"
 	directoryURN  = "urn:schemas-upnp-org:service:ContentDirectory:1"
 	connectionURN = "urn:schemas-upnp-org:service:ConnectionManager:1"

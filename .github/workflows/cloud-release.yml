@@ -1,4 +1,4 @@
-name: Go NAS Server 自建中继手动发行
+name: 作死Nas Server 自建中继手动发行
 on:
   workflow_dispatch:
     inputs:
@@ -10,7 +10,7 @@ on:
 
 permissions: {}
 concurrency:
-  group: go-nas-server-release
+  group: zslm-nas-server-release
   cancel-in-progress: false
 
 jobs:
@@ -35,10 +35,12 @@ jobs:
           set -euo pipefail
           ./cloud/scripts/build.sh dist/server
           version=$(./cloud/scripts/version.sh)
-          name="go-nas-server-$version-linux-amd64"
+          name="zslm-nas-server-$version-linux-amd64"
+          sha=$(awk -v f="$name.tar.gz" '$2 == f {print $1}' dist/server/SHA256SUMS)
+          python3 -I -u tools/lab/smoke-server.py "dist/server/$name.tar.gz" "$sha"
           tar xzf "dist/server/$name.tar.gz" -C "$RUNNER_TEMP"
           "$RUNNER_TEMP/$name/install.sh" --check
-          "$RUNNER_TEMP/$name/go-nas-server" version
+          "$RUNNER_TEMP/$name/zslm-nas-server" version
       - name: Record bundle for release-only retries
         id: bundle
         run: echo "name=server-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >>"$GITHUB_OUTPUT"

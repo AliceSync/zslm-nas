@@ -38,8 +38,8 @@ type Password struct {
 }
 
 func NewPassword(p string) (Password, error) {
-	if utf8.RuneCountInString(p) < 12 || len(p) > 256 || strings.TrimSpace(p) == "" {
-		return Password{}, errors.New("密码至少 12 个字符，最多 256 字节")
+	if !utf8.ValidString(p) || utf8.RuneCountInString(p) < 8 || len(p) > 256 || strings.TrimSpace(p) == "" {
+		return Password{}, errors.New("密码至少 8 个字符，最多 256 字节")
 	}
 	salt := Random(16)
 	const rounds = 600000

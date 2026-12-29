@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AliceSync/go-nas/internal/model"
-	"github.com/AliceSync/go-nas/internal/secure"
-	"github.com/AliceSync/go-nas/internal/vault"
+	"github.com/AliceSync/zslm-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/vault"
 )
 
 // WebDAV is intentionally a file-only subset. There is no LOCK, no anonymous
@@ -55,7 +55,7 @@ func (s *Server) dav(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "slow down", 429)
 			return
 		}
-		w.Header().Set("WWW-Authenticate", `Basic realm="Go NAS WebDAV token", charset="UTF-8"`)
+		w.Header().Set("WWW-Authenticate", `Basic realm="ZSLM NAS WebDAV token", charset="UTF-8"`)
 		http.Error(w, "application token required", 401)
 		return
 	}

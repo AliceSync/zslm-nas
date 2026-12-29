@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 const BrokerAddress = StubIP + ":871"
@@ -124,7 +124,7 @@ func notifyReady() error {
 	return e
 }
 
-// ServeLocal is run as go-nas-net with only CAP_NET_BIND_SERVICE. The
+// ServeLocal is run as zslm-nas-net with only CAP_NET_BIND_SERVICE. The
 // profile is a systemd credential, never a command-line parameter.
 func ServeLocal(parent context.Context) error {
 	dir := os.Getenv("CREDENTIALS_DIRECTORY")

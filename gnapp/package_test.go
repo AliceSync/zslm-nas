@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/AliceSync/zslm-nas/internal/testapp"
 )
 
 func TestPackageEnvelope(t *testing.T) {
@@ -46,12 +48,12 @@ func TestPackageEnvelope(t *testing.T) {
 	if !Newer("2.0.0", "1.22.15") || Newer("1.01.1", "1.0.0") || Newer("1.0.0", "1.0.0") || Newer("1.9.0", "1.10.0") {
 		t.Fatal("numeric comparison")
 	}
-	b, e := os.ReadFile("/proc/self/exe")
+	b, e := os.ReadFile(testapp.Wordcount(t))
 	if e != nil {
 		t.Fatal(e)
 	}
-	if Executable(b) != nil {
-		t.Skip("dynamic race binary, envelope is covered by the static suite")
+	if e := Executable(b); e != nil {
+		t.Fatal(e)
 	}
 	data, e := Pack(m, b, key)
 	if e != nil {

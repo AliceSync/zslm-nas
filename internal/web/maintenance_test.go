@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/AliceSync/go-nas/internal/appliance"
+	"github.com/AliceSync/zslm-nas/internal/appliance"
 )
 
 func TestMaintenanceAlerts(t *testing.T) {

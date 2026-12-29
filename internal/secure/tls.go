@@ -61,7 +61,7 @@ func generate(cert, key string) error {
 		return e
 	}
 	now := time.Now()
-	tpl := &x509.Certificate{SerialNumber: sn, Subject: pkix.Name{CommonName: "Go NAS local"},
+	tpl := &x509.Certificate{SerialNumber: sn, Subject: pkix.Name{CommonName: "ZSLM NAS local"},
 		NotBefore: now.Add(-5 * time.Minute), NotAfter: now.AddDate(2, 0, 0),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		DNSNames: []string{"localhost"}}

@@ -15,36 +15,53 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/AliceSync/go-nas/internal/appliance"
-	"github.com/AliceSync/go-nas/internal/local"
-	"github.com/AliceSync/go-nas/internal/market"
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/appliance"
+	"github.com/AliceSync/zslm-nas/internal/local"
+	"github.com/AliceSync/zslm-nas/internal/market"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 type Machine struct {
+	health              healthStore
+	poolStates          sync.Map
+	displayMu           sync.Mutex
 	market              *market.Manager
 	appliance           *appliance.Engine
 	r                   runner
 	db, volumes, images string
 	uid, gid            int
 	plans               planner
-	storageMu           sync.Mutex
-	identityIssues      sync.Map // volume name -> safe diagnostic from the last probe
+	removals            removals
+	storageOps          storageGate
+	pendingWrites       map[string]time.Time // MD UUID -> first write-pending observation, only during inspection
+	identityIssues      sync.Map             // volume name -> safe diagnostic from the last probe
 	vmMu                sync.Mutex
 	registry            local.Registry
 }
 
 func NewMachine(uid, gid int) *Machine {
-	return &Machine{market: market.New(appliance.Root+"/market", false), appliance: appliance.New(), r: commands{}, registry: local.Registry(local.RuntimeDir), uid: uid, gid: gid, db: "/var/lib/go-nas-agent", volumes: "/srv/go-nas", images: "/var/lib/libvirt/images/go-nas"}
+	m := &Machine{appliance: appliance.New(), r: commands{}, registry: local.Registry(local.RuntimeDir), uid: uid, gid: gid, db: "/var/lib/zslm-nas-agent", volumes: "/srv/zslm-nas", images: "/var/lib/libvirt/images/zslm-nas"}
+	m.market = market.New(market.AppRoot, false).WithVolumes(m.openAppVolume)
+	return m
 }
 
 func (m *Machine) Do(ctx context.Context, v Request) (Reply, error) {
 	switch v.Op {
+	case "display":
+		m.displayMu.Lock()
+		defer m.displayMu.Unlock()
+		return Reply{}, updateIssue(ctx, m.r, "/run/issue.d", v.Port, v.Name, v.Action == "setup")
 	case "power":
 		return Reply{}, m.power(ctx, v)
 	case "market":
 		if v.Market == nil || m.market == nil {
 			return Reply{}, os.ErrPermission
+		}
+		if v.Market.Action == "move-data" || v.Market.Action == "return-data" {
+			if err := m.storageOps.enter(ctx); err != nil {
+				return Reply{}, err
+			}
+			defer m.storageOps.leave()
 		}
 		st, e := m.market.Do(ctx, *v.Market)
 		return Reply{Market: &st}, e
@@ -56,9 +73,12 @@ func (m *Machine) Do(ctx context.Context, v Request) (Reply, error) {
 		return Reply{System: &status}, e
 	case "health":
 		vs, e := m.records()
-		return Reply{Arrays: readArrays(), Volumes: vs}, e
-	case "inventory":
-		disks, e := readDisks(ctx, m.r)
+		info := m.healthReport(false)
+		return Reply{Arrays: readArrays(), Volumes: vs, Health: &info}, e
+	case "smart-settings", "smart-scan":
+		return m.scanAction(ctx, v)
+	case "inventory", "monitor":
+		disks, e := diskInventory(ctx, m.r, v.Op == "monitor")
 		if e != nil {
 			return Reply{}, e
 		}
@@ -67,12 +87,23 @@ func (m *Machine) Do(ctx context.Context, v Request) (Reply, error) {
 		if e != nil {
 			return Reply{}, e
 		}
-		return inventoryReply(disks, readArrays(), vs, &f)
-	case "plan", "commit", "mount":
-		if !m.storageMu.TryLock() {
-			return Reply{}, errors.New("另一个存储任务正在进行")
+		reply, err := inventoryReply(disks, readArrays(), vs, &f)
+		info := m.healthReport(true)
+		for i, d := range reply.Disks {
+			if d.Blocked == "" && smartRisk(Volume{Disks: []Disk{d}}, info) != "" {
+				reply.Disks[i].Blocked = "SMART 故障待复查"
+			}
 		}
-		defer m.storageMu.Unlock()
+		reply.Health = &info
+		return reply, err
+	case "plan", "commit", "mount", "delete-plan", "delete":
+		if err := m.storageOps.enter(ctx); err != nil {
+			return Reply{}, err
+		}
+		defer m.storageOps.leave()
+		if v.Op == "delete-plan" || v.Op == "delete" {
+			return m.removeVolume(ctx, v)
+		}
 		return m.storage(ctx, v)
 	case "smart":
 		return smart(ctx, m.r, v.Name)
@@ -130,6 +161,10 @@ func (m *Machine) records() ([]Volume, error) {
 		num, mounted := mountInfo(point)
 		data, statErr := os.Lstat(filepath.Join(point, "data"))
 		v.Mounted = mounted && num != "" && statErr == nil && v.Stage == "ready" && m.registry.Match(v.Name, data, m.uid, m.gid)
+		v.Protection = m.protected(v.Name)
+		if value, ok := m.poolStates.Load(v.Name); ok {
+			v.PoolState = value.(string)
+		}
 		v.IdentityIssue = ""
 		if issue, ok := m.identityIssues.Load(v.Name); ok {
 			v.IdentityIssue = issue.(string)
@@ -158,10 +193,13 @@ func (m *Machine) storage(ctx context.Context, req Request) (Reply, error) {
 		if v.Name != req.Name {
 			return Reply{}, errPlan
 		}
+		if m.protected(v.Name) != "" {
+			return Reply{}, m.resumeVolume(ctx, v)
+		}
+		if risk := smartRisk(v, m.healthReport(false)); risk != "" {
+			return Reply{}, errors.New(risk)
+		}
 		return Reply{}, m.attach(ctx, v)
-	}
-	if !features().RAID {
-		return Reply{}, errors.New("缺少 mdadm、e2fsprogs 或 util-linux")
 	}
 	devices, e := readDisks(ctx, m.r)
 	if e != nil {
@@ -181,6 +219,12 @@ func (m *Machine) storage(ctx context.Context, req Request) (Reply, error) {
 		plan, e = m.plans.consume(req, devices, time.Now())
 	}
 	if e != nil {
+		return Reply{}, e
+	}
+	if risk := smartRisk(Volume{Disks: plan.Disks}, m.healthReport(false)); risk != "" {
+		return Reply{}, errors.New(risk)
+	}
+	if e = backendAvailable(plan.Level, features()); e != nil {
 		return Reply{}, e
 	}
 	if e = absent(m.recordFile(plan.Name), filepath.Join(m.volumes, plan.Name), "/dev/md/gn_"+plan.Name); e != nil {
@@ -213,8 +257,13 @@ func arguments(plan Plan) []string {
 }
 
 func matches(a Array, p Plan) bool {
-	candidate := Volume{Level: p.Level, Disks: p.Disks, UUID: a.UUID, Stage: "formatted"}
-	if !mdName.MatchString(a.Device) || !uuid.MatchString(a.UUID) || mountCandidate(candidate, a) != nil {
+	// mdadm normally builds RAID5 with the last member as a spare. This
+	// exception identifies only the array just created on our blank disks.
+	// It never authorizes mounting or publishing a degraded filesystem.
+	building := p.Level == "5" && a.Degraded == 1 && (a.Sync == "recover" || a.Sync == "resync")
+	if !mdName.MatchString(a.Device) || !uuid.MatchString(a.UUID) ||
+		a.Level != "raid"+p.Level || len(a.Disks) != len(p.Disks) || a.Size <= 0 ||
+		!a.WritableState() || a.Degraded != 0 && !building {
 		return false
 	}
 	for i, d := range p.Disks {
@@ -261,6 +310,15 @@ func (m *Machine) create(ctx context.Context, p Plan) error {
 			return errPlan
 		}
 	}
+	if isZFS(p.Level) {
+		return m.createZFS(ctx, v)
+	}
+	if p.Level == "single" {
+		if len(p.Disks) != 1 {
+			return errPlan
+		}
+		return m.formatExt4(ctx, v, "/dev/"+p.Disks[0].Name)
+	}
 	log.Printf("creating RAID%s volume %s using %d disks", p.Level, p.Name, len(p.Disks))
 	if _, e := m.r.run(ctx, 2*time.Minute, nil, mdadm, arguments(p)...); e != nil {
 		return fmt.Errorf("创建失败，保留恢复记录：%w", e)
@@ -281,12 +339,40 @@ func (m *Machine) create(ctx context.Context, p Plan) error {
 	if !generationUnchanged(p.Disks) || diskField(a.Device, "md/uuid") != v.UUID || !empty("/sys/class/block/"+a.Device+"/holders") {
 		return errPlan
 	}
-	if _, e = m.r.run(ctx, 20*time.Minute, nil, mkfs, "-q", "-E", "nodiscard", "-m", "1", "-L", v.Name, dev); e != nil {
+	return m.formatExt4(ctx, v, dev)
+}
+
+func (m *Machine) formatExt4(ctx context.Context, v Volume, dev string) error {
+	file := m.recordFile(v.Name)
+	args := []string{"-q", "-E", "nodiscard", "-m", "1", "-L", v.Name}
+	if v.Level == "single" {
+		if len(v.Disks) != 1 || dev != "/dev/"+v.Disks[0].Name || !generationUnchanged(v.Disks) {
+			return errPlan
+		}
+		if err := checkDrive(ctx, m.r, v.Disks[0]); err != nil {
+			return err
+		}
+		// A single -F permits an unpartitioned whole disk. Never use -FF,
+		// which would override the mounted-device safety check.
+		args = append(args, "-F")
+	}
+	if !generationUnchanged(v.Disks) {
+		return errPlan
+	}
+	var e error
+	if _, e = m.r.run(ctx, 20*time.Minute, nil, mkfs, append(args, dev)...); e != nil {
 		return fmt.Errorf("格式化未完成，禁止自动重试：%w", e)
 	}
 	v.FSID, e = m.ext4ID(ctx, dev)
 	if e != nil {
 		return e
+	}
+	// Never publish a new MD volume until initial parity/mirror construction
+	// finishes. The watchdog can finish first attachment after a long sync or
+	// reboot, but will never repeat mkfs or recreate the array.
+	if v.Level != "single" {
+		v.Stage = "syncing"
+		return secure.Save(file, v)
 	}
 	v.Stage = "formatted"
 	if e = secure.Save(file, v); e != nil {
@@ -344,7 +430,7 @@ func parseMounts(data, dir string) (string, bool) {
 		}
 		found = true
 		flags := strings.Split(fields[5], ",")
-		if fields[3] == "/" && strings.Contains(line, " - ext4 ") && slices.Contains(flags, "nodev") && slices.Contains(flags, "nosuid") && slices.Contains(flags, "noexec") && slices.Contains(flags, "rw") {
+		if fields[3] == "/" && (strings.Contains(line, " - ext4 ") || strings.Contains(line, " - zfs ")) && slices.Contains(flags, "nodev") && slices.Contains(flags, "nosuid") && slices.Contains(flags, "noexec") && slices.Contains(flags, "rw") {
 			dev = fields[2]
 		}
 	}
@@ -357,7 +443,7 @@ func mountCandidate(v Volume, a Array) error {
 	if a.UUID != v.UUID || a.Level != "raid"+v.Level || len(a.Disks) != len(v.Disks) || a.Size <= 0 || !a.WritableState() {
 		return errors.New("阵列未就绪或成员不完整，拒绝挂载")
 	}
-	if a.Degraded < 0 || a.Degraded != 0 && !(v.Stage == "formatted" && a.Degraded == 1 && (a.Sync == "recover" || a.Sync == "resync")) {
+	if a.Degraded != 0 || v.Stage != "ready" && a.Sync != "idle" {
 		return errors.New("阵列降级或状态未知，请先核实所有成员并完成恢复")
 	}
 	return nil
@@ -378,7 +464,27 @@ func (m *Machine) attach(ctx context.Context, v Volume) error {
 }
 
 func (m *Machine) attachVolume(ctx context.Context, v Volume) error {
-	if !volumeName.MatchString(v.Name) || v.Name == "local" || !uuid.MatchString(v.UUID) || !uuid.MatchString(v.FSID) || (v.Stage != "formatted" && v.Stage != "ready") {
+	if !volumeName.MatchString(v.Name) || v.Name == "local" || (v.Stage != "formatted" && v.Stage != "ready" && v.Stage != "syncing") || v.Stage == "syncing" && (v.Level == "single" || isZFS(v.Level)) {
+		return errPlan
+	}
+	if isZFS(v.Level) {
+		return m.attachZFS(ctx, v)
+	}
+	if v.Level == "single" {
+		if len(v.Disks) != 1 || !uuid.MatchString(v.FSID) || v.UUID != "" {
+			return errPlan
+		}
+		members, err := m.resolve(ctx, v)
+		if err != nil {
+			return err
+		}
+		d := members[0]
+		if d.FSType != "ext4" || len(d.Mounts) > 1 || len(d.Mounts) == 1 && d.Mounts[0] != filepath.Join(m.volumes, v.Name) || !empty("/sys/class/block/"+d.Name+"/holders") {
+			return errIdentity
+		}
+		return m.attachExt4(ctx, v, d.Name, members)
+	}
+	if !uuid.MatchString(v.UUID) || !uuid.MatchString(v.FSID) {
 		return errors.New("阵列未安全完成初始化，禁止自动续写，请对照恢复文档")
 	}
 	var selected Array
@@ -402,6 +508,10 @@ func (m *Machine) attachVolume(ctx context.Context, v Volume) error {
 	if e != nil {
 		return e
 	}
+	return m.attachExt4(ctx, v, name, members)
+}
+
+func (m *Machine) attachExt4(ctx context.Context, v Volume, name string, members []Disk) error {
 	dev := "/dev/" + name
 	id, e := m.ext4ID(ctx, dev)
 	if e != nil {
@@ -423,19 +533,23 @@ func (m *Machine) attachVolume(ctx context.Context, v Volume) error {
 		return errors.New("挂载点不安全")
 	}
 	if _, mounted := mountInfo(dir); !mounted {
-		if !empty(dir) || !generationUnchanged(members) || diskField(name, "md/uuid") != v.UUID {
+		if !empty(dir) || !generationUnchanged(members) || v.Level != "single" && diskField(name, "md/uuid") != v.UUID {
 			return errPlan
 		}
 		if _, e = m.r.run(ctx, 60*time.Second, nil, mount, "-i", "-t", "ext4", "-o", "rw,nodev,nosuid,noexec", dev, dir); e != nil {
 			return e
 		}
 	}
-	if device, ok := mountInfo(dir); !ok || device != number || !generationUnchanged(members) || diskField(name, "md/uuid") != v.UUID {
+	if device, ok := mountInfo(dir); !ok || device != number || !generationUnchanged(members) || v.Level != "single" && diskField(name, "md/uuid") != v.UUID {
 		return errors.New("挂载身份或选项不符")
 	}
+	return m.publish(ctx, v, dir)
+}
+
+func (m *Machine) publish(ctx context.Context, v Volume, dir string) error {
 	data := filepath.Join(dir, "data")
-	if v.Stage == "formatted" {
-		if e = os.Mkdir(data, 0700); e != nil && !errors.Is(e, fs.ErrExist) {
+	if v.Stage == "formatted" || v.Stage == "syncing" {
+		if e := os.Mkdir(data, 0700); e != nil && !errors.Is(e, fs.ErrExist) {
 			return e
 		}
 		dataInfo, err := os.Lstat(data)
@@ -462,21 +576,25 @@ func (m *Machine) attachVolume(ctx context.Context, v Volume) error {
 			return e
 		}
 	}
-	fi, e = os.Lstat(data)
+	fi, e := os.Lstat(data)
 	if e != nil || !fi.IsDir() || int(fi.Sys().(*syscall.Stat_t).Uid) != m.uid || fi.Mode().Perm() != 0700 {
 		return errors.New("卷数据目录身份或权限错误")
 	}
 	return m.registry.Publish(m.volumes, v.Name, m.uid, m.gid)
 }
 
-// Restore never creates arrays or filesystems. Debian's mdadm/udev assembles
-// arrays. Only an exact pair of recorded MD and filesystem UUIDs is mounted.
+// Restore never creates pools or filesystems. Debian assembles MD arrays.
+// Only registered identities are mounted. Protected volumes stay offline.
 func (m *Machine) Restore(ctx context.Context) {
+	defer func() { go m.watchStorage(ctx) }()
 	if m.appliance != nil {
 		go m.appliance.WatchNetwork(ctx)
 	}
-	m.storageMu.Lock()
-	defer m.storageMu.Unlock()
+	if err := m.storageOps.enter(ctx); err != nil {
+		log.Printf("storage restore: %v", err)
+		return
+	}
+	defer m.storageOps.leave()
 	if files, e := filepath.Glob(m.vmRecord("*")); e == nil && len(files) > 0 {
 		if _, e = m.imageRoot(false); e != nil {
 			log.Printf("VM image permissions: %v", e)
@@ -491,6 +609,17 @@ func (m *Machine) Restore(ctx context.Context) {
 		return
 	}
 	for _, v := range list {
+		if v.Protection != "" {
+			_ = m.registry.Revoke(v.Name)
+			continue
+		}
+		if v.Stage == "syncing" {
+			continue // inspectStorage evaluates health and the initial sync
+		}
+		if risk := smartRisk(v, m.healthReport(false)); risk != "" {
+			m.protect(ctx, v, risk)
+			continue
+		}
 		if e = m.attach(ctx, v); e != nil {
 			log.Printf("volume %s not restored: %v", v.Name, e)
 		}

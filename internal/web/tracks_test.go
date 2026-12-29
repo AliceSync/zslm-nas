@@ -3,9 +3,9 @@ package web
 import (
 	"testing"
 
-	"github.com/AliceSync/go-nas/gnapp"
-	"github.com/AliceSync/go-nas/internal/model"
-	"github.com/AliceSync/go-nas/internal/vault"
+	"github.com/AliceSync/zslm-nas/gnapp"
+	"github.com/AliceSync/zslm-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/vault"
 )
 
 func TestPlayerLinksOnlyReferenceVisibleEntries(t *testing.T) {

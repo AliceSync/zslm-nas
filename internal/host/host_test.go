@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AliceSync/go-nas/internal/local"
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/local"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 func TestPlanProperties(t *testing.T) {
@@ -41,7 +41,7 @@ func TestPlanProperties(t *testing.T) {
 	for _, tc := range []struct {
 		level   string
 		n, data int
-	}{{"1", 2, 1}, {"5", 3, 2}, {"6", 4, 2}, {"10", 4, 2}, {"10", 3, 0}, {"5", 2, 0}, {"0", 2, 0}} {
+	}{{"1", 2, 1}, {"5", 3, 2}, {"6", 4, 2}, {"10", 4, 2}, {"10", 3, 0}, {"5", 2, 0}, {"0", 2, 0}, {"single", 1, 1}, {"single", 2, 0}, {"zfs", 1, 1}, {"zfs", 2, 0}, {"zfs-mirror", 2, 1}, {"zfs-mirror", 3, 0}, {"zfs-raidz1", 3, 2}, {"zfs-raidz2", 3, 0}, {"zfs-raidz2", 4, 2}} {
 		r := preview
 		r.Level = tc.level
 		r.Disks = []string{"sdc", "sdd", "sde", "sdf"}[:tc.n]
@@ -165,12 +165,12 @@ func TestInventorySafety(t *testing.T) {
 	if sampleBlank(f, 1<<30) == nil {
 		t.Fatal("accepted non-empty disk")
 	}
-	mountLine := "28 1 9:1 / /srv/go-nas/test rw,nosuid,nodev,noexec - ext4 /dev/md1 rw"
-	if num, ok := parseMounts(mountLine, "/srv/go-nas/test"); !ok || num != "9:1" {
+	mountLine := "28 1 9:1 / /srv/zslm-nas/test rw,nosuid,nodev,noexec - ext4 /dev/md1 rw"
+	if num, ok := parseMounts(mountLine, "/srv/zslm-nas/test"); !ok || num != "9:1" {
 		t.Fatal(num)
 	}
 	for _, s := range []string{"nosuid", "nodev", "noexec", "ext4"} {
-		if num, ok := parseMounts(strings.ReplaceAll(mountLine, s, ""), "/srv/go-nas/test"); !ok || num != "" {
+		if num, ok := parseMounts(strings.ReplaceAll(mountLine, s, ""), "/srv/zslm-nas/test"); !ok || num != "" {
 			t.Fatal(s)
 		}
 	}
@@ -199,10 +199,10 @@ func TestDomainAndISO(t *testing.T) {
 	var dom struct {
 		Name string `xml:"name"`
 	}
-	if e = xml.Unmarshal([]byte(doc), &dom); e != nil || dom.Name != "gonas-lab" || strings.Contains(doc, "<interface") || !strings.Contains(doc, `listen type="socket"`) {
+	if e = xml.Unmarshal([]byte(doc), &dom); e != nil || dom.Name != "zslmnas-lab" || strings.Contains(doc, "<interface") || !strings.Contains(doc, `listen type="socket"`) {
 		t.Fatal(doc, e)
 	}
-	raw := `<domain><uuid>` + v.UUID + `</uuid><devices><graphics type="vnc"><listen type="socket" socket="/var/lib/libvirt/qemu/domain-1-gonas-lab/vnc.sock"/></graphics></devices></domain>`
+	raw := `<domain><uuid>` + v.UUID + `</uuid><devices><graphics type="vnc"><listen type="socket" socket="/var/lib/libvirt/qemu/domain-1-zslmnas-lab/vnc.sock"/></graphics></devices></domain>`
 	if _, e = vncSocket(raw, v); e != nil {
 		t.Fatal(e)
 	}

@@ -5,11 +5,11 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 func TestPaths(t *testing.T) {
-	for _, p := range []string{"", "a", "//data", "/data/", "/data/../secret", "/data/./a", "/data/.gonas-trash", "/data/xy\u202e.txt", "/data/foo\x00", "/z\\t", "/Aa", "/data/a\nb"} {
+	for _, p := range []string{"", "a", "//data", "/data/", "/data/../secret", "/data/./a", "/data/.zslmnas-trash", "/data/xy\u202e.txt", "/data/foo\x00", "/z\\t", "/Aa", "/data/a\nb"} {
 		if Clean(p) {
 			t.Errorf("unsafe: %q", p)
 		}
@@ -34,9 +34,9 @@ func TestACLAndPersistence(t *testing.T) {
 	err = s.Update(func(v *State) error {
 		v.Users["admin"] = Account{Role: "admin", Revision: 1, Password: pw}
 		v.Users["mei"] = Account{Role: "member", Revision: 1, Password: pw, Groups: []string{"media"}}
-		v.Users["mon"] = Account{Role: "observer", Revision: 1, Password: pw, Groups: []string{"media"}}
+		v.Users["mon"] = Account{Role: "member", Revision: 1, Password: pw, Groups: []string{"media"}}
 		v.Groups = []string{"media"}
-		v.Rules = []Rule{{Subject: "group:media", Path: "/local", Allow: All, Deny: 0}, {Subject: "user:mei", Path: "/local/p", Allow: 0, Deny: Read | Delete}, {Subject: "user:mei", Path: "/local/p/k", Allow: Read, Deny: 0}, {Subject: "*", Path: "/local/no", Allow: 0, Deny: Browse}}
+		v.Rules = []Rule{{Subject: "user:mon", Path: "/", Deny: Create | Write | Delete}, {Subject: "group:media", Path: "/local", Allow: All, Deny: 0}, {Subject: "user:mei", Path: "/local/p", Allow: 0, Deny: Read | Delete}, {Subject: "user:mei", Path: "/local/p/k", Allow: Read, Deny: 0}, {Subject: "*", Path: "/local/no", Allow: 0, Deny: Browse}}
 		v.Plugins["index"] = Grant{Source: "/local", Enabled: true, Generation: secure.Random(16)}
 		return nil
 	})
@@ -75,11 +75,12 @@ func TestEffectiveAccessExplanation(t *testing.T) {
 	s := State{
 		Users: map[string]Account{
 			"receiver":  {Role: "member", Groups: []string{"team"}},
-			"spectator": {Role: "observer", Groups: []string{"team"}},
+			"spectator": {Role: "member", Groups: []string{"team"}},
 			"locked":    {Role: "member", Disabled: true},
 			"owner":     {Role: "admin"},
 		},
 		Rules: []Rule{
+			{Subject: "user:spectator", Path: "/", Deny: Create | Write | Delete},
 			{Subject: "group:team", Path: "/docs", Allow: All, Deny: 0},
 			{Subject: "*", Path: "/docs/restricted", Allow: 0, Deny: Write | Delete},
 			{Subject: "group:team", Path: "/other/subfolder", Allow: All, Deny: 0},
@@ -135,5 +136,23 @@ func TestParentBrowseOnlyAndInheritedDenial(t *testing.T) {
 	got := s.Explain("mei", p)
 	if !s.Can("mei", p, All&^Delete) || s.Can("mei", p, Delete) || got.Denied != Delete || len(got.Matches) != 2 || got.Matches[0].Allow != 0 {
 		t.Fatalf("unexpected %+v", got)
+	}
+}
+
+func TestImportReadOnlyPolicy(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "policy.json")
+	pw := secure.Password{Sum: secure.Random(32), Salt: secure.Random(16), Iterations: 600000}
+	d := State{Schema: 1, Users: map[string]Account{"adm": {Role: "admin", Revision: 1, Password: pw}, "readonly": {Role: "observer", Revision: 1, Password: pw}}, Plugins: map[string]Grant{}, Rules: []Rule{{Subject: "user:readonly", Path: "/", Allow: All}}}
+	if err := secure.Save(file, d); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		s, err := Open(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Snapshot().Users["readonly"].Role != "member" || s.Snapshot().Rights("readonly", "/local") != Browse|Read {
+			t.Fatal("legacy account gained permissions")
+		}
 	}
 }

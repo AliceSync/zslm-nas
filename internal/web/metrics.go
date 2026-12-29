@@ -41,7 +41,7 @@ func (m *metrics) init(demo bool) {
 	m.demo = demo
 	m.start = time.Now()
 	if demo {
-		m.hostname = "harumi-nas"
+		m.hostname = "zslm-nas"
 		m.system = "Debian 13"
 		m.cores = 8
 		for i := 59; i >= 0; i-- {

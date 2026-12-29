@@ -1,4 +1,4 @@
-// Package appliance implements the root-only subset of Go NAS that manages a
+// Package appliance implements the root-only subset of ZSLM NAS that manages a
 // dedicated Debian installation. Handlers are reachable only on the local
 // agent socket after peer verification, never directly via a TCP listener.
 package appliance
@@ -17,14 +17,14 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/AliceSync/go-nas/internal/model"
-	"github.com/AliceSync/go-nas/internal/netcfg"
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/netcfg"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
-const Root = "/var/lib/go-nas-agent"
-const Marker = "/etc/go-nas/appliance"
-const source = "/etc/apt/sources.list.d/go-nas.sources"
+const Root = "/var/lib/zslm-nas-agent"
+const Marker = "/etc/zslm-nas/appliance"
+const source = "/etc/apt/sources.list.d/zslm-nas.sources"
 
 func Enabled() bool {
 	st, e := os.Lstat(Marker)
@@ -36,6 +36,7 @@ func Enabled() bool {
 }
 
 type Settings struct {
+	Schedule      Schedule       `json:"schedule"`
 	Network       netcfg.Profile `json:"network,omitempty"`
 	Mode          string         `json:"mode"`
 	Proxy         string         `json:"proxy"`
@@ -44,12 +45,17 @@ type Settings struct {
 	Drivers       []string       `json:"drivers"`
 }
 
-func Default() Settings { return Settings{Mode: "auto", UseSystem: true, Drivers: []string{}} }
+func Default() Settings {
+	return Settings{Schedule: defaultSchedule(), Mode: "auto", UseSystem: true, Drivers: []string{}}
+}
 func (s Settings) Normalized() (Settings, error) {
 	if s.Mode != "auto" && s.Mode != "notify" && s.Mode != "off" {
 		return s, errors.New("未知更新策略")
 	}
 	var err error
+	if s.Schedule, err = s.Schedule.normalized(); err != nil {
+		return s, err
+	}
 	if s.Proxy, err = netcfg.Proxy(s.Proxy); err != nil {
 		return s, err
 	}
@@ -89,15 +95,19 @@ func (s Settings) Download() string {
 }
 
 type Request struct {
-	TrialID  string   `json:"trialId,omitempty"`
-	Action   string   `json:"action"`
-	User     string   `json:"user,omitempty"`
-	Secret   string   `json:"secret,omitempty"`
-	Key      string   `json:"key,omitempty"`
-	Settings Settings `json:"settings"`
-	Driver   string   `json:"driver,omitempty"`
+	Selection Selection `json:"selection"`
+	PlanID    string    `json:"planId,omitempty"`
+	Owner     string    `json:"owner,omitempty"`
+	TrialID   string    `json:"trialId,omitempty"`
+	Action    string    `json:"action"`
+	User      string    `json:"user,omitempty"`
+	Secret    string    `json:"secret,omitempty"`
+	Key       string    `json:"key,omitempty"`
+	Settings  Settings  `json:"settings"`
+	Driver    string    `json:"driver,omitempty"`
 }
 type Status struct {
+	Clock           string     `json:"clock,omitempty"`
 	TrialID         string     `json:"trialId,omitempty"`
 	TrialUntil      int64      `json:"trialUntil,omitempty"`
 	HasPassword     bool       `json:"hasPassword,omitempty"`
@@ -220,20 +230,21 @@ func (m *Engine) Do(ctx context.Context, r Request) (Status, error) {
 		}
 		// Update and driver controls cannot silently replace egress policy.
 		old.Mode = r.Settings.Mode
+		old.Schedule = r.Settings.Schedule
 		old.Drivers = r.Settings.Drivers
 		if err := m.changeSettings(old); err != nil {
 			return out, err
 		}
-	case "activate", "revoke":
+	case "activate", "sync", "revoke", "suspend", "public-key", "console-key":
 		// Once started, finish closing or activating the credential even if
 		// the browser disconnects. Each individual operation has a deadline.
 		if err := m.identity(context.Background(), r); err != nil {
 			return out, err
 		}
-		if r.Action == "revoke" {
+		if r.Action == "revoke" || r.Action == "suspend" || r.Action == "console-key" {
 			return out, nil
 		}
-	case "check", "upgrade", "driver":
+	case "check", "upgrade", "driver", "package-plan", "package-apply":
 		if e := m.enqueue(r); e != nil {
 			return out, e
 		}
@@ -259,7 +270,7 @@ func (m *Engine) Do(ctx context.Context, r Request) (Status, error) {
 	out.SSH = Login(r.User)
 	out.Activated = who.Enabled
 	out.PublicKey = who.Key
-	if r.Action == "whoami" {
+	if r.Action == "whoami" || r.Action == "sync" {
 		return out, nil
 	}
 	if trial, e := m.pending(); e != nil {
@@ -289,7 +300,11 @@ func (m *Engine) systemHealth(ctx context.Context, out Status) (Status, error) {
 		return out, e
 	}
 	out.TrustedSources = m.trusted()
-	out.Timer, _ = m.quick(ctx, systemctl, "show", "--property=ActiveState", "--value", "go-nas-maintain.timer")
+	out.Clock = time.Now().Format("Mon 15:04 MST (UTC-07:00)")
+	out.Timer, _ = m.quick(ctx, systemctl, "show", "--property=ActiveState", "--value", timerUnit)
+	if !m.scheduleMatches(out.Settings.Schedule) {
+		out.Timer = "changed"
+	}
 	out.RootLocked = m.locked(ctx)
 	if _, err := os.Stat(m.path("/run/reboot-required")); err == nil {
 		out.Reboot = true

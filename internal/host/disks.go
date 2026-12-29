@@ -73,7 +73,18 @@ func diskField(name, key string) string { return field(filepath.Join("/sys/class
 func empty(dir string) bool             { files, e := os.ReadDir(dir); return e == nil && len(files) == 0 }
 
 func readDisks(ctx context.Context, r runner) ([]Disk, error) {
-	b, e := r.run(ctx, 15*time.Second, nil, lsblk, "--bytes", "--json", "--tree", "--exclude", "7", "--output", "KNAME,TYPE,SIZE,LOG-SEC,MODEL,SERIAL,WWN,RO,RM,FSTYPE,PTTYPE,MOUNTPOINTS,TRAN,MAJ:MIN")
+	return diskInventory(ctx, r, false)
+}
+
+// Periodic checks must not cause a fallback to libblkid on an idle disk.
+// Actions that can alter a disk still do a full inventory and independent
+// signature, generation and exclusive-open checks.
+func diskInventory(ctx context.Context, r runner, passive bool) ([]Disk, error) {
+	args := []string{"--bytes", "--json", "--tree", "--exclude", "7", "--output", "KNAME,TYPE,SIZE,LOG-SEC,MODEL,SERIAL,WWN,RO,RM,FSTYPE,PTTYPE,MOUNTPOINTS,TRAN,MAJ:MIN"}
+	if passive {
+		args = append(args, "--properties-by", "udev,none")
+	}
+	b, e := r.run(ctx, 15*time.Second, nil, lsblk, args...)
 	if e != nil {
 		return nil, e
 	}

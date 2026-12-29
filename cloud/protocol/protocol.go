@@ -20,13 +20,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AliceSync/go-nas/internal/netcfg"
-	"github.com/AliceSync/go-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/netcfg"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 const (
-	Version    = "1.0.0"
-	Marker     = "go-nas-link/1"
+	Version    = "1.1.0"
+	Marker     = "zslm-nas-link/1"
 	Control    = "/v1/connect"
 	Channel    = "/v1/channel"
 	MaxStreams = 32
@@ -132,11 +132,11 @@ func SelfSigned(client bool, names ...string) (cert, key []byte, err error) {
 		return nil, nil, e
 	}
 	now := time.Now()
-	tmpl := x509.Certificate{SerialNumber: sn, NotBefore: now.Add(-5 * time.Minute), NotAfter: now.AddDate(1, 0, 0), Subject: pkix.Name{CommonName: "Go NAS relay"}, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	tmpl := x509.Certificate{SerialNumber: sn, NotBefore: now.Add(-5 * time.Minute), NotAfter: now.AddDate(1, 0, 0), Subject: pkix.Name{CommonName: "ZSLM NAS relay"}, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	if client {
 		tmpl.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
 		tmpl.NotAfter = now.AddDate(5, 0, 0)
-		tmpl.Subject.CommonName = "Go NAS device"
+		tmpl.Subject.CommonName = "ZSLM NAS device"
 	}
 	for _, n := range names {
 		if !netcfg.Host(n) {

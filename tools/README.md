@@ -9,20 +9,31 @@
 | `tools/ci/builder.sh` | 从 Debian 官方归档获取固定摘要的引导工具，再调用普通用户制镜入口 |
 | `tools/ci/publish.sh` | 校验附件、检查同名发布及标签，通过 GitHub CLI 创建草稿或发行 |
 | `tools/lab/pack-builder.sh`、`run-builder.sh`、`export-images.sh` | 封装、启动、导出临时制镜虚拟机，由 `scripts/qemu-builder.sh` 调用 |
-| `tools/lab/builder-init.sh` | 无网卡来宾内的 PID 1，仅供制镜和无线实验 |
+| `tools/lab/builder-init.sh` | 无网卡来宾内的 PID 1，用于制镜、安装脚本和无线实验 |
 | `tools/lab/monitor.py`、`check-setup.py` | 本机 QMP 截屏与输入、首个管理员并发注册和 SSH 验证 |
+| `scripts/verify-download.sh` | [核验单个本地下载的摘要或签名清单](../docs/RELEASE.md#核对单个附件) |
+| `tools/lab/verify-rebuild.sh` | 从本地源码清单复建 NAS 安装包、中继双架构包与可选官网，逐字节比对 |
 | `tools/lab/verify-images.sh`、`smoke-iso.py` | 检查完整附件，试装 BIOS 或 UEFI，核对首启 |
+| `tools/lab/smoke-debian.sh`、`guest-debian.sh` | [在新 Debian 13 控制台测试独立安装包](../docs/QEMU.md#单独测试-debian-安装包) |
 | `tools/lab/smoke-host.mjs` | 在新实例中验证网页注册、双盘重启、Web SSH、嵌套虚拟机和关机保护 |
+| `tools/lab/smoke-storage.py`、`signed_app.py`、`account_lab.py` | [账户撤销、单盘、RAID 故障、OpenZFS、签名应用和 APT 实验](../docs/QEMU.md#存储池和保护测试) |
+| `tools/lab/check-otp.py`、`otpcheck/` | 可选的本机 ZBar 二维码解码测试，使用 200 组公开的身份验证器样例 |
+| `tools/lab/smoke-server.py` | 校验并运行 AMD64 或 ARM64 中继包，检查证书与管理入口隔离 |
+| `tools/lab/smoke-cloud.py` | 真实安装中继、验证隧道、代理、DNS 和吊销 |
 | `tools/lab/ubuntu-tools.py` | 可选的 Ubuntu 工具解包程序，不修改宿主机软件包状态 |
+
+## 验证 OpenZFS
+
+按 [QEMU 指南](../docs/QEMU.md#软件包安装和可选-openzfs-实验)准备签名归档。运行 `smoke-storage.py --zfs-mirror` 实验时，APT 可能先配置用户工具，再由 DKMS 编译模块。实验先检查运行内核对应的模块文件和自动导入保护，再关机并重新启动来宾。只有 Debian 服务自行加载模块且网页报告就绪后才开始建池。测试还会在健康和受保护状态下各冷启动一次。
 
 ## 导出源码与官网
 
-在 Git 工作树内，`./scripts/dist.sh source dist/source` 只导出 Git 已跟踪且属于源码目录清单的文件，使用当前磁盘内容。新文件先用 `git add` 纳入。缺失文件或未覆盖的跟踪路径会终止打包。无 Git 元数据时按源码目录和扩展名选择，请在新解压的目录操作。
+在 Git 工作树内，发行构建与 `./scripts/dist.sh source dist/source` 使用同一份源码清单，只导出 Git 已跟踪且属于源码目录清单的文件，使用当前磁盘内容。新文件先用 `git add` 纳入。缺失文件或未覆盖的跟踪路径会终止打包。无 Git 元数据时按源码目录和扩展名选择，请在新解压的目录操作。
 
 需要单文件上传官网时，先按[网站说明](../website/README.md)核对下载仓库，再构建和校验。解压后将 `website/` 目录**内**的文件部署到静态服务器。
 
 ```sh
-./scripts/pack-site.sh dist/upload AliceSync/go-nas
+./scripts/pack-site.sh dist/upload AliceSync/zslm-nas
 (cd dist/upload && sha256sum --strict -c SHA256SUMS)
 ```
 
@@ -32,7 +43,7 @@
 
 ```sh
 mkdir -p lab
-cache="$HOME/go-nas-archive"
+cache="$HOME/zslm-nas-archive"
 python3 -I tools/debian-mirror.py "$cache" --builder --verify-only --checksums lab/debian.sha256
 (cd "$cache" && sha256sum -c --strict -) <lab/debian.sha256
 ```
@@ -57,15 +68,15 @@ python3 -I tools/debian-mirror.py "$cache" --builder --verify-only --checksums l
 set -eu
 v=$(./scripts/version.sh)
 ./scripts/check-assets.sh --verify full "$v" dist/full
-iso="go-nas-$v-install-amd64.iso"
+iso="zslm-nas-$v-install-amd64.iso"
 digest=$(awk -v f="$iso" '$2==f {print $1}' dist/full/SHA256SUMS)
 mkdir -p lab
 python3 -I -u tools/lab/smoke-iso.py "dist/full/$iso" "$digest" --screenshots lab/bios
 python3 -I -u tools/lab/smoke-iso.py "dist/full/$iso" "$digest" \
-  --uefi-usb --bus nvme --screenshots lab/uefi
+  --uefi-usb --bus nvme --finish off --screenshots lab/uefi
 ```
 
-脚本只接受本地 ISO、摘要、启动选项和新截图目录。它生成同版本界面参考图，启动独立 QEMU，在新建的 24 GiB 虚拟盘上完成图形安装，移除介质，重新启动并经 HTTPS 核对管理模式、版本及待注册状态。脚本不接收目标磁盘路径、不打开已有虚拟机、不创建管理员。退出时自动清理临时虚拟盘。使用 `--bus sata` 可测试 SATA。要手动试装并继续配置，使用 [QEMU 指南](../docs/QEMU.md)。
+脚本只接受本地 ISO、摘要、启动选项和新截图目录。它生成同版本界面参考图，启动独立 QEMU，在新建的 24 GiB 虚拟盘上完成图形安装，通过 QMP 核对重启或关机事件，移除介质，重新启动并经 HTTPS 核对管理模式、版本及待注册状态。正常关机后不挂载磁盘，使用 `sfdisk` 和 `debugfs` 只读核对服务账户、私有目录、密钥权限、HTTPS 证书和系统日志 ACL。脚本不接收目标磁盘路径、不打开已有虚拟机、不创建管理员。退出时自动清理临时虚拟盘。使用 `--bus sata` 可测试 SATA，`--uefi-cd --bus scsi` 可试装 OVMF 光驱与 VirtIO SCSI 系统盘。要手动试装并继续配置，使用 [QEMU 指南](../docs/QEMU.md)。
 
 ## 双盘重启验收
 
@@ -78,7 +89,7 @@ set -eu
 mkdir -p lab
 v=$(./scripts/version.sh)
 ./scripts/check-assets.sh --verify full "$v" dist/full
-raw="go-nas-$v-disk-amd64.img.xz"
+raw="zslm-nas-$v-disk-amd64.img.xz"
 digest=$(awk -v f="$raw" '$2==f {print $1}' dist/full/SHA256SUMS)
 BROWSER_BINARY=/usr/bin/chromium DRIVER_PORT=9515 \
   node tools/lab/smoke-host.mjs --raid1 "dist/full/$raw" "$digest" lab/raid1
@@ -91,14 +102,14 @@ BROWSER_BINARY=/usr/bin/chromium DRIVER_PORT=9515 \
 接[自动试装](#自动试装)中的镜像变量，开启另一台仅用于手动测试的新实例。
 
 ```sh
-GONAS_VM_BUS=nvme GONAS_VM_FIRMWARE=uefi GONAS_VM_DATA=2 \
+ZSLMNAS_VM_BUS=nvme ZSLMNAS_VM_FIRMWARE=uefi ZSLMNAS_VM_DATA=2 \
   ./scripts/qemu.sh usb lab/storage "$PWD/dist/full/$iso"
 # 图形安装完成、关机并退出 QEMU 后执行
 ./scripts/qemu.sh boot lab/storage
 ```
 
-1. 图形安装时仅选择 `GONAS-QEMU-01`。启动后用浏览器注册测试管理员。此实例不要运行会丢弃凭据的 `check-setup.py`。
-2. 在「存储管理」确认系统盘被保护，另外两盘是本次新建的空白测试盘，序列号为 `GONAS-DATA-1` 和 `GONAS-DATA-2`，各 20 GiB。有任何不符就停止。
+1. 图形安装时仅选择 `ZSLMNAS-QEMU-01`。启动后用浏览器注册测试管理员。此实例不要运行会丢弃凭据的 `check-setup.py`。
+2. 在「存储管理」确认系统盘被保护，另外两盘是本次新建的空白测试盘，序列号为 `ZSLMNAS-DATA-1` 和 `ZSLMNAS-DATA-2`，各 20 GiB。有任何不符就停止。
 3. 只用这两块可丢弃的测试盘预览并确认建立 RAID 1。等待同步完成，在新卷内上传测试文件并记录 SHA-256。同步会占用宿主机空间，请额外预留 40 GiB。
 4. 正常关机，再运行 `./scripts/qemu.sh boot lab/storage`。原账户应可登录，两块盘身份匹配、卷正常挂载，下载文件的摘要与原件相同。
 
@@ -113,8 +124,8 @@ set -eu
 mkdir -p lab
 v=$(./scripts/version.sh)
 ./scripts/check-assets.sh --verify full "$v" dist/full
-raw="go-nas-$v-disk-amd64.img.xz"
-iso="go-nas-$v-install-amd64.iso"
+raw="zslm-nas-$v-disk-amd64.img.xz"
+iso="zslm-nas-$v-install-amd64.iso"
 digest=$(awk -v f="$raw" '$2==f {print $1}' dist/full/SHA256SUMS)
 iso_digest=$(awk -v f="$iso" '$2==f {print $1}' dist/full/SHA256SUMS)
 BROWSER_BINARY=/usr/bin/chromium DRIVER_PORT=9515 \
@@ -137,11 +148,11 @@ python3 -I tools/lab/ubuntu-tools.py lab/ubuntu \
   qemu-system-x86 qemu-system-common qemu-system-data seabios ovmf-generic \
   libcacard0 libdaxctl1 libfdt1 libndctl6 libpmem1 librdmacm1t64 \
   libslirp0 libusbredirparser1t64 debootstrap debian-archive-keyring
-export GONAS_QEMU_PREFIX="$PWD/lab/ubuntu/tools"
-export GONAS_VM_DISPLAY=none
-export DEBOOTSTRAP_DIR="$GONAS_QEMU_PREFIX/usr/share/debootstrap"
-export GONAS_DEBIAN_KEYRING="$GONAS_QEMU_PREFIX/usr/share/keyrings/debian-archive-keyring.gpg"
-export PATH="$GONAS_QEMU_PREFIX/usr/sbin:$PATH"
+export ZSLMNAS_QEMU_PREFIX="$PWD/lab/ubuntu/tools"
+export ZSLMNAS_VM_DISPLAY=none
+export DEBOOTSTRAP_DIR="$ZSLMNAS_QEMU_PREFIX/usr/share/debootstrap"
+export ZSLMNAS_DEBIAN_KEYRING="$ZSLMNAS_QEMU_PREFIX/usr/share/keyrings/debian-archive-keyring.gpg"
+export PATH="$ZSLMNAS_QEMU_PREFIX/usr/sbin:$PATH"
 ```
 
-继续执行 `./scripts/qemu.sh` 的试装命令。若本机也用于制镜，仍需[宿主构建工具](../docs/BUILD.md#构建机)。单独调用 `tools/debian-mirror.py` 时另传 `--keyring "$GONAS_DEBIAN_KEYRING"`。切换软件源或版本时使用新的空目录。不要将自定义库目录写入系统全局配置。
+继续执行 `./scripts/qemu.sh` 的试装命令。若本机也用于制镜，仍需[宿主构建工具](../docs/BUILD.md#构建机)。单独调用 `tools/debian-mirror.py` 时另传 `--keyring "$ZSLMNAS_DEBIAN_KEYRING"`。切换软件源或版本时使用新的空目录。不要将自定义库目录写入系统全局配置。

@@ -44,7 +44,7 @@ func TestVirtualWiFi(t *testing.T) {
 	if station.Name == "" {
 		t.Fatal("wireless NIC not detected")
 	}
-	ssid := "晴海 Go NAS"
+	ssid := "作死Nas 无线网络"
 	phrase := rand.Text()
 	apConf := fmt.Sprintf("interface=wlan0\ndriver=nl80211\nssid2=%x\nhw_mode=g\nchannel=6\nwpa=2\nwpa_passphrase=%s\nwpa_key_mgmt=WPA-PSK\nrsn_pairwise=CCMP\n", ssid, phrase)
 	file := filepath.Join(t.TempDir(), "ap.conf")

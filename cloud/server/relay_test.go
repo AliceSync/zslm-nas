@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	naslink "github.com/AliceSync/go-nas/cloud/link"
-	"github.com/AliceSync/go-nas/cloud/protocol"
-	"github.com/AliceSync/go-nas/internal/netcfg"
+	naslink "github.com/AliceSync/zslm-nas/cloud/link"
+	"github.com/AliceSync/zslm-nas/cloud/protocol"
+	"github.com/AliceSync/zslm-nas/internal/netcfg"
 )
 
 func certificate(t testing.TB, client bool, hosts ...string) tls.Certificate {
@@ -370,7 +370,7 @@ func TestDedicatedIPIsLocalAndDoesNotNeedSNI(t *testing.T) {
 	}
 	req.Header.Set("Origin", portalOrigin)
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Go-NAS", "1")
+	req.Header.Set("X-ZSLM-NAS", "1")
 	res, e = portalClient.Do(req)
 	if e != nil {
 		t.Fatal(e)
@@ -596,7 +596,7 @@ func TestOneTunnelThroughProxy(t *testing.T) {
 			t.Fatal("unexpected CONNECT count", attempts.Load())
 		}
 		limit := 5 * time.Second
-		if i == 1 && os.Getenv("GO_NAS_SLOW_NETWORK_TEST") == "1" {
+		if i == 1 && os.Getenv("ZSLM_NAS_SLOW_NETWORK_TEST") == "1" {
 			// Exercise the real heartbeat timer without changing production constants.
 			blocked.Store(true)
 			limit = protocol.Timeout + 10*time.Second
