@@ -1,9 +1,12 @@
 import {$,$$,state,demo,api,icon,tile,esc,action,tool,badge,pill,hint,field,select,check,dialog,view,pre,date,openApp,notice,localDownload} from './core.js'
 
+import {configurePort} from './ports.js'
+import {requestPower} from './reboot.js'
 import {networkPage,networkAction} from './network.js'
 
 const modes={auto:'定时检查并安装更新',notify:'定时检查，由管理员安装',off:'仅手动检查'}
-const tabs={patch:'系统更新',drivers:'驱动与固件',proxy:'代理与 DNS',ssh:'管理员 SSH'}
+const tabs={overview:'概览与电源',patch:'系统更新',software:'软件包',drivers:'驱动与固件',proxy:'代理与 DNS',access:'管理入口',ssh:'管理员 SSH'}
+const glyphs={overview:'system',patch:'refresh',software:'list',drivers:'disk',proxy:'wifi',access:'network',ssh:'terminal'}
 const stages={queued:'等待执行',running:'正在处理',ok:'已完成',error:'未完成'}
 const isBusy=d=>['running','queued'].includes(d.report.status)
 const inputKey=value=>field('Ed25519 公钥（可选）','publicKey',value,'text','maxlength="512" placeholder="ssh-ed25519 …" autocomplete="off"')
@@ -24,28 +27,57 @@ function releaseCard(r){
  <small>${demo()?'演示结果，不会发起 GitHub 请求。':'检查 AliceSync/zslm-nas 的稳定版。不会自动下载或替换程序。'}</small></div>`
 }
 const changes=list=>`<div class="os-packages change-list">${list.map(p=>info(p.name,(p.from||'新增')+' → '+p.to)).join('')}</div>`
-function patch(d,r){
- const report=d.report,locked=(!d.trustedSources||isBusy(d)||d.trialId)?'disabled':'',p=report.plan
- const pending=report.pending||[]
+function overview(d){
  return `<div class="card stack">
-  <div class="line wrap"><span class="mini-icon">${icon('shield',23)}</span><div class="grow stack-info"><strong>Debian 13 · trixie</strong><small>${esc(modes[d.settings.mode])} · 定时器${d.timer==='active'?'运行中':'未就绪'}</small></div>
-  ${action('软件包清单','packages','list','compact')}
-  ${action('更新策略','strategy','settings','compact')}</div>
-  ${info('维护时间',scheduleText(d.settings.schedule))}
-  <small>主机时间 ${esc(d.clock)} · 作死Nas ${d.settings.schedule?.releases?'定时检查版本':'仅手动检查版本'}</small>
-  <div class="line wrap">${d.trustedSources?pill('受管 HTTPS 软件源'):pill('软件源不匹配','red')}${d.rootLocked?pill('已禁止 root 远程登录'):pill('请检查 SSH 策略','red')}${d.reboot?badge('需要重启','warm'):''}</div>
-  ${d.reboot?hint('请先安排维护窗口并检查存储阵列。系统不会自动重启。','warning'):''}
-  <div class="line wrap">${action('重启系统','reboot','restart','compact',isBusy(d)?'disabled':'')}${action('关闭系统','poweroff','power','compact',isBusy(d)?'disabled':'')}</div>
- </div>
- <div class="card stack">
- ${title('补丁与软件包',action('检查更新','check','refresh','compact',locked)+action('安装软件包','newPackage','plus','compact',locked)+action('全部更新','upgrade','download','compact primary',locked))}
- <div class="line wrap">${report.status?badge(stages[report.status]||report.status,report.status==='error'?'red':'blue'):badge('尚未检查','gray')}<small>${date(report.finished||report.started)}</small></div>
+ <div class="line wrap">${tile('system',42)}<div class="grow stack-info"><strong>Debian 13 · trixie</strong><small>主机时间 ${esc(d.clock)}</small></div>${d.reboot?badge('需要重启','warm'):pill('主机在线')}</div>
+ ${info('软件源',d.trustedSources?'受管 HTTPS 软件源':'来源不匹配，请核对系统配置')}
+ ${info('root 远程登录',d.rootLocked?'已禁止':'请检查 SSH 策略')}
+ ${info('定时维护',scheduleText(d.settings.schedule))}
+ ${info('系统更新',modes[d.settings.mode])}
+ <div class="toolbar wrap">${action('系统更新','tab','refresh','compact','data-tab="patch"')}${action('软件包清单','packages','list','compact')}</div></div>
+ <div class="card stack">${title('电源管理')}
+ ${hint(d.reboot?'更新后需要重启。请先确认存储状态和备份，再选择维护窗口。':'操作前请保存工作并关闭虚拟机。系统不会因更新自动重启。',d.reboot?'warning':'info')}
+ <div class="line wrap">${action('重启系统','reboot','restart','compact',isBusy(d)?'disabled':'')}${action('关闭系统','poweroff','power','compact',isBusy(d)?'disabled':'')}</div>
+ </div>`
+}
+function packageReport(d){
+ const report=d.report,p=report.plan,locked=(!d.trustedSources||isBusy(d)||d.trialId)?'disabled':''
+ return `<div class="line wrap">${report.status?badge(stages[report.status]||report.status,report.status==='error'?'red':'blue'):badge('尚未检查','gray')}<small>${date(report.finished||report.started)}</small></div>
  <p class="selectable">${esc(report.message||'从 Debian 发行版、常规更新和安全更新源获取已签名的软件包索引。')}</p>
  ${isBusy(d)?'<progress></progress>':''}
- ${p?`<div class="line wrap">${badge('计划变更 '+p.changes.length+' 项','orange')}<small>有效期至 ${date(p.until)}</small>${action('核对安装计划','review','list','primary compact',locked)}</div>`:''}
+ ${p?`<div class="line wrap">${badge('计划变更 '+p.changes.length+' 项','orange')}<small>有效期至 ${date(p.until)}</small>${action('核对安装计划','review','list','primary compact',locked)}</div>`:''}`
+}
+function software(d){
+ const locked=(!d.trustedSources||isBusy(d)||d.trialId)?'disabled':''
+ return `<div class="card stack">${title('系统软件包',action('软件包清单','packages','list','compact')+action('安装软件包','newPackage','plus','compact primary',locked))}
+ <p>查看已装版本、与初装清单对比，或从 Debian 官方源选择软件包和依赖。</p>
+ <div class="toolbar wrap">${action('准备 OpenZFS','zfs','storage','compact',locked)}${action('驱动与固件','tab','disk','compact','data-tab="drivers"')}</div>
+ </div><div class="card stack">${title('最近的维护任务')}${packageReport(d)}</div>
+ ${hint('系统软件包可以以 root 权限运行。需要限制文件访问的应用请通过应用商店安装。','warning')}`
+}
+function patch(d,r){
+ const report=d.report,locked=(!d.trustedSources||isBusy(d)||d.trialId)?'disabled':''
+ const pending=report.pending||[]
+ return `<div class="card stack">
+ ${title('自动维护',action('更新策略','strategy','settings','compact'))}
+ ${info('更新方式',modes[d.settings.mode])}
+ ${info('维护时间',scheduleText(d.settings.schedule))}
+ <small>定时器${d.timer==='active'?'运行中':'未就绪'} · ${d.settings.schedule?.releases?'定时检查作死Nas 版本':'仅手动检查作死Nas 版本'}</small>
+ </div>
+ <div class="card stack">
+ ${title('Debian 13 · 安全与系统补丁',action('检查更新','check','refresh','compact',locked)+action('全部更新','upgrade','download','compact primary',locked))}
+ ${packageReport(d)}
  ${report.count?`${changes(pending)}<div class="space-between wrap"><small>共 ${report.count} 项，最多显示 200 项</small>${pending.some(p=>p.from)?action('选择更新项','selectPackages','check','compact',locked):''}</div>`:''}
  <small>限定 Debian 13 官方源。系统会核对依赖，拒绝卸载其他软件包的计划。</small>
  </div>${releaseCard(r)}`
+}
+function access(){
+ const me=state.me
+ return `<div class="card stack">${title('网页管理入口',me.ports?action('端口与证书','ports','settings','compact'):'')}
+ ${info('当前连接',location.origin)}${me.transport?info('加密连接',me.transport):''}
+ ${hint(me.remote?'中继连接不能变更本地监听端口，请使用局域网地址登录。':'管理入口和文件共享使用独立的访问权限。')}
+ </div><div class="card stack">${title('登录与授权')}
+ <div class="toolbar wrap">${action('用户与权限','policy','users','compact')}${!me.remote?action('登录防护','defense','shield','compact')+action('远程访问','remote','network','compact'):''}</div></div>`
 }
 function strategyFields(cfg){
  const s=cfg.schedule
@@ -154,19 +186,20 @@ function account(d){
 }
 
 export async function appliance(w,params={}){
- let release,data,tab=tabs[params.tab]?params.tab:'patch',seq=0
+ let release,data,tab=Object.hasOwn(tabs,params.tab)?params.tab:'overview',seq=0
  function draw(){
   if(!state.me.managed){
    w.html(`<div class="page os-pane">${releaseCard(release)}${hint('当前为独立安装。专用 Debian 13 安装可管理系统更新、SSH 和代理。')}</div>`)
    return
   }
   if(!data)return
-  const panes={patch,drivers,proxy:networkPage,ssh:account}
-  w.html(`<div class="page os-pane">
-   <div class="space-between wrap"><div class="tabs">${Object.entries(tabs).map(([id,v])=>`<button class="${tab===id?'active':''}" data-act="tab" data-tab="${id}">${v}</button>`).join('')}</div>${tool('refresh','重新读取','reload')}</div>
+  const panes={overview,patch,software,drivers,proxy:networkPage,access,ssh:account}
+  w.html(`<div class="split preferences"><aside class="nav">${Object.entries(tabs).map(([id,v])=>`<button class="${tab===id?'active':''}" data-act="tab" data-tab="${id}" aria-pressed="${tab===id}">${icon(glyphs[id],17)}${v}</button>`).join('')}</aside>
+   <div class="page os-pane">
+   <div class="space-between"><h2>${tabs[tab]}</h2>${tool('refresh','重新读取','reload')}</div>
    ${demo()?hint('当前为本机演示，设置和安装均不会更改你的操作系统。'):''}
    ${panes[tab](data,release)}
-  </div>`)
+  </div></div>`)
  }
  const load=async()=>{
   const now=++seq,[d,r]=await Promise.all([state.me.managed?api('system',undefined,{background:true}):null,api('release',undefined,{background:true})])
@@ -196,7 +229,7 @@ export async function appliance(w,params={}){
  }
  w.refresh=load
  w.navigate=async p=>{
-  if(tabs[p.tab])tab=p.tab
+  if(Object.hasOwn(tabs,p.tab))tab=p.tab
   await load()
   if(w.closed||p.preset!=='zfs'||!data)return
   if(!data.trustedSources)return notice('请先核对受管 HTTPS 软件源',true)
@@ -216,6 +249,8 @@ export async function appliance(w,params={}){
    return
   }
   if(act==='tab'){tab=b.dataset.tab;draw();return}
+  if(act==='ports')return configurePort()
+  if(act==='defense')return openApp('policy',{tab:'protection'})
   if(act==='editProxy'||act.startsWith('network-')||act==='remote')return networkAction(act,data,apply)
   if(['strategy','follow'].includes(act))return settings(act)
   if(['downloads','policy','terminal'].includes(act))return openApp(act)
@@ -226,10 +261,11 @@ export async function appliance(w,params={}){
    const ok=await dialog(title,
     hint('所有连接都会断开。请先保存文件，停止下载并关闭虚拟机。系统更新、阵列重建或有写入请求时，系统会拒绝执行。'+(act==='poweroff'?'再次开机可能需要现场按下电源键。':''),'warning')+
     field('请输入 '+phrase,'confirm','','text','required autocomplete="off"'),{
-     danger:true,ok:title,submit:x=>api('power',{action:act,confirm:x.confirm})
+     danger:true,ok:title,submit:x=>requestPower(act,x.confirm)
     })
    if(ok){
     if(demo()){notice('演示已完成，未改变主机电源状态');return}
+    if(act==='reboot')return
     w.html(`<div class="page">${hint('已请求'+title+'。开机后请重新打开本页登录。')}</div>`)
    }
    return

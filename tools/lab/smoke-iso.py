@@ -20,8 +20,6 @@ import sys
 import tempfile
 import time
 
-from PIL import Image
-
 ROOT = Path(__file__).resolve().parents[2]
 MONITOR = ROOT / "tools/lab/monitor.py"
 DISKS = {"virtio": "vda", "scsi": "sda", "sata": "sda", "nvme": "nvme0n1"}
@@ -30,34 +28,6 @@ DISKS = {"virtio": "vda", "scsi": "sda", "sata": "sda", "nvme": "nvme0n1"}
 def require(condition, message):
     if not condition:
         raise SystemExit(message)
-
-
-def matches(frame, reference, box):
-    """Compare a stable region in the installer's letterboxed 1024x768 canvas."""
-    w, h = frame.size
-    dw, dh = min(w, h*1024//768), min(h, w*768//1024)
-    ox, oy = (w-dw)//2, (h-dh)//2
-    if dw < 640 or dh < 480:
-        return False
-    seen = errors = 0
-    for y in range(box[1]*dh//768, box[3]*dh//768, 3):
-        for x in range(box[0]*dw//1024, box[2]*dw//1024, 3):
-            a = frame.getpixel((ox+x, oy+y))
-            b = reference.getpixel((x*1024//dw, y*768//dh))
-            errors += sum(abs(i-j) for i, j in zip(a, b))
-            seen += 1
-    return seen > 0 and errors < 12 * seen
-
-
-def focused_disk(frame):
-    # The preview shows an example selection. In a fresh live session
-    # there must instead be a blue focus line on the first unselected row.
-    w, h = frame.size
-    dw, dh = min(w, h*1024//768), min(h, w*768//1024)
-    left, top = (w-dw)//2, (h-dh)//2
-    def pixel(x, y):
-        return frame.getpixel((left + (x*dw+1023)//1024, top + (y*dh+767)//768))
-    return all(pixel(x, 208) == (17, 101, 214) for x in (415, 512, 845)) and pixel(379, 245) == (255, 255, 255)
 
 
 def verify_installed(disk, certificate):
@@ -83,10 +53,10 @@ def verify_installed(disk, certificate):
     users = {}
     for line in inspect("cat /etc/passwd").splitlines():
         name, _, uid, gid, *_ = line.split(":")
-        if name in ("zslm-nas", "zslm-nas-link"):
+        if name in ("zslm-nas", "zslm-nas-link", "zslm-nas-sftp", "zslm-nas-sftp-key", "zslm-nas-fetch"):
             users[name] = int(uid), int(gid)
-    require(len(users) == 2 and all(uid > 0 and gid > 0 for uid, gid in users.values())
-            and users["zslm-nas"][0] != users["zslm-nas-link"][0], "invalid service accounts")
+    require(len({uid for uid, _ in users.values()}) == 5 and
+            all(uid > 0 and gid > 0 for uid, gid in users.values()), "invalid service accounts")
 
     def private(path, owner, directory=True):
         raw = inspect("stat "+path)
@@ -122,6 +92,7 @@ def main():
     boot.add_argument("--uefi-cd", action="store_true", help="UEFI CD instead of BIOS CD")
     p.add_argument("--bus", choices=DISKS, default="virtio")
     p.add_argument("--finish", choices=("reboot", "off"), default="reboot")
+    p.add_argument("--reference", type=Path, help="trusted installer --preview directory from the same build")
     p.add_argument("--screenshots", type=Path, help="new output directory for evidence")
     args = p.parse_args()
     require(os.geteuid() != 0 and not args.iso.is_symlink() and args.iso.is_file() and
@@ -136,8 +107,15 @@ def main():
     with tempfile.TemporaryDirectory(prefix="zslm-nas-smoke-") as tmp:
         lab = Path(tmp)
         vm = lab/"vm"
-        subprocess.run([ROOT/"scripts/build-installer.sh", lab/"ui"], check=True)
-        subprocess.run([lab/"ui/installer", "--preview", lab/"reference"], check=True)
+        refs = args.reference
+        if refs is None:
+            refs = lab/"reference"
+            subprocess.run([ROOT/"scripts/build-installer.sh", lab/"ui"], check=True)
+            subprocess.run([lab/"ui/installer", "--preview", refs], check=True)
+        require(all((refs/(stage+".png")).is_file() for stage in
+                    ("welcome", "network", "disk", "confirm", "finish", "failure")), "missing installer reference")
+        subprocess.run(["sh", "-ec", '. ./scripts/offline.sh; go build -trimpath -o "$1" ./tools/lab/framecheck',
+                        "framecheck", lab/"framecheck"], check=True, cwd=ROOT)
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
@@ -173,37 +151,25 @@ def main():
             monitor("shot", path.name)
             if args.screenshots:
                 shutil.copyfile(path, args.screenshots/(name+".png"))
-            with Image.open(path) as im:
-                return im.convert("RGB")
+            return path
 
         def expect(stage, timeout):
             stop = time.monotonic() + timeout
-            with Image.open(lab/"reference"/(stage+".png")) as im:
-                reference = im.convert("RGB")
             while time.monotonic() < stop:
                 require(proc.poll() is None, "QEMU exited before "+stage)
                 time.sleep(2 if stage != "finish" else 4)
                 if not (vm/"qmp.sock").is_socket():
                     continue
                 frame = capture(stage)
-                box = (90, 175, 460, 252) if stage == "welcome" else (335, 87, 660, 144)
-                if not matches(frame, reference, box):
-                    if stage == "finish" and matches(frame, failure, box):
-                        raise SystemExit("installer reported failure")
+                state = subprocess.check_output([lab/"framecheck", frame, refs, stage],
+                                                text=True, timeout=12).strip()
+                require(state != "failure", "installer reported failure")
+                if state != "ready":
                     continue
-                if stage in ("network", "disk"):
-                    # No pending hardware scan or message. Require a real
-                    # selectable first disk, not just the screen heading.
-                    if not matches(frame, reference, (345, 600, 655, 638)):
-                        continue
-                    if stage == "disk" and not focused_disk(frame):
-                        continue
                 print("OK", stage, flush=True)
                 return
             raise SystemExit("installer did not reach "+stage)
 
-        with Image.open(lab/"reference/failure.png") as im:
-            failure = im.convert("RGB")
         with launch("usb" if args.uefi_usb else "install") as proc:
             expect("welcome", 360)
             monitor("key", "ret")

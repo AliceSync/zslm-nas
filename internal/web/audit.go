@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode"
 )
@@ -36,12 +37,16 @@ func (a *audit) add(ev Event) {
 }
 func (a *audit) load() error {
 	for _, file := range []string{a.file + ".1", a.file} {
-		f, e := os.Open(file)
+		f, e := os.OpenFile(file, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 		if errors.Is(e, os.ErrNotExist) {
 			continue
 		}
 		if e != nil {
 			return e
+		}
+		if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() || st.Size() > 16<<20 {
+			f.Close()
+			return os.ErrInvalid
 		}
 		reader := bufio.NewReaderSize(f, 64<<10)
 		skipping := false
@@ -102,12 +107,18 @@ func (a *audit) record(who, source, action, target string, ok bool) {
 	if a.event != nil {
 		defer a.event(ev)
 	}
-	if st, e := os.Stat(a.file); e == nil && st.Size() > 8<<20 {
+	st, err := os.Lstat(a.file)
+	if err == nil && !st.Mode().IsRegular() {
+		log.Print("audit: invalid file")
+		return
+	}
+	if err == nil && st.Size() > 8<<20 {
+		var e error
 		if e = os.Rename(a.file, a.file+".1"); e != nil {
 			log.Print("audit rotation: ", e)
 		}
 	}
-	f, e := os.OpenFile(a.file, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	f, e := os.OpenFile(a.file, os.O_CREATE|os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
 	if e != nil {
 		log.Print("audit: ", e)
 		return

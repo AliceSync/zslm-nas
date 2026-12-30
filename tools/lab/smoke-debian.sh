@@ -66,5 +66,5 @@ timeout -k 20s 20m qemu-system-x86_64 -nodefaults -nographic -no-reboot -nic non
     done | tee boot.log
 exec 3>&-
 grep -qx 'ZSLM-NAS-DEDICATED-EXIT=0' boot.log
-[[ $(grep -cx 'Type INSTALL ZSLM NAS to continue.' boot.log) == 3 ]]
+[[ $(grep -cx 'Type INSTALL ZSLM NAS to continue.' boot.log) == 4 ]]
 echo 'PASS  Debian console installer and orderly shutdown'

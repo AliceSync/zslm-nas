@@ -56,7 +56,15 @@ xz -dk "dist/full/zslm-nas-$v-disk-amd64.img.xz"
 - `ZSLMNAS_VM_BUS` 可选 `virtio`（VirtIO Block）、`scsi`（VirtIO SCSI）、`sata` 或 `nvme`。`ZSLMNAS_VM_DATA=0..10` 追加 20 GiB 空白盘，序列号从 `ZSLMNAS-DATA-1` 开始。它们用于选盘和 RAID 测试。只在可丢弃的测试环境中操作。
 - `ZSLMNAS_VM_FIRMWARE=uefi` 使用 OVMF 4M 固件和实例专属变量副本。默认 `bios`。从既有实例启动时不用再次指定。
 - `ZSLMNAS_VM_DISPLAY=gtk|sdl|none` 选择窗口或无头模式。`ZSLMNAS_VM_TCG=1` 禁用硬件加速。显示模式和转发端口每次启动都可指定。同时运行多个实例时使用不同的端口。
-- 开启 SSH 转发后，首次连接前核对网页「管理员 SSH」中的主机密钥指纹。示例为 `ssh -p 12222 gna-alice@127.0.0.1`，用户名以页面为准。
+- 开启 SSH 转发后，首次连接前核对网页「管理员 SSH」中的主机密钥指纹。示例为 `ssh -p 12222 alice@127.0.0.1`，用户名以页面为准。
+
+### 资源与端口
+
+`ZSLMNAS_VM_MIB` 接受 1536–8192 MiB。设置 `ZSLMNAS_VM_DATA_GIB` 将单块测试盘设为 2–20 GiB，默认 20。它只影响新建实例。数据盘默认 VirtIO，`ZSLMNAS_VM_DATA_BUS=sata` 最多 4 块，供测试机械盘计时器。不要把 QEMU 设备的待机计时结果作为实盘停转验证。
+
+`ZSLMNAS_VM_SFTP` 指定本机回环端口，映射到来宾的 TCP 2022。它与 `ZSLMNAS_VM_SSH` 分开。使用 UEFI 时可通过 `ZSLMNAS_OVMF_DIR` 指向已核验发行包内含 `OVMF_CODE_4M.fd` 与 `OVMF_VARS_4M.fd` 的目录。只用可信的发行版工具和固件。
+
+资源有限时，在支持 KVM 的独立测试虚拟机里通过 SSH 运行下述命令。只传入已核对的源码、镜像及摘要。构建和测试使用普通用户，`TMPDIR` 指向测试机的专用临时目录。禁止把宿主设备节点或原有虚拟盘作为测试输入。无需从管理面板删除磁盘。每个脚本独立启动全新来宾并清理自己的临时盘。
 
 ## 无头控制
 
@@ -99,19 +107,23 @@ python3 -I -u tools/lab/smoke-iso.py "$iso" "$ISO_SHA256" --uefi-cd --bus scsi -
 python3 -I -u tools/lab/smoke-iso.py "$iso" "$ISO_SHA256" --uefi-usb --bus nvme --finish off --screenshots lab/usb
 ```
 
+默认由 `build-installer.sh` 生成参考画面。如构建时已将同一安装器的 `installer --preview 目录` 结果保留，可给每条 `smoke-iso.py` 命令加 `--reference 目录`。此时无需在试装机上安装字体和 Pillow。画面对比使用仓库内的 Go 标准库工具 `tools/lab/framecheck`，需安装与项目匹配的 Go。
+
 第一步只读核对 ISO、整盘和 Debian 包中的程序、服务、引导文件及未注册状态。三次试装分别检查欢迎页、网卡、选盘、清空确认、安装完成及移除介质后的 HTTPS 首启。QMP 事件分别核对 `guest-reset` 和 `guest-shutdown`。
 
 按[贡献指南](../CONTRIBUTING.md)启动专用 ChromeDriver，用 Node.js 22 或以上版本依次执行。路径和端口按需调整，测试后停止驱动。
 
 ```sh
 export DRIVER_PORT=9515 BROWSER_BINARY=/usr/bin/chromium
+node tools/lab/smoke-host.mjs --entry "$image" "$IMAGE_SHA256" lab/entry
 node tools/lab/smoke-host.mjs --raid1 "$image" "$IMAGE_SHA256" lab/raid
 node tools/lab/smoke-host.mjs --vm "$image" "$IMAGE_SHA256" lab/vm "$ISO_SHA256"
 ```
 
-- `--raid1` 需至少 45 GiB 空闲空间。使用两块新的 20 GiB 虚拟数据盘，网页创建 MD RAID 1，等待同步，写入并回读文件，重启后比对成员、阵列、文件系统标识和内容。
+- `--entry` 需至少 12 GiB。只用一块私有系统盘，测试浏览器首位管理员、控制台、同名 Web SSH、sudo、真实网页重启、上线提示与重新登录。
+- `--raid1` 默认使用两块新的 20 GiB 虚拟数据盘，需至少 45 GiB 空间。空间有限可用 `ZSLMNAS_VM_DATA_GIB=2`，需至少 12 GiB。网页先核对从单盘到双盘的布局选项，再创建 MD RAID 1，等待同步，写入并回读文件，重启后比对成员、阵列、文件系统标识和内容。
 - `--vm` 需至少 12 GiB。先在两个浏览器标签页测试网页入口试用、取消、确认 10443 及恢复 443。通过个人 Web SSH 登录，在来宾中用已核验 ISO 的 GRUB 文件生成测试光盘，验证无网络的嵌套虚拟机、关机保护和图形控制台键盘。未安装第三方来宾系统。
-- 两项测试均校验 16 GiB 压缩整盘，完成后只保留测试截图。对照 `login.png`、`login-enter.png` 与双盘用例的 `reboot-login.png`，确认空回车和重启后仍显示地址和指纹。先审核截图再分享。
+- 三项测试均校验 16 GiB 压缩整盘，完成后只保留测试截图。对照 `login.png`、`login-enter.png` 与双盘用例的 `reboot-login.png`，确认空回车和重启后仍显示地址和指纹。先审核截图再分享。
 
 ## 单独测试 Debian 安装包
 
@@ -135,6 +147,20 @@ python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_SHA256"
 - 验证并发注册、个人 SSH、sudo、登录提示、HTTP 跳转、HTTPS 端口试用和 systemd 维护计划。手动试验可设置 `ZSLMNAS_VM_HTTP`、`ZSLMNAS_VM_ALT` 两个不同的空闲宿主端口，分别映射来宾 80 和 10443。使用 NAT 时自行打开映射后的 HTTPS 地址。
 - 检查 SMART 调度与采样流程。QEMU 虚拟盘没有真实硬件健康数据。验证单盘建池、应用启停、私有数据双向迁移，检查应用依赖、文件和回收站能否阻止删除。
 - 仅在脚本创建的虚拟机里核对两块盘的序列号和阵列 UUID，再让一块镜像成员模拟故障。检查写入拒绝、撤销发布、只读挂载和告警。重新加入成员并等候重建，关机再启动，确认保护记录和写入限制一直保留至管理员手动核验。
+
+### 可访问性、共享与休眠
+
+以下三条命令分别创建新来宾。前两项各需 12 GiB 临时空间，最后一项额外创建一块 SATA 数据盘，示例使用 4 GiB。脚本自行分配回环端口，使用本机 OpenSSH 客户端和临时密钥。
+
+```sh
+python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_SHA256" --availability
+python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_SHA256" --sftp
+ZSLMNAS_VM_DATA_GIB=4 python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_SHA256" --standby
+```
+
+- `--availability` 直接读取来宾的 TTY1 与 TTY2 画面。校验证书更换、网页停服与重启后各终端仅显示一枚对应的指纹。另测校时、证书与队列损坏、下载服务停机及 SSH 重连。
+- `--sftp` 用独立设备公钥检查限目录访问、撤销空闲会话、新建文件、拒绝覆盖和删除、停用与管理入口隔离。
+- `--standby` 验证设备与策略绑定、拒绝系统盘、冷启动和禁用命令。另在真实硬件上核实实际待机和唤醒。
 
 ### 本地候选包与其他 RAID 等级
 

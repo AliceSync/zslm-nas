@@ -2,6 +2,8 @@ import {$,$$,api,admin,demo,state,icon,esc,fmt,date,action,tool,field,dialog,vie
 import {bindPaths,pathField,modes} from './files.js'
 import {labelEvent,sync} from './overview.js'
 import {changeAvatar,notificationSettings,pushAction,sendCode} from './profile.js'
+import {loginProtection} from './protection.js'
+import {themeEditor} from './theme.js'
 import {configurePort} from './ports.js'
 import {avatar} from './icons.js'
 
@@ -23,16 +25,21 @@ export async function policy(w,params={}){
  function draw(){
   const {users,groups,rules}=data
   const labels={users:'用户',groups:'用户组',rules:'路径权限',evaluate:'权限查询'}
+  if(!state.me.remote)labels.protection='登录防护'
+  if(tab==='protection'&&!state.me.remote){
+   w.html(`<div class="page">${tabs(labels,tab)}<div class="guard-host">读取防护规则…</div></div>`)
+   loginProtection($('.guard-host',w.body));return
+  }
   let body=''
   if(tab==='users'){
    body=title('本机应用账户',users.length+(state.me.managed?' 个账户 · 仅管理员可激活个人 SSH 账户':' 个账户 · 仅用于网页与文件共享'),action('新建用户','addUser','plus','primary'))+
     `<div class="table-wrap adapt"><table><thead><tr><th>用户名</th><th>角色</th><th>所属组</th><th>安全状态</th><th></th></tr></thead><tbody>
     ${users.map((u,i)=>`<tr data-i="${i}"><td><div class="line">${avatar(28,u.name===state.me.user)}<b>${esc(u.name)}</b>${u.name===state.me.user?badge('自己'):''}</div></td>
      <td data-label="角色">${roleName(u.role)}</td><td data-label="所属组"><div class="chips">${u.groups?.map(g=>badge(g,'gray')).join('')||'—'}</div></td>
-     <td data-label="安全状态"><div class="chips">${u.disabled?pill('已停用','red'):pill('正常')}${u.mfa?badge('2FA'):''}${u.dav?badge('DAV'):''}${u.downloads?badge('下载'):''}</div></td>
-     <td class="actions"><div class="toolbar">${u.name===state.me.user?action('个人设置','self','settings','compact'):tool('edit','角色、组与停用','updateUser')+tool('key','重置密码','resetPassword')+(u.mfa?tool('shield','重置双因素验证','clearMFA'):'')+(u.dav?tool('lock','撤销全部设备令牌','revokeApps'):'')}</div></td></tr>`).join('')}
+     <td data-label="安全状态"><div class="chips">${u.disabled?pill('已停用','red'):pill('正常')}${u.mfa?badge('2FA'):''}${u.dav?badge('DAV'):''}${u.sftp?badge('SFTP'):''}${u.downloads?badge('下载'):''}</div></td>
+     <td class="actions"><div class="toolbar">${u.name===state.me.user?action('个人设置','self','settings','compact'):tool('edit','角色、组与停用','updateUser')+tool('key','重置密码','resetPassword')+(u.mfa?tool('shield','重置双因素验证','clearMFA'):'')+(u.dav||u.sftp?tool('lock','撤销全部共享设备','revokeApps'):'')}</div></td></tr>`).join('')}
     </tbody></table></div>`+
-    hint('管理员拥有全部权限。用户按路径授权，远程下载需额外开启。'+(state.me.managed?' 新管理员首次网页登录时自动开通 SSH 与 sudo。':''))
+    hint('管理员拥有全部权限。用户按路径授权，远程下载需额外开启。'+(state.me.managed?' 新管理员首次登录后可用同名 SSH 账户和 sudo。系统与服务保留名称不可用。':''))
   }else if(tab==='groups'){
    body=title('用户组','编辑用户时可以将其加入多个组。',action('新建组','addGroup','plus','primary'))+
     (groups.length?`<div class="grid2">${groups.map((g,i)=>{
@@ -135,7 +142,7 @@ export async function policy(w,params={}){
    case 'self':return openApp('settings',{tab:'account'})
    case 'addUser':ok=await editUser();break
    case 'updateUser':ok=await editUser(u);break
-   case 'revokeApps':ok=await dialog('撤销设备访问',hint('将撤销 '+u.name+' 的所有 WebDAV 设备令牌。网页登录保留。','warning'),{danger:true,ok:'撤销授权',submit:x=>save(act,{name:u.name,...x})});break
+   case 'revokeApps':ok=await dialog('撤销设备访问',hint('将撤销 '+u.name+' 的所有 WebDAV 令牌与 SFTP 设备公钥。网页登录保留。','warning'),{danger:true,ok:'撤销授权',submit:x=>save(act,{name:u.name,...x})});break
    case 'resetPassword':case 'clearMFA':
     ok=await dialog(act==='clearMFA'?'重置双因素验证':'重置登录密码',
      hint('将为 '+u.name+' 重置凭据，并撤销该账户的全部登录会话和 WebDAV 令牌。','warning')+(act==='resetPassword'?strongField('新密码'):''),
@@ -155,13 +162,6 @@ export async function policy(w,params={}){
  if(params.path)await rule(params.path)
 }
 
-const prefs={coast:'夏日海岸',dusk:'暮色海岸',plain:'柔和渐变'}
-export function applyPrefs(){
- const name=localStorage.getItem('wallpaper')||'coast'
- document.body.classList.toggle('dusk',name==='dusk')
- document.body.classList.toggle('plain',name==='plain')
- document.body.classList.toggle('no-shortcuts',localStorage.getItem('showShortcuts')==='no')
-}
 const setting=(ico,t,copy,button)=>`<div class="setting"><span class="mini-icon">${icon(ico,18)}</span><div class="grow"><strong>${esc(t)}</strong><p>${esc(copy)}</p></div><div class="toolbar">${button}</div></div>`
 
 async function secret(title,text,description,filename=''){
@@ -174,9 +174,11 @@ async function secret(title,text,description,filename=''){
 }
 
 export async function settings(w,params={}){
- let tab=params.tab||'account',delivery=await api('notifications')
+ let tab=params.tab||'account',delivery=await api('notifications'),stopTheme
+ w.clean.push(()=>stopTheme?.())
  const sections={account:['user','账户安全'],notifications:['bell','邮箱与推送'],dav:['folders','WebDAV'],desktop:['grid','桌面外观'],about:['info','关于系统']}
  function draw(){
+  stopTheme?.();stopTheme=null
   const me=state.me
   const nav=Object.entries(sections).map(([k,[i,l]])=>`<button class="${tab===k?'active':''}" data-act="nav" data-tab="${k}">${icon(i,17)}${l}</button>`).join('')
   const url=location.origin+'/dav/'
@@ -186,7 +188,7 @@ export async function settings(w,params={}){
     html=`<div class="card"><div class="line">${avatar(54)}<div class="grow"><h2>${esc(me.user)}</h2><p>${roleName(me.role)} · ${esc(state.overview?.host)}</p></div>${action('更换头像','avatar','edit','compact')}</div></div>
      ${demo()&&me.user==='alice'?hint('演示主账户免密码，仅其他测试账户可修改密码和动态口令。'):''}
      <div class="card settings-list">
-     ${setting('key','登录密码','更新后会注销其他设备并撤销 WebDAV 令牌。',action('修改','password','','compact'))}
+     ${setting('key','登录密码','更新后会注销其他设备并撤销 WebDAV 与 SFTP 授权。',action('修改','password','','compact'))}
      ${me.ssh?setting('terminal','SSH 与 sudo',me.separateSSH?'使用独立密码。修改网页密码时可恢复共用。':'默认与网页登录密码同步。',action('配置','ssh','','compact')):''}
      ${setting('mail','邮箱',delivery.profile.mail.email||'还未绑定邮箱',action('管理','nav','','compact','data-tab="notifications"'))}
      ${setting('shield','二步验证',me.emailOTP?'已启用邮箱验证码':me.mfa?'已启用 TOTP 身份验证器':'可选 TOTP 或邮箱验证码，提供一次性恢复码。',me.mfa?action('停用','disableMFA','','compact'):action('身份验证器','mfa','','compact')+action('邮箱','enableMail','','compact'))}
@@ -211,10 +213,7 @@ export async function settings(w,params={}){
      ${demo()?hint('演示地址仅供本机测试。正式环境使用 HTTPS，请先核对证书指纹。','warning'):hint('令牌持有人可以访问已授权文件。请通过已验证的 HTTPS 网络使用，丢失后立即撤销。','warning')}`
     break
    case 'desktop':
-    html=`<div class="grid3 themes">${Object.entries(prefs).map(([k,n])=>`<button class="swatch ${k} ${(localStorage.getItem('wallpaper')||'coast')===k?'chosen':''}" data-act="wallpaper" data-name="${k}"><span></span>${esc(n)}</button>`).join('')}</div>
-    <div class="card settings-list">${setting('grid','桌面快捷方式','仅在当前浏览器保存。',check('显示','show',localStorage.getItem('showShortcuts')!=='no'))}
-    ${setting('vm','显示桌面','最小化所有窗口。',action('显示桌面','home','','compact'))}</div>
-    ${hint('双击标题栏切换最大化，拖动标题栏移动窗口，拖动窗口右下角调整大小。Alt + M 最小化，Alt + 空格打开应用。')}`
+    html='<div class="theme-editor"></div>'
     break
    default:
     html=`<div class="card"><div class="about"><img src="/logo.svg" alt=""><h2>作死Nas</h2><p>v${esc(me.version)} · MIT License</p></div>
@@ -223,8 +222,7 @@ export async function settings(w,params={}){
      ${hint('请定期验证独立备份，限制管理端口的网络访问范围。错误操作、恶意删除和整机故障都可能造成数据丢失。','warning')}`
   }
   w.html(`<div class="split preferences"><aside class="nav">${nav}</aside><div class="page"><h2>${sections[tab][1]}</h2>${html}</div></div>`)
-  const show=$('[name=show]',w.body)
-  if(show)show.onchange=()=>{localStorage.setItem('showShortcuts',show.checked?'yes':'no');applyPrefs()}
+  if(tab==='desktop'&&!w.closed)stopTheme=themeEditor($('.theme-editor',w.body))
  }
  const update=async(action,x)=>{
   const result=await api('account',{action,...x})
@@ -243,7 +241,6 @@ export async function settings(w,params={}){
   if(act==='logout')return signOut()
   if(act==='home')return openApp('home')
   if(act==='url')return copyText(location.origin+'/dav/')
-  if(act==='wallpaper'){localStorage.setItem('wallpaper',b.dataset.name);applyPrefs();draw();return}
   let result
   if(act==='enableMail'){
    if(!delivery.profile.mail.email){tab='notifications';draw();notice('请先验证收件邮箱');return}

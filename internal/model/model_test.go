@@ -139,20 +139,18 @@ func TestParentBrowseOnlyAndInheritedDenial(t *testing.T) {
 	}
 }
 
-func TestImportReadOnlyPolicy(t *testing.T) {
+func TestRejectUnknownRoleOnOpen(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "policy.json")
 	pw := secure.Password{Sum: secure.Random(32), Salt: secure.Random(16), Iterations: 600000}
-	d := State{Schema: 1, Users: map[string]Account{"adm": {Role: "admin", Revision: 1, Password: pw}, "readonly": {Role: "observer", Revision: 1, Password: pw}}, Plugins: map[string]Grant{}, Rules: []Rule{{Subject: "user:readonly", Path: "/", Allow: All}}}
+	d := State{Schema: 1, Users: map[string]Account{"adm": {Role: "admin", Revision: 1, Password: pw}, "readonly": {Role: "unrecognized", Revision: 1, Password: pw}}, Plugins: map[string]Grant{}, Rules: []Rule{{Subject: "user:readonly", Path: "/", Allow: All}}}
 	if err := secure.Save(file, d); err != nil {
 		t.Fatal(err)
 	}
-	for range 2 {
-		s, err := Open(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if s.Snapshot().Users["readonly"].Role != "member" || s.Snapshot().Rights("readonly", "/local") != Browse|Read {
-			t.Fatal("legacy account gained permissions")
-		}
+	if _, err := Open(file); err == nil {
+		t.Fatal("unknown role accepted")
+	}
+	var raw State
+	if e := secure.Load(file, &raw); e != nil || raw.Users["readonly"].Role != "unrecognized" {
+		t.Fatal("invalid policy rewritten")
 	}
 }

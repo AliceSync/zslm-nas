@@ -11,7 +11,7 @@ func TestMaintenanceAlerts(t *testing.T) {
 	var m maintenanceAlerts
 	good := appliance.Status{Managed: true, Enrolled: true, TrustedSources: true, RootLocked: true, Timer: "active", Settings: appliance.Default()}
 	good.Settings.Proxy = "http://do-not-send.invalid:3128"
-	good.SSH = "gna-private"
+	good.SSH = "private"
 	m.record(good)
 	if len(m.appendTo(nil)) != 0 {
 		t.Fatal("unexpected warning")

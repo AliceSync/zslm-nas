@@ -1,7 +1,6 @@
 package appliance
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -16,7 +15,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/AliceSync/zslm-nas/internal/model"
 	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
@@ -33,29 +31,9 @@ type identity struct {
 	Key     string
 }
 
-// Never take ownership of an existing Debian user with the same short name.
-func Login(user string) string {
-	if !model.Name(user) || user == "root" {
-		return ""
-	}
-	if len(user) > 27 {
-		user = user[:10] + "-" + secure.Digest(user)[:16]
-	}
-	return "gna-" + user
-}
-func validKey(k string) (string, error) {
-	if k == "" {
-		return "", nil
-	}
-	parts := strings.Fields(strings.TrimSpace(k))
-	if len(parts) >= 2 && parts[0] == "ssh-ed25519" && len(k) <= 512 && !strings.ContainsAny(k, "\r\n\x00") {
-		body, e := base64.StdEncoding.Strict().DecodeString(parts[1])
-		if e == nil && len(body) == 51 && bytes.Equal(body[:19], []byte("\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20")) && !bytes.Equal(body[19:], make([]byte, 32)) {
-			return "ssh-ed25519 " + parts[1], nil
-		}
-	}
-	return "", errors.New("只接受一条无选项的 OpenSSH Ed25519 公钥")
-}
+func validKey(k string) (string, error) { return secure.PublicKey(k) }
+
+func (m *Engine) HostFingerprint() string { return m.hostFingerprint() }
 
 // hostFingerprint reads only OpenSSH's public Ed25519 key. It is a hint for
 // verification on a second channel, never a reason to trust an unknown key.
@@ -250,8 +228,8 @@ func (m *Engine) identity(ctx context.Context, r Request) error {
 	}
 	if id.UID == 0 {
 		home := "/home/" + id.Name
-		if _, e = os.Lstat(m.path(home)); !errors.Is(e, os.ErrNotExist) {
-			return errIdentity
+		if e = m.vacant(ctx, id.Name); e != nil {
+			return e
 		}
 		_, e = m.quick(ctx, "/usr/sbin/useradd", "--create-home", "--user-group", "--home-dir", home, "--shell", noLogin, "--comment", "ZslmNAS-"+id.Name, "--expiredate", "1970-01-02", "-K", "UMASK=077", id.Name)
 		if e != nil {

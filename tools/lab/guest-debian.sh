@@ -59,6 +59,19 @@ grep -q 'package digest mismatch' failed || { cat failed; exit 1; }
 (cd /etc/ssh; sha256sum --strict -c /root/lab/ssh-before)
 [[ ! -e /etc/zslm-nas && ! -e /usr/bin/zslm-nas && ! -e /var/backups/zslm-nas-before-install ]]
 echo 'PASS  wrong package digest, original SSH and APT files unchanged'
+# A local getty template may belong to the operator. Reject it before
+# touching the machine, including when it is a link to another policy.
+getty=/etc/systemd/system/getty@.service.d/zslm-nas.conf
+mkdir -p "${getty%/*}"
+ln -s /dev/null "$getty"
+if ./install.sh --dedicated ./zslm-nas.deb "$digest" 2>failed; then exit 1; fi
+grep -q 'unexpected local policy .*getty@' failed || { cat failed; exit 1; }
+(cd /etc/apt; sha256sum --strict -c /root/lab/apt-before)
+(cd /etc/ssh; sha256sum --strict -c /root/lab/ssh-before)
+[[ ! -e /etc/zslm-nas && ! -e /usr/bin/zslm-nas && ! -e /var/backups/zslm-nas-before-install ]]
+[[ $(readlink "$getty") == /dev/null ]]
+unlink "$getty"
+echo 'PASS  conflicting getty template preserved before conversion'
 # Conflicting local storage policy must stop conversion before any changes.
 guard=/etc/systemd/system-generators/zfs-mount-generator
 mkdir -p /etc/systemd/system-generators
@@ -72,6 +85,11 @@ grep -q 'check existing ZFS generator' failed || { cat failed; exit 1; }
 unlink "$guard"
 echo 'PASS  conflicting ZFS generator blocked before conversion'
 ./install.sh --dedicated ./zslm-nas.deb "$digest"
+[[ $(readlink "$getty") == /usr/lib/zslm-nas/getty.conf ]]
+for tty in tty1 tty2; do
+    cmd=$(systemctl show "getty@$tty.service" -p ExecStart --value)
+    [[ $cmd == *agetty* && $cmd != *--noclear* ]]
+done
 test "$(readlink /etc/systemd/system-generators/zfs-mount-generator)" = /dev/null
 for unit in zfs-import-cache zfs-import-scan zfs-mount zfs-mount@ zfs-share; do
     policy=/etc/systemd/system/$unit.service.d/90-zslm-nas.conf
@@ -82,13 +100,20 @@ done
 echo 'PASS  ZFS managed import policy'
 test -z "$(dpkg --audit)"
 runuser -u nobody -- /usr/lib/zslm-nas/preflight
-for unit in zslm-nas-agent.service zslm-nas.service zslm-nas-link.service ssh.service zslm-nas-maintain.timer; do
+for unit in zslm-nas-agent.service zslm-nas.service zslm-nas-link.service zslm-nas-display.service \
+    zslm-nas-fetch.service ssh.service zslm-nas-maintain.timer; do
     systemctl is-enabled --quiet "$unit"
     systemctl is-active --quiet "$unit"
 done
 for timer in apt-daily.timer apt-daily-upgrade.timer; do
     [[ $(systemctl is-enabled "$timer") == disabled ]]
 done
+! systemctl is-enabled --quiet zslm-nas-sftp.service || exit 1
+! systemctl is-active --quiet zslm-nas-sftp.service || exit 1
+test "$(systemctl show -p User --value zslm-nas-fetch)" = zslm-nas-fetch
+test -x /usr/bin/zslm-nas
+test -f /usr/lib/zslm-nas/sftp.conf
+test "$(for account in zslm-nas zslm-nas-fetch zslm-nas-sftp zslm-nas-sftp-key; do id -u "$account"; done | sort -un | wc -l)" -eq 4
 test -s /usr/share/doc/zslm-nas/DEBIAN-PACKAGES
 (cd /var/backups/zslm-nas-before-install; sha256sum --strict -c /root/lab/apt-before /root/lab/ssh-before)
 test ! -e /etc/apt/sources.list
@@ -106,7 +131,13 @@ cert=/var/lib/zslm-nas/cert.pem
 for i in {1..90}; do [[ -s $cert && -s $issue ]] && break; sleep 1; done
 fp=$(openssl x509 -in "$cert" -noout -sha256 -fingerprint | cut -d= -f2 | tr -d :)
 [[ $fp =~ ^[0-9A-F]{64}$ ]]
+# The independent TTY service can display a provisional banner before Web starts.
+for i in {1..30}; do
+    if grep -Fq "$fp" "$issue" && grep -Fq 'First setup' "$issue"; then break; fi
+    sleep 1
+done
 grep -Fq "$fp" "$issue"
+grep -Fq 'ZSLM NAS' "$issue"
 grep -Fq 'First setup' "$issue"
 printf 'GET /api/session HTTP/1.1\r\nHost: localhost\r\nX-ZSLM-NAS: 1\r\nConnection: close\r\n\r\n' |
     timeout 30 openssl s_client -quiet -connect 127.0.0.1:443 -servername localhost \

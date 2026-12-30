@@ -38,16 +38,18 @@ const (
 )
 
 type FS struct {
-	changes     atomic.Uint32
-	base        string
-	store       *model.Store
-	mu          sync.RWMutex
-	slots       chan struct{}
-	stageMu     sync.Mutex
-	prepared    map[string]os.FileInfo
-	watches     map[*TreeWatch]struct{}
-	purging     map[string]bool
-	checkVolume func(string, *os.File) error
+	dirVersions        map[string]uint64
+	dirEpoch, dirFloor uint64
+	changes            atomic.Uint32
+	base               string
+	store              *model.Store
+	mu                 sync.RWMutex
+	slots              chan struct{}
+	stageMu            sync.Mutex
+	prepared           map[string]os.FileInfo
+	watches            map[*TreeWatch]struct{}
+	purging            map[string]bool
+	checkVolume        func(string, *os.File) error
 }
 
 // ChangeID is a volatile content-directory cache invalidation counter.
@@ -76,13 +78,17 @@ type Entry struct {
 	Free     int64        `json:"free,omitempty"`
 }
 
-func info(who, p string, f *os.File, s *model.State) (Entry, error) {
+func (fs *FS) info(who, p string, f *os.File, s *model.State) (Entry, error) {
 	fi, err := f.Stat()
 	if err != nil {
 		return Entry{}, err
 	}
 	st := fi.Sys().(*syscall.Stat_t)
-	return Entry{Name: path.Base(p), Path: p, Dir: fi.IsDir(), Size: fi.Size(), Modified: fi.ModTime(), ETag: fmt.Sprintf("%x-%x-%x-%x", st.Dev, st.Ino, fi.Size(), fi.ModTime().UnixNano()), Rights: s.Rights(who, p)}, nil
+	tag := fmt.Sprintf("%x-%x-%x-%x", st.Dev, st.Ino, fi.Size(), fi.ModTime().UnixNano())
+	if fi.IsDir() {
+		tag += fmt.Sprintf("-%x", max(fs.dirFloor, fs.dirVersions[p]))
+	}
+	return Entry{Name: path.Base(p), Path: p, Dir: fi.IsDir(), Size: fi.Size(), Modified: fi.ModTime(), ETag: tag, Rights: s.Rights(who, p)}, nil
 }
 
 func split(p string) (string, string) {
@@ -136,7 +142,7 @@ func (fs *FS) stat(who, p string, s *model.State) (Entry, error) {
 		return Entry{}, e
 	}
 	defer f.Close()
-	i, e := info(who, p, f, s)
+	i, e := fs.info(who, p, f, s)
 	if e == nil && path.Dir(p) == "/" {
 		i.Total, i.Free, e = available(f)
 	}
@@ -160,7 +166,7 @@ func (fs *FS) Read(who, p string) (*os.File, Entry, error) {
 	if e != nil {
 		return nil, Entry{}, e
 	}
-	i, e := info(who, p, f, s)
+	i, e := fs.info(who, p, f, s)
 	if e == nil && i.Dir {
 		e = ErrPath
 	}
@@ -195,10 +201,14 @@ func canCreate(s *model.State, who, p string) bool {
 	return validTarget(p) && s.Can(who, path.Dir(p), model.Browse|model.Create) && s.Can(who, p, model.Create)
 }
 
-func (fs *FS) Mkdir(who, p string) error {
+func (fs *FS) Mkdir(who, p string) error { return fs.MkdirAuthorized(who, p, nil) }
+
+// MkdirAuthorized revalidates a scoped device credential under the same
+// mutation lock used to register and revoke folder grants.
+func (fs *FS) MkdirAuthorized(who, p string, authorize func() bool) error {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
-	if !canCreate(fs.store.Snapshot(), who, p) {
+	if !canCreate(fs.store.Snapshot(), who, p) || authorize != nil && !authorize() {
 		return os.ErrPermission
 	}
 	d, err := fs.open(path.Dir(p), true)

@@ -2,9 +2,9 @@
 .welcome.enroll{width:min(590px,100%);display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px 16px;box-shadow:0 22px 84px #104e9159;flex-shrink:0}
 .enroll>:not(.field),.enroll>label:first-of-type{grid-column:1/-1}
 .enroll-sub{display:flex;align-items:center;gap:7px;color:var(--blue2);font-weight:650;font-size:13px;border-top:1px solid #d8e6f3;padding-top:12px;margin-top:4px}
-.enroll .login-logo{justify-content:flex-start;font-size:21px}
+.enroll .login-logo{justify-content:center;font-size:21px}
 .enroll .login-logo img{width:32px}
-.enroll h1,.enroll p{text-align:left}
+.enroll h1,.enroll p{text-align:center}
 .enroll .field input{width:100%}
 .enroll .btn{margin-top:4px}
 .selectable,.app-text,.mono-note{user-select:text;-webkit-user-select:text;overflow-wrap:anywhere}

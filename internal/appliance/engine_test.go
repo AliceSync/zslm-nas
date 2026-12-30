@@ -36,19 +36,21 @@ func harness(t *testing.T) *testMachine {
 			return "", errors.New("expected failure")
 		}
 		switch path {
+		case getent:
+			return "", errNoEntry
 		case "/usr/sbin/sshd":
 			return "permitrootlogin no\ndenyusers root\nallowgroups zslm-nas-admin", nil
 		case "/usr/sbin/useradd":
 			if !slices.Contains(args, noLogin) || !slices.Contains(args, "1970-01-02") {
 				t.Fatal("account starts open")
 			}
-			return "", os.WriteFile(m.path("/etc/passwd"), []byte("gna-rin:x:1100:1100:ZslmNAS-gna-rin:/home/gna-rin:/usr/sbin/nologin\n"), 0644)
+			return "", os.WriteFile(m.path("/etc/passwd"), []byte("rin:x:1100:1100:ZslmNAS-rin:/home/rin:/usr/sbin/nologin\n"), 0644)
 		case "/usr/sbin/usermod":
 			sh := "/bin/bash"
 			if slices.Contains(args, "--lock") {
 				sh = noLogin
 			}
-			return "", os.WriteFile(m.path("/etc/passwd"), []byte("gna-rin:x:1100:1100:ZslmNAS-gna-rin:/home/gna-rin:"+sh+"\n"), 0644)
+			return "", os.WriteFile(m.path("/etc/passwd"), []byte("rin:x:1100:1100:ZslmNAS-rin:/home/rin:"+sh+"\n"), 0644)
 		case "/usr/sbin/chpasswd":
 			b, _ := io.ReadAll(input)
 			m.stdin = string(b)
@@ -84,7 +86,7 @@ func harness(t *testing.T) *testMachine {
 func TestManagedAdminLifecycle(t *testing.T) {
 	m := harness(t)
 	long := strings.Repeat("x", 31)
-	if len(Login(long)) > 31 || Login(long) == Login(long[:29]) || Login("root") != "" || Login("rin") != "gna-rin" || Login("../evil") != "" {
+	if len(Login(long)) > 31 || Login(long) == Login(long[:29]) || Login("root") != "" || Login("rin") != "rin" || Login("../evil") != "" {
 		t.Fatal("login mapping")
 	}
 	r := Request{User: "rin", Action: "activate", Secret: "independent correct password"}
@@ -100,7 +102,7 @@ func TestManagedAdminLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	id, err := m.lookup("rin")
-	if err != nil || !id.Enabled || id.Key != key || id.UID != 1100 || m.stdin != "gna-rin:"+r.Secret+"\n" {
+	if err != nil || !id.Enabled || id.Key != key || id.UID != 1100 || m.stdin != "rin:"+r.Secret+"\n" {
 		t.Fatal(id, err)
 	}
 	for _, cmd := range m.calls {
@@ -108,7 +110,7 @@ func TestManagedAdminLifecycle(t *testing.T) {
 			t.Fatal("plaintext password in argv")
 		}
 	}
-	raw, _ := os.ReadFile(m.idFile("gna-rin"))
+	raw, _ := os.ReadFile(m.idFile("rin"))
 	if strings.Contains(string(raw), r.Secret) {
 		t.Fatal("password persisted")
 	}
@@ -118,7 +120,7 @@ func TestManagedAdminLifecycle(t *testing.T) {
 	if id, e := m.lookup("rin"); e != nil || id.Enabled || id.Key != "" {
 		t.Error(id, e)
 	}
-	if _, e := os.Stat(m.path("/etc/zslm-nas/keys/gna-rin")); !errors.Is(e, os.ErrNotExist) {
+	if _, e := os.Stat(m.path("/etc/zslm-nas/keys/rin")); !errors.Is(e, os.ErrNotExist) {
 		t.Fatal(e)
 	}
 	if err = m.identity(t.Context(), r); err != nil {
@@ -131,7 +133,7 @@ func TestAdminRefusalBeforeModification(t *testing.T) {
 		req := Request{Action: "activate", User: "rin", Secret: "valid password value"}
 		switch x {
 		case "foreign":
-			os.WriteFile(m.path("/etc/passwd"), []byte("gna-rin:x:1000:1000::/home/gna-rin:/bin/bash\n"), 0644)
+			os.WriteFile(m.path("/etc/passwd"), []byte("rin:x:1000:1000::/home/rin:/bin/bash\n"), 0644)
 		case "root-policy":
 			os.WriteFile(m.path("/etc/ssh/sshd_config"), []byte("# ZSLM NAS managed sshd v1\nMatch all\nPermitRootLogin yes"), 0644)
 		case "password":

@@ -254,6 +254,7 @@ func (m *Machine) zfsCheck(ctx context.Context, v Volume, disks []Disk) (string,
 		return "UNKNOWN", e
 	}
 	state, ok := zfsStatus(string(raw), v, disks)
+	m.scans.Store(v.UUID, scanSummary(string(raw)))
 	if !ok {
 		return state, errors.New("ZFS 存储池降级或成员不匹配，拒绝写入")
 	}

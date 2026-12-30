@@ -79,6 +79,21 @@ func TestNoNetworkCallbackUnderVaultLock(t *testing.T) {
 		t.Fatal("accepted mixed directory", e, n)
 	}
 }
+func TestDirectoryVersionIndependentOfTimestamp(t *testing.T) {
+	fs := setup(t)
+	dir := filepath.Join(fs.base, "one", "data")
+	before, e := fs.Stat("bob", "/one")
+	if e != nil {
+		t.Fatal(e)
+	}
+	ok(t, fs.Mkdir("bob", "/one/added"))
+	ok(t, os.Chtimes(dir, before.Modified, before.Modified))
+	after, e := fs.Stat("bob", "/one")
+	if e != nil || after.ETag == before.ETag {
+		t.Fatalf("stale tag %q: %v", after.ETag, e)
+	}
+}
+
 func TestLargeDirectory(t *testing.T) {
 	if testing.Short() {
 		t.Skip("large directory")

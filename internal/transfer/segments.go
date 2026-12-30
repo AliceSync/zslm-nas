@@ -38,7 +38,7 @@ func fetchPart(ctx context.Context, c *http.Client, raw string, offset, end int6
 	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		resp.Body.Close()
-		return nil, errors.New("服务器返回跳转，已阻止跳转，请使用最终直链")
+		return nil, errRedirect
 	}
 	if enc := resp.Header.Get("Content-Encoding"); enc != "" && enc != "identity" {
 		resp.Body.Close()

@@ -30,7 +30,8 @@ install -dm755 "$docs" "$root/usr/lib/zslm-nas"
     printf '\nGo standard library, runtime and bundled Go subrepositories\n\n'
     cat packaging/GO-LICENSE
 } >"$docs/copyright"
-install -m644 packaging/tty1.conf "$root/usr/lib/zslm-nas/tty1.conf"
+install -m644 packaging/sftp.conf "$root/usr/lib/zslm-nas/sftp.conf"
+install -m644 packaging/tty1.conf "$root/usr/lib/zslm-nas/getty.conf"
 install -m755 scripts/preflight.sh "$root/usr/lib/zslm-nas/preflight"
 for doc in README.md LICENSE SECURITY.md CONTRIBUTING.md website/README.md cloud/README.md packaging/GO-LICENSE scripts/install.sh scripts/make-image.sh scripts/preflight.sh docs/*.md docs/images/*.png; do
     install -Dm644 "$doc" "$docs/$doc"

@@ -29,12 +29,15 @@ LAB = ROOT/"tools/lab"
 helpers = runpy.run_path(str(LAB/"smoke-cloud.py"))
 require = helpers["require"]
 LOCAL = "127.0.0.1"
+_DATA_GIB = os.environ.get("ZSLMNAS_VM_DATA_GIB", "20")
+require(re.fullmatch(r"[2-9]|1[0-9]|20", _DATA_GIB), "ZSLMNAS_VM_DATA_GIB must be 2..20")
+DATA_GIB = int(_DATA_GIB)
 
 
 def available_ports():
     with contextlib.ExitStack() as stack:
         ports = []
-        for _ in range(4):
+        for _ in range(5):
             s = stack.enter_context(socket.socket())
             s.bind((LOCAL, 0))
             ports.append(s.getsockname()[1])
@@ -65,12 +68,12 @@ class Guest:
         state = self.api("login", dict(user=self.user, password=self.password))
         self.csrf = state["csrf"]
         require(state["role"] == "admin" and not state.get("separateSSH") and
-                state["ssh"] == "gna-"+self.user, "wrong administrator identity")
+                state["ssh"] == self.user, "wrong administrator identity")
 
     def live(self):
         require(self.child.poll() is None and self.ssh[-1].endswith("@"+LOCAL), "private guest exited")
 
-    def api(self, path, payload=None, expected=200, port=None, raw=False):
+    def api(self, path, payload=None, expected=200, port=None, raw=False, watch=None):
         self.live()
         port = port or self.port
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -82,6 +85,8 @@ class Guest:
             require(hashlib.sha256(c.sock.getpeercert(True)).hexdigest() == self.pin, "guest pin changed")
             headers = {"Origin": "https://"+LOCAL+":"+str(port), "X-ZSLM-NAS": "1",
                        "Cookie": self.cookie, "X-CSRF-Token": self.csrf, "Content-Type": "application/json"}
+            if watch:
+                headers = {"X-ZSLM-Reboot": watch}
             if isinstance(payload, bytes):
                 method = "PUT"
                 headers["Content-Type"] = "application/octet-stream"
@@ -148,10 +153,10 @@ class Guest:
         self.sudo(check+"""
 systemctl stop zslm-nas.service zslm-nas-agent.service
 dpkg -i zslm-nas-upgrade.deb
-for unit in zslm-nas.service zslm-nas-agent.service zslm-nas-link.service; do
+for unit in zslm-nas.service zslm-nas-agent.service zslm-nas-link.service zslm-nas-fetch.service; do
     test "$(systemctl show -p ActiveState --value "$unit")" = inactive
 done
-systemctl start zslm-nas-agent.service zslm-nas.service zslm-nas-link.service
+systemctl start zslm-nas-agent.service zslm-nas.service zslm-nas-link.service zslm-nas-fetch.service
 """)
         self.wait_web()
         require(self.api("content?path="+path, raw=True) == data, "stopped upgrade lost data")
@@ -160,7 +165,7 @@ systemctl start zslm-nas-agent.service zslm-nas.service zslm-nas-link.service
 dpkg --remove zslm-nas
 test ! -e /usr/bin/zslm-nas
 test ! -e /run/issue.d/50-zslm-nas.issue
-test ! -L /etc/systemd/system/getty@tty1.service.d/zslm-nas.conf
+test ! -L /etc/systemd/system/getty@.service.d/zslm-nas.conf
 test ! -e /etc/systemd/system/ssh.service.d/zslm-nas.conf
 test -s /var/lib/zslm-nas/policy.json
 test -s /srv/zslm-nas/local/data/keep.txt
@@ -179,11 +184,11 @@ done
         self.sudo(check+"""
 dpkg -i zslm-nas-upgrade.deb
 test -z "$(dpkg --audit)"
-for unit in zslm-nas-agent.service zslm-nas.service zslm-nas-link.service zslm-nas-maintain.timer; do
+for unit in zslm-nas-agent.service zslm-nas.service zslm-nas-link.service zslm-nas-fetch.service zslm-nas-maintain.timer; do
     systemctl is-enabled --quiet "$unit"
     systemctl is-active --quiet "$unit"
 done
-test -L /etc/systemd/system/getty@tty1.service.d/zslm-nas.conf
+test -L /etc/systemd/system/getty@.service.d/zslm-nas.conf
 test -s /etc/systemd/system/ssh.service.d/zslm-nas.conf
 """)
         self.wait_web()
@@ -213,7 +218,7 @@ test -s /etc/systemd/system/ssh.service.d/zslm-nas.conf
         device = {d["name"]: d for d in inv["disks"]}
         serials = {"vd"+letter: f"ZSLMNAS-DATA-{n}" for n, letter in enumerate("abcdefghij", 1)}
         require(all(k in serials and device[k]["serial"] == serials[k] and
-                    device[k]["size"] == 20*2**30 and not device[k].get("blocked") for k in disks),
+                    device[k]["size"] == DATA_GIB*2**30 and not device[k].get("blocked") for k in disks),
                 "not an idle QEMU test disk")
         plan = self.host("plan", name=name, level=level, disks=disks)["plan"]
         require([d["name"] for d in plan["disks"]] == disks and plan["level"] == level
@@ -243,7 +248,7 @@ test -s /etc/systemd/system/ssh.service.d/zslm-nas.conf
         # Offer just this guest's current password, once, to the already
         # pinned SSH endpoint. Never expose it in argv, the environment or a file.
         self.live()
-        require(self.ssh[-1] == "gna-"+self.user+"@"+LOCAL and self.user != "root", "unknown SSH user")
+        require(self.ssh[-1] == self.user+"@"+LOCAL and self.user != "root", "unknown SSH user")
         args = [self.ssh[0], "-o", "BatchMode=no", "-o", "PreferredAuthentications=password",
                 "-o", "PubkeyAuthentication=no", "-o", "NumberOfPasswordPrompts=1", *self.ssh[1:], "id -un"]
         with tempfile.TemporaryDirectory(prefix="ask-") as tmp:
@@ -260,7 +265,7 @@ test -s /etc/systemd/system/ssh.service.d/zslm-nas.conf
                                         check=True, timeout=60, text=True)
             finally:
                 os.close(fd)
-            require(result.stdout.strip() == "gna-"+self.user, "unexpected SSH identity")
+            require(result.stdout.strip() == self.user, "unexpected SSH identity")
 
     def verify_identity(self):
         def change(shared=False):
@@ -330,7 +335,11 @@ test -s /etc/systemd/system/ssh.service.d/zslm-nas.conf
         timer = self.sudo("systemctl show -p TimersCalendar --value zslm-nas-maintain.timer")
         require("02:15:00" in timer and "Mon,Fri" in timer, "systemd timer not applied")
         self.api("system", dict(action="settings", settings=dict(mode="off")))
-        print("OK login banner, system timer, enrolled admin and signed source policy")
+        control = self.inventory()["diskControls"]
+        require(all(d.get("blocked") and not d.get("token") for d in control.values()),
+                "non-ATA disks should not allow standby")
+        self.host("disk-settings", 400, name="nvme0n1", token="fake", standby={"minutes": 30, "timeout": 15})
+        print("OK login banner, system timer, enrolled admin, signed sources and OS disk guard")
 
     def healthy(self, recovering=False, name="mirror", devices=("vda", "vdb")):
         inv = self.inventory()
@@ -438,6 +447,14 @@ test -s /etc/systemd/system/ssh.service.d/zslm-nas.conf
         self.create("mirror", "1", ["vda", "vdb"])
         a = wait_for(self.healthy, "RAID resync", 1800)
         name, data = self.sample("mirror")
+        key = dict(name="mirror", token=a["uuid"])
+        self.host("pool-maintenance", 400, name="mirror", token="old", action="check")
+        self.host("pool-maintenance", 400, action="repair", confirm="REPAIR mirror", **key)
+        self.host("pool-maintenance", action="check", **key)
+        checked = wait_for(self.healthy, "MD consistency check", 1800)
+        require(checked["mismatch"] == 0 and self.api("content?path="+name, raw=True) == data,
+                "MD consistency check affected data or reported inconsistent sectors")
+        print("OK live MD check, stale UUID and unauthorized repair rejected")
         dev = a["device"]
         require(re.fullmatch(r"md[0-9]+", dev) and re.fullmatch(r"[0-9a-f-]{36}", a["uuid"]),
                 "unexpected array identity")
@@ -450,6 +467,7 @@ test -s /etc/systemd/system/ssh.service.d/zslm-nas.conf
         self.sudo(guard+f'test -e /sys/block/{dev}/slaves/vdb; '
                   f'/usr/sbin/mdadm --manage /dev/{dev} --fail /dev/vdb')
         wait_for(lambda: self.pool("mirror").get("protection"), "persistent degradation protection", 90)
+        self.host("pool-maintenance", 400, action="check", **key)
         require(not self.pool("mirror")["mounted"], "degraded pool still public")
         self.api("files?path=/mirror/unsafe", b"blocked", (400, 403, 404, 409))
         self.host("mount", 400, name="mirror")
@@ -558,6 +576,44 @@ test "$(zpool get -H -o value health zslm_mirror)" = ONLINE
         require(self.api("content?path="+name, raw=True) == data, "ZFS recovery lost data")
         print("OK online ZFS member, resilver, manual recovery and readback")
 
+    def test_standby(self):
+        wait_for(lambda: not self.inventory()["health"]["running"], "initial SMART sampling")
+        info = self.inventory()
+        disk = next(x for x in info["disks"] if x.get("serial") == "ZSLMNAS-DATA-1")
+        system = next(x for x in info["disks"] if x.get("serial") == "ZSLMNAS-QEMU-01")
+        rules = info["diskControls"]
+        control = rules[disk["name"]]
+        require(disk.get("ata") and disk.get("rotational") and control.get("token"),
+                "missing SATA support on emulated disk: "+str(control))
+        require(not rules[system["name"]].get("token"), "boot drive exposed")
+        name = disk["name"]
+        key = dict(name=name, token=control["token"])
+        policy = dict(minutes=5, timeout=15)
+        self.host("disk-settings", 400, name=system["name"], token=control["token"], standby=policy)
+        self.host("disk-settings", 400, name=name, token="stale", standby=policy)
+        self.host("disk-settings", 400, **key, standby=dict(minutes=21, timeout=15))
+        self.host("disk-test", 400, **key, action="unknown")
+        result = self.host("disk-settings", (200, 400), **key, standby=policy)
+        if result.get("error"):
+            require("硬盘拒绝命令" in result["error"] and not self.inventory()["diskControls"][name].get("policy"),
+                    "unexpected standby request failure: "+result["error"])
+            print("OK system/identity/time guards, emulated firmware rejected timer, no false saved policy")
+            return
+        require(self.inventory()["diskControls"][name]["policy"] == policy, "standby not saved")
+        self.cold_boot()
+
+        def applied():
+            current = self.inventory()
+            device = next(x for x in current["disks"] if x.get("serial") == "ZSLMNAS-DATA-1")
+            c = current["diskControls"][device["name"]]
+            return c.get("policy") == policy and "命令已接受" in c.get("status", "") and not current["health"]["running"]
+
+        wait_for(applied, "reapplied ATA policy", 140)
+        key["token"] = self.inventory()["diskControls"][name]["token"]
+        self.host("disk-settings", **key, standby=dict(minutes=0, timeout=10))
+        require(self.inventory()["diskControls"][name]["policy"]["minutes"] == 0, "disable failed")
+        print("PASS  emulated SATA timer, blocked boot disk and stale identity, cold boot and disable")
+
     def test_zfs(self, archive, manifest, binary):
         print("Building OpenZFS through the review and maintenance engine in the VM. DKMS may be slow.", flush=True)
         self.packages(archive, manifest, binary, zfs=True)
@@ -586,6 +642,13 @@ test "$(zpool get -H -o value health zslm_mirror)" = ONLINE
         require(v["uuid"].isdigit() and v["fsid"].isdigit(), "invalid saved GUID")
         guard = ('test "$(zpool get -H -p -o value guid zslm_mirror)" = '+v["uuid"]+'; '
                  'test "$(zfs get -H -p -o value guid zslm_mirror)" = '+v["fsid"]+'; ')
+        wait_for(lambda: self.inventory()["maintenance"]["mirror"].get("action") == "scrub",
+                 "eligible healthy ZFS pool", 100)
+        self.host("pool-maintenance", 400, name="mirror", token="stale", action="scrub")
+        self.host("pool-maintenance", name="mirror", token=v["uuid"], action="scrub")
+        self.sudo(guard+"zpool wait -t scrub zslm_mirror; LC_ALL=C zpool status zslm_mirror | grep -q 'scrub repaired'")
+        require(self.api("content?path="+name, raw=True) == data, "corruption during scrub")
+        print("OK validated ZFS scrub, verified current GUID and readback")
         self.sudo(guard+"systemctl stop zslm-nas-agent; umount /srv/zslm-nas/mirror; "
                   """zpool export zslm_mirror
 for unit in zfs-import-cache zfs-import-scan zfs-mount zfs-share; do
@@ -652,6 +715,9 @@ def main():
                         help="upgrade this disposable VM with a trusted local build before testing")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--lifecycle", action="store_true", help="check stopped upgrade, remove and reinstall with --candidate-deb")
+    mode.add_argument("--standby", action="store_true", help="check standby commands against an emulated SATA drive")
+    mode.add_argument("--sftp", action="store_true", help="verify isolated SFTP with stock OpenSSH and disposable keys")
+    mode.add_argument("--availability", action="store_true", help="check console, certificate repair, web reboot and direct SSH login")
     mode.add_argument("--accounts", action="store_true", help="check promotion, demotion, password reset and suspension")
     mode.add_argument("--signed-app", action="store_true", help="build and exercise the local signed wordcount example")
     mode.add_argument("--initial-sync", choices=("1", "5", "6", "10"), help="exercise this MD level on new disks")
@@ -669,12 +735,14 @@ def main():
         count = {"1": 2, "6": 4, "10": 4}.get(args.initial_sync, 3)
         if args.zfs_mirror:
             count = 10
-        if args.package_mirror or args.signed_app or args.accounts or args.lifecycle:
+        if args.standby:
+            count = 1
+        if args.package_mirror or args.signed_app or args.accounts or args.lifecycle or args.availability or args.sftp:
             count = 0
         if args.signed_app:
             app = runpy.run_path(str(LAB/"signed_app.py"))
             kit = app["build"](ROOT, wd)
-        want = 12+20*count
+        want = 12+DATA_GIB*count
         require(shutil.disk_usage(tmp).free >= want*2**30, f"allow {want} GiB temporary space")
         manifest = wd/"verified.sha256"
         archive = args.zfs_mirror or args.package_mirror
@@ -692,18 +760,22 @@ GOOS=linux GOARCH=amd64 GOAMD64=v1 go test -c -trimpath -tags aptlab -ldflags='-
             path, sha = args.candidate_deb
             helpers["checked_copy"](Path(path), sha, wd/"candidate.deb")
         ports = available_ports()
+        sftp = ports.pop()
         port, ssh, http, alt = ports
         vm = wd/"vm"
         env = dict(os.environ, ZSLMNAS_VM_DISPLAY="none", ZSLMNAS_VM_PORT=str(port),
-                   ZSLMNAS_VM_SSH=str(ssh), ZSLMNAS_VM_HTTP=str(http), ZSLMNAS_VM_ALT=str(alt),
-                   ZSLMNAS_VM_DATA=str(count), ZSLMNAS_VM_BUS="nvme", ZSLMNAS_VM_FIRMWARE="uefi")
+                   ZSLMNAS_VM_SFTP=str(sftp) if args.sftp else "", ZSLMNAS_VM_SSH=str(ssh), ZSLMNAS_VM_HTTP=str(http), ZSLMNAS_VM_ALT=str(alt),
+                   ZSLMNAS_VM_DATA_BUS="sata" if args.standby else "virtio",
+                   ZSLMNAS_VM_DATA=str(count), ZSLMNAS_VM_BUS=os.getenv("ZSLMNAS_VM_BUS", "nvme"),
+                   ZSLMNAS_VM_FIRMWARE=os.getenv("ZSLMNAS_VM_FIRMWARE", "uefi"),
+                   ZSLMNAS_VM_REBOOT="1" if args.availability else "0")
         child = subprocess.Popen([ROOT/"scripts/qemu.sh", "raw", vm, wd/"disk.img"], env=env,
                                  stdin=subprocess.DEVNULL)
         try:
             pin = helpers["first_boot"](child, vm, port)
             for i in range(1, count+1):
                 disk = (vm/f"data{i}.img").lstat()
-                require(disk.st_blocks == 0 and disk.st_nlink == 1 and disk.st_size == 20*2**30,
+                require(disk.st_blocks == 0 and disk.st_nlink == 1 and disk.st_size == DATA_GIB*2**30,
                         "expected empty disposable disks")
             def shutdown():
                 require(child.poll() is None, "guest exited unexpectedly")
@@ -729,6 +801,12 @@ GOOS=linux GOARCH=amd64 GOAMD64=v1 go test -c -trimpath -tags aptlab -ldflags='-
                     guest.test_zfs(archive, manifest, wd/"aptlab")
                 elif args.lifecycle:
                     guest.lifecycle(sha.lower())
+                elif args.availability:
+                    runpy.run_path(str(LAB/"availability.py"))["test"](guest, vm, require, wait_for, helpers["first_boot"])
+                elif args.standby:
+                    guest.test_standby()
+                elif args.sftp:
+                    runpy.run_path(str(LAB/"sftp_lab.py"))["test"](guest, wd, sftp, require, wait_for)
                 elif args.accounts:
                     runpy.run_path(str(LAB/"account_lab.py"))["test"](guest, wd, require)
                 elif args.signed_app:

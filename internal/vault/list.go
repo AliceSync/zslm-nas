@@ -163,7 +163,7 @@ func (fs *FS) readBatch(ctx context.Context, s *model.State, d *os.File, who str
 	if p != "/" {
 		// A directory may have been renamed or replaced while the previous batch
 		// was sent. Verify both the original descriptor and its current path.
-		seen, e := info(who, p, d, s)
+		seen, e := fs.info(who, p, d, s)
 		if e != nil {
 			return nil, false, e
 		}
@@ -207,7 +207,7 @@ func (fs *FS) readBatch(ctx context.Context, s *model.State, d *os.File, who str
 				}
 				return nil, false, e
 			}
-			item, e = info(who, sub, f, s)
+			item, e = fs.info(who, sub, f, s)
 			f.Close()
 			if e != nil {
 				return nil, false, e

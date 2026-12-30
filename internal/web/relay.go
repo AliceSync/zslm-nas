@@ -85,7 +85,7 @@ func (s *Server) startGateway(ctx context.Context, control link.Socket, ingress 
 		return os.ErrInvalid
 	}
 	g := &gateway{app: s, path: filepath.Join(s.dir, "remote.json"), control: control}
-	if err := secure.Load(g.path, &g.policy); err != nil && !os.IsNotExist(err) {
+	if err := secure.LoadBounded(g.path, &g.policy, 1<<20); err != nil && !os.IsNotExist(err) {
 		// A corrupt optional relay policy cannot take the local recovery UI
 		// offline. Never use even a partially decoded policy.
 		g.policy = entrance{}

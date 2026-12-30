@@ -16,23 +16,63 @@ function zfsSetup(f){
  if(f.zfsTools&&!f.zfsModule)return hint('已安装 OpenZFS，当前内核未加载模块。请核对内核头文件、DKMS 编译结果和安全启动签名，再安排重启。','warning')
  return title('OpenZFS · 可选','安装后可新建 ZFS 单盘、镜像或 RAIDZ 存储池。',state.me.managed?action('准备 OpenZFS','prepareZFS','storage','compact'):'')
 }
-async function createPool({disks=[],features:f},reload){
- const options={...f.raid?raidLevels:{},...f.single?{single:levelName('single')}:{},...f.zfs?zfsLevels:{}}
+const mirror=['任意 1 盘','并发读取可分摊，写入需同步到两盘。']
+const advice={
+ single:['无冗余','读写由单盘决定，适合有独立备份的非关键数据。'],
+ zfs:['无冗余','校验和可检测损坏，缺少可用副本时无法自动恢复数据。'],
+ '1':mirror,'zfs-mirror':mirror,'10':['至少 1 盘','可并行读写。多盘故障时，若同一份数据的全部副本都丢失，将无法恢复。'],
+ '5':['任意 1 盘','顺序读取可并行，小块随机写入有单校验开销。'],
+ '6':['任意 2 盘','顺序读取可并行，双校验增加写入开销。'],
+ 'zfs-raidz1':['任意 1 盘','单校验，适合大块顺序访问。小块随机写入受单个 RAIDZ 组限制。'],
+ 'zfs-raidz2':['任意 2 盘','双校验，偏重冗余与顺序访问。小块写入开销较大。']
+}
+function layoutOptions(form,pick,layouts){
+ const choices=$('[data-layouts]',form),foot=$('.raid-label',form),go=$('[type=submit]',form)
+ const load=()=>{
+  const fd=new FormData(form),names=fd.getAll('disks'),selected=pick.filter(d=>names.includes(d.name)),n=selected.length
+  const first=selected[0]
+  $('[data-count]',form).textContent=`已选 ${n} / ${pick.length} 块`
+  const same=selected.every(d=>d.size===first.size&&d.sector===first.sector)
+  const unique=selected.every((d,i)=>selected.slice(i+1).every(x=>(!d.serial||x.serial!==d.serial)&&(!d.wwn||x.wwn!==d.wwn)))
+  const options=same&&unique&&n<=16?layouts[n]||[]:[]
+  const reason=!n?'先勾选成员磁盘，系统将列出可使用的存储类型。':n>16?'最多可选择 16 块磁盘。':!same?'所选磁盘的容量和逻辑扇区必须一致。':!unique?'存在重复的序列号或 WWN，请核对设备。':'当前磁盘数没有可用布局。请调整数量或检查组件是否就绪。'
+  choices.innerHTML=options.map(({level,data})=>{
+   const [loss,note]=advice[level],ratio=Math.round(data/n*100)
+   return `<label class="layout-card"><input type="radio" required name="level" value="${esc(level)}">
+    <span><b>${esc(levelName(level))}</b><strong>${bytes(first.size*data)} · ${ratio}%</strong>
+    <span class="layout-bar"><i style="width:${ratio}%"></i></span>
+    <span>容错 · ${esc(loss)}</span><small>${esc(note)}</small></span></label>`
+  }).join('')
+  const radios=[...choices.querySelectorAll('input')]
+  const prev=radios.find(r=>r.value===fd.get('level'))
+  if(options.length)(prev||radios[0]).checked=true
+  go.disabled=!options.length
+  $('[data-volume-field]',form).hidden=!options.length
+  form.elements.namedItem('name').disabled=!options.length
+  foot.textContent=options.length?'容量按 1024 进位估算，未扣除元数据、对齐和保留空间。实际速度取决于负载、磁盘和控制器。':reason
+ }
+ form.onchange=ev=>{if(ev.target.name==='disks')load()}
+ load()
+}
+async function createPool({disks=[],layouts={}},reload){
  const pick=disks.filter(d=>!d.blocked)
  if(!pick.length)return view('可用磁盘不足',hint('需要至少一块未占用的空白整盘。请勿为了通过检查而直接清除签名。','warning'))
- const plan=await dialog('新建存储池',`<div class="form-grid">${field('卷名','name','','text','placeholder="例如 archive" required pattern="[a-z][a-z0-9_]{0,14}"')}${select('存储类型','level',options,pick.length>=2&&f.raid?'1':f.single?'single':f.zfs?'zfs':'1')}</div>
- <div class="stack compact"><strong>选择成员磁盘</strong>
- <div class="checklist">${pick.map(d=>check(`${d.name} · ${bytes(d.size)} · ${d.serial||d.wwn}`,'disks',false,d.name)).join('')}</div></div>
- <p class="raid-label"></p>${hint('多盘要求容量、逻辑扇区一致。系统会再次检查签名、占用和设备身份。预览不会写入磁盘。')}`,{
-  wide:true,ok:'检查并预览',progress:'检查设备…',ready(form){
-   const update=()=>{
-    const values=new FormData(form),n=values.getAll('disks').length,level=values.get('level')
-    const tips={single:'仅 1 盘，无冗余',zfs:'仅 1 盘，无冗余','zfs-mirror':'仅 2 盘，允许 1 盘故障','zfs-raidz1':'至少 3 盘，允许 1 盘故障','zfs-raidz2':'至少 4 盘，允许 2 盘故障','1':'仅 2 盘，允许 1 盘故障','5':'至少 3 盘，允许 1 盘故障','6':'至少 4 盘，允许 2 盘故障','10':'至少 4 盘且为偶数，容错取决于镜像组'}
-    $('.raid-label',form).textContent=`已选 ${n} 块  ·  ${tips[level]}`
+ const plan=await dialog('新建存储池',`<div class="stack compact">
+  <div class="space-between"><h3>1　选择成员磁盘</h3><small data-count></small></div>
+  <div class="checklist">${pick.map(d=>check(`${d.name} · ${bytes(d.size)} · ${d.serial||d.wwn}`,'disks',false,d.name)).join('')}</div>
+  <h3>2　选择存储类型</h3>
+  <div data-layouts class="layout-grid"></div>
+  <small class="raid-label" role="status"></small>
+  <div data-volume-field hidden>${field('3　卷名','name','','text','disabled placeholder="例如 archive" required pattern="[a-z][a-z0-9_]{0,14}"')}</div>
+  </div>${hint('多盘要求容量、逻辑扇区一致。预览会再次核对签名、占用和设备身份，不会写入磁盘。')}`,{
+  wide:true,ok:'检查并预览',progress:'检查设备…',ready:form=>layoutOptions(form,pick,layouts),submit:async(x,fd)=>{
+   const disks=fd.getAll('disks')
+   if(!layouts[disks.length]?.some(l=>l.level===x.level))throw Error('请先选择磁盘和可用布局')
+   const res=await hostAction({op:'plan',level:x.level,name:x.name,disks})
+   for(const d of res.plan.disks){
+    const original=pick.find(v=>v.name===d.name)
+    if(!original||['serial','wwn','device','sequence','size','sector'].some(k=>original[k]!==d[k]))throw Error('磁盘身份已变化，请关闭窗口并刷新')
    }
-   form.onchange=update;update()
-  },submit:async(x,fd)=>{
-   const res=await hostAction({op:'plan',level:x.level,name:x.name,disks:fd.getAll('disks')})
    return res.plan
   }
  })
@@ -75,6 +115,18 @@ function syncProgress(a){
  const pct=Math.min(100,100*Number(m[1])/Number(m[2])).toFixed(1)
  return `<div><div class="space-between"><small>正在${label}</small><b>${pct}%</b></div><div class="meter"><i style="width:${pct}%"></i></div></div>`
 }
+function poolMembers(rows,{disks=[],health}){
+ if(!rows.length)return ''
+ const member=(row,i)=>{
+  const id=disks.findIndex(d=>row.current&&d.name===row.current)
+  if(id<0)return `<div class="member-summary unresolved">${icon('disk',21)}<span class="stack-info"><strong>原盘 ${i+1} · ${esc(row.state)}</strong><small>${esc(row.identity)}</small></span></div>`
+  const disk=disks[id]
+  return `<button class="member-summary" data-act="diskInfo" data-i="${id}" title="查看 ${esc(disk.name)} 的磁盘详情">
+   ${icon('disk',21)}<span class="stack-info"><strong>${esc(disk.name)} · ${bytes(disk.size)}</strong><small>${esc(row.identity)}</small></span>${readingBadge(reading(health,disk))}
+  </button>`
+ }
+ return `<div class="pool-members"><div class="space-between"><strong>成员盘</strong><small>SMART · ${date(health?.checked)}</small></div>${rows.map(member).join('')}</div>`
+}
 function poolCard(v,inventory={}){
  const {array:a,rows,summary,warning,canMount}=memberInfo(v,inventory?.arrays,inventory?.members)
  const vol=paths().find(x=>x.name===v.name)
@@ -88,12 +140,14 @@ function poolCard(v,inventory={}){
  const attrs='data-volume="'+esc(v.name)+'"'
  const ids=single?[]:[[zfs?'存储池 GUID':'MD UUID',v.uuid||'待确认']]
  const details=[...ids,[zfs?'文件系统 GUID':'ext4 UUID',v.fsid||'待确认'],['状态',v.poolState||a?.state||v.stage],...rows.map((r,i)=>['原盘 '+(i+1),r.identity+' · '+r.state]),...a?[['MD 当前成员',a.disks?.join(' · ')||'暂未组装']]:[],['创建时间',date(v.created)]]
- return `<article class="card stack" data-pool="${esc(v.name)}">
+ return `<article class="card pool-view ${local?'system-dir':''}" data-pool="${esc(v.name)}">
+ <div class="stack">
  <div class="line">${tile(local?'files':'storage',39)}<div class="stack-info grow"><strong>${local?'本地存储':esc(v.name)}</strong><small>${esc(status)}</small></div>${pill(health,initializing?'blue':!v.mounted||issue||a?.degraded>0?'red':local||health==='已挂载'?'green':'orange')}</div>
  ${issue?hint(issue,'danger'):initializing?hint('同步完成后将自动核验成员和文件系统，再开放文件访问。'):usage?`<div><div class="space-between"><small>已用 ${usage.used} / ${usage.total}</small><b>${usage.percent}%</b></div><div class="meter ${local?'violet':''}"><i style="width:${usage.percent}%"></i></div></div>`:hint('状态 '+v.stage+'。存储池和文件系统身份核验通过后才能挂载。','warning')}
  <div class="space-between"><small>${local?'独立于托管存储池':esc(summary)}</small>${v.mounted&&vol&&!v.protection?action('打开','folder','folder','compact',attrs):action(v.protection?'核验并恢复':'挂载','mount','disk','compact',attrs+(canMount?'':' disabled'))}</div>
  ${!initializing&&a?.degraded>0?hint('有 '+a.degraded+' 个成员异常。请优先检查独立备份与原始成员序列号。','danger'):''}
  ${syncing?syncProgress(a):''}
+ </div>${local?'':poolMembers(rows,inventory)}
  ${local?'':`<details><summary>卷身份与状态</summary>${keyValues(details)}
  ${v.mounted&&!issue&&!syncing&&canMount?action('删除空存储池','removePool','trash','compact danger',attrs):''}</details>`}
  </article>`
@@ -126,7 +180,80 @@ async function scanSettings({policy:p},reload){
  if(ok){notice('已保存健康检查计划');await reload()}
 }
 
-export async function storage(w){
+const storageTabs={pools:'存储池',disks:'物理磁盘',health:'健康与扫描',maintenance:'检查与修复',standby:'磁盘休眠'}
+const storageNav=tab=>`<nav class="tabs" aria-label="存储分类">${Object.entries(storageTabs).map(([k,v])=>`<button data-act="tab" data-tab="${k}" aria-pressed="${tab===k}" class="${tab===k?'active':''}">${v}</button>`).join('')}</nav>`
+const diskLine=(d,i,text,body)=>`<div class="card disk-line" data-i="${i}">${tile('disk',34)}
+ <div class="stack-info"><strong>${esc(d.name)} · ${esc(d.model||d.bus?.toUpperCase())}</strong><small>${esc(d.serial||d.wwn||'无硬件标识')} · ${bytes(d.size)}</small>${text}</div>${body}</div>`
+function standbyPage({disks=[],diskControls:cs={}}){
+ return title('硬盘空闲计时','按磁盘身份保存，开机后重新应用。')+
+  hint('限直连 ATA 机械数据盘。频繁启停会增加磨损，建议从 30 分钟开始。定时采样默认跳过休眠磁盘，文件访问、索引和阵列任务仍可能唤醒。')+
+  disks.map((d,i)=>{
+   const c=cs[d.name],p=c?.policy
+   const status=p?p.minutes?`空闲 ${p.minutes} 分钟`:'已关闭':'未配置'
+   return diskLine(d,i,`<small>${esc(c?.blocked||c?.status||'由设备固件控制')}</small>`,
+    `<div class="line">${c?.token||p?badge(status,p?.minutes?'blue':'gray'):''}${c?.token?action('设置','standby','settings','compact'):badge('不可设置','gray')}</div>`)
+  }).join('')
+}
+async function setStandby(d,c,reload){
+ const p=c.policy||{minutes:30,timeout:15}
+ const values=[...Array.from({length:20},(_,i)=>i+1),...Array.from({length:11},(_,i)=>(i+1)*30)]
+ const ok=await dialog('磁盘休眠 · '+d.name,
+  keyValues([['设备',d.model],['序列号',d.serial]])+
+  check('启用空闲休眠','enabled',!!p.minutes)+
+  select('连续空闲时间','minutes',Object.fromEntries(values.map(n=>[n,`${n} 分钟`])),String(p.minutes||30))+
+  field('发送命令的超时（秒）','timeout',p.timeout,'number','min="5" max="30" required')+
+  hint('立即发送计时设置，可能唤醒磁盘。设备不一定支持该命令，实际生效时间由固件决定。关闭会显式禁用 ATA 待机计时器。','warning'),
+  {ok:'应用设置',ready(form){const sync=()=>{form.elements.minutes.disabled=!form.elements.enabled.checked};form.elements.enabled.onchange=sync;sync()},
+   submit:x=>hostAction({op:'disk-settings',name:d.name,token:c.token,standby:{minutes:x.enabled?Number(x.minutes):0,timeout:Number(x.timeout)}})})
+ if(ok){await reload();notice('硬盘已接受计时设置')}
+}
+function scanPage({disks=[],diskControls:cs={},health:h},desc,controls){
+ const missing=(h?.absent||[]).filter(r=>!disks.some(d=>sameDisk(d,r)))
+ return title('SMART 健康采样',desc,controls)+(h?.problem?hint(h.problem,'warning'):'')+
+  missing.map(r=>hint('故障盘未检测到 · '+(r.serial||r.wwn||r.name)+' · '+date(r.at)+'。请核对备份及设备连接。','danger')).join('')+
+  disks.map((d,i)=>{
+   const r=reading(h,d),c=cs[d.name]
+   return diskLine(d,i,`<small>${esc(r?.detail||'尚无记录')} · ${date(r?.at)}</small>`,readingBadge(r)+
+    `<div class="toolbar">${action('详情','diskInfo','info','compact')}${c?.token?action('自检','diskTest','activity','compact',h?.running?'disabled':''):''}</div>`)
+  }).join('')+
+  hint('采样读取已有 SMART 数据。自检由受支持的硬盘执行，可能持续数小时。在物理磁盘中打开 SMART 完整报告查看结果。')
+}
+async function diskTest(d,c){
+ const reply=await dialog('启动自检 · '+d.name,keyValues([['型号',d.model],['序列号',d.serial]])+
+  select('检查范围','scope',{short:'短自检 · 基础诊断',long:'长自检 · 完整介质扫描'})+
+  hint('自检会唤醒硬盘并增加负载。启动后无需保持窗口打开。若已有故障，请优先备份。','warning'),
+  {ok:'启动自检',submit:x=>hostAction({op:'disk-test',name:d.name,token:c.token,action:x.scope})})
+ if(reply)await view('自检命令已接受',pre(reply.text)+hint('请等待设备完成后查看 SMART 完整报告。'))
+}
+function maintenancePage({volumes=[],arrays=[],maintenance:ms={}}){
+ return title('一致性维护','仅对已核验、在线且空闲的存储池开放。')+
+  (volumes.length?volumes.map(v=>{
+   const m=ms[v.name]||{},a=arrays.find(a=>v.uuid&&v.uuid===a.uuid),attr=`data-volume="${esc(v.name)}"`
+   const busy=a?.sync&&!['idle','frozen'].includes(a.sync)
+   const mismatch=a?.mismatch
+   return `<article class="card stack"><div class="space-between wrap">
+    <div class="stack-info"><strong>${esc(v.name)} · ${esc(levelName(v.level))}</strong><small>${esc(m.reason||(m.action==='scrub'?'校验数据块并尝试用冗余副本恢复。':'核对成员之间的数据或校验信息。'))}</small></div>
+    <div class="toolbar">${m.action?action(m.action==='scrub'?'启动 Scrub':'检查一致性','maintain','activity','compact',attr):''}
+    ${m.canRepair?action('修复校验','repair','warn','danger compact',attr):''}</div></div>
+    ${busy?syncProgress(a):m.scan?`<p class="scan-summary">${esc(m.scan)}</p>`:mismatch!=null?`<small>内核报告的不一致扇区数 · ${esc(mismatch)}（计数不等同于错误文件数）</small>`:''}
+    ${!busy&&mismatch>0?hint('请先核对独立备份和 SMART 报告。镜像不一致时无法自动判断哪份正确。','danger'):''}
+   </article>`
+  }).join(''):empty('暂无托管存储池','storage'))+
+  hint('检查会增加读写负载。RAID 5/6 的校验修复需要先在本次启动中完成检查。降级阵列须先核验成员，系统不会自动重建或格式化。')
+}
+async function maintain(inventory,name,repair,reload){
+ const v=inventory.volumes.find(v=>v.name===name),m=inventory.maintenance[name]
+ const op=repair?'repair':m.action
+ const title=repair?'确认修复校验':op==='scrub'?'启动 ZFS Scrub':'启动 RAID 一致性检查'
+ const text=repair?'修复会重写校验信息，不能判断原始文件是否正确，可能固化损坏的数据。先独立验证数据及备份。':op==='scrub'?'读取池内数据进行校验，有完整冗余副本时可自动修复。单盘不保证恢复。':'内核将读取阵列检查一致性。遇到读取错误时，部分级别可能尝试修复。'
+ const ok=await dialog(`${title} · ${name}`,warningDemo()+hint(text+' 维护期间请勿拔盘。','warning')+
+  (repair?field('请输入 REPAIR '+name,'confirm','','text','required')+check('已核对备份和设备状态','backup',false,'yes','required'):''),
+  {ok:repair?'开始修复':'开始检查',danger:repair,submit:x=>hostAction({op:'pool-maintenance',name,token:v.uuid,action:op,confirm:x.confirm||''})})
+ if(ok){await reload();notice(demo()?'模拟检查已完成':'维护请求已接受')}
+}
+
+export async function storage(w,params={}){
+ let tab=Object.hasOwn(storageTabs,params.tab)?params.tab:'pools'
  let inventory,serial=0,polling=false,lastCheck=0,previous=''
  const load=async(passive=false)=>{
   const n=++serial,reply=passive?await api('host?op=monitor',undefined,{background:true}):await hostInfo('inventory')
@@ -148,17 +275,18 @@ export async function storage(w){
   const schedule=h?.policy?.interval?'每 '+h.policy.interval+' 小时采样':'定时扫描已停用'
   const desc=h?.running?'正在读取 SMART 数据…':f.smart?schedule+' · 最近检查 '+date(h?.checked):'未安装 smartmontools'
   const controls=f.smart&&h?action('扫描计划','scanPlan','settings','compact',h.running?'disabled':'')+action('立即扫描','scan','activity','compact',h.running?'disabled':''):''
-  w.html(`<div class="page">
-   ${title('存储池与磁盘',`${volumes.length} 个存储池 · ${disks.length} 块物理磁盘 · ${free} 块候选盘`,action('新建存储池','create','plus','primary',f.raid||f.single||f.zfs?'':'disabled'))}
-   ${warningDemo('模拟磁盘，可用 sdc 和 sdd 体验镜像存储池。')}
-   <div class="grid2">${pools}${other}${sys?poolCard({...sys,mounted:true}):''}</div>
-   ${zfsSetup(f)}
-   ${title('物理磁盘',desc,controls)}
-   ${h?.problem?hint(h.problem,'warning'):''}
-   ${disks.length?`<div class="table-wrap adapt"><table><thead><tr><th>设备</th><th>容量</th><th>健康 / 温度</th><th>使用状态</th><th></th></tr></thead><tbody>${disks.map((v,i)=>`<tr data-i="${i}"><td><div class="line">${icon('disk',22)}<div class="stack-info"><strong>${esc(v.name)}${v.model?" · "+esc(v.model):""}</strong><small>${esc(v.serial||v.wwn||'无稳定标识')}</small></div></div></td>
+  let content=''
+  if(tab==='pools')content=title('存储池',`${volumes.length} 个托管池 · ${disks.length} 块物理磁盘 · ${free} 块候选盘`,action('新建存储池','create','plus','primary',f.raid||f.single||f.zfs?'':'disabled'))+
+   warningDemo('模拟磁盘，可用 sdc 和 sdd 体验镜像存储池。')+
+   `<div class="stack">${pools}${other}${sys?poolCard({...sys,mounted:true}):''}</div>`+zfsSetup(f)
+  if(tab==='disks')content=title('物理磁盘',`${disks.length} 块整盘 · ${free} 块可预检`,action('健康与扫描','tab','activity','compact','data-tab="health"'))+`${disks.length?`<div class="table-wrap adapt"><table><thead><tr><th>设备</th><th>容量</th><th>健康 / 温度</th><th>使用状态</th><th></th></tr></thead><tbody>${disks.map((v,i)=>`<tr data-i="${i}"><td><div class="line">${icon('disk',22)}<div class="stack-info"><strong>${esc(v.name)}${v.model?" · "+esc(v.model):""}</strong><small>${esc(v.serial||v.wwn||'无稳定标识')}</small></div></div></td>
     <td data-label="容量">${bytes(v.size)}</td><td data-label="健康">${readingBadge(reading(h,v))}</td><td data-label="使用状态">${v.blocked?badge(v.blocked,'gray'):badge('可检查','green')}</td>
     <td class="actions"><div class="toolbar">${action('详情','diskInfo','info','compact')}${f.smart?tool('activity','SMART 完整报告（可能唤醒设备）','smart'):''}</div></td></tr>`).join('')}</tbody></table></div>`:empty('未找到整盘','disk')}
-   <small>容量按 1024 进位。只允许使用身份可验证的空白整盘。${f.raid?'':'未就绪的 RAID 需检查 mdadm 及 ext4 工具。'}</small></div>`)
+   <small>容量按 1024 进位。只允许使用身份可验证的空白整盘。${f.raid?'':'未就绪的 RAID 需检查 mdadm 及 ext4 工具。'}</small>`
+  if(tab==='health')content=scanPage(inventory,desc,controls)
+  if(tab==='maintenance')content=maintenancePage(inventory)
+  if(tab==='standby')content=standbyPage(inventory)
+  w.html(`<div class="page storage-page">${storageNav(tab)}${content}</div>`)
   for(const card of w.body.querySelectorAll('[data-pool]')){
    const details=$('details',card)
    if(details&&open.has(card.dataset.pool))details.open=true
@@ -166,9 +294,16 @@ export async function storage(w){
   }
   w.body.scrollTop=offset
  }
+ w.navigate=async p=>{
+  if(!Object.hasOwn(storageTabs,p.tab))return
+  tab=p.tab;w.body.scrollTop=0;previous=''
+  await load(true)
+ }
  w.act=async(act,b)=>{
+  if(act==='tab')return w.navigate({tab:b.dataset.tab})
+  if(act==='maintain'||act==='repair')return maintain(inventory,b.dataset.volume,act==='repair',load)
   if(act==='create')return createPool(inventory,load)
-  if(act==='prepareZFS')return openApp('system',{tab:'patch',preset:'zfs'})
+  if(act==='prepareZFS')return openApp('system',{tab:'software',preset:'zfs'})
   if(act==='folder')return openApp('files',{path:'/'+b.dataset.volume})
   if(act==='removePool')return removePool(b.dataset.volume,load)
   if(act==='scanPlan')return scanSettings(inventory.health,load)
@@ -183,7 +318,9 @@ export async function storage(w){
    if(ok){await sync();await load()}
    return
   }
-  const d=inventory.disks[Number(b.closest('tr').dataset.i)]
+  const d=inventory.disks[Number(b.closest('[data-i]').dataset.i)]
+  if(act==='diskTest')return diskTest(d,inventory.diskControls[d.name])
+  if(act==='standby')return setStandby(d,inventory.diskControls[d.name],load)
   if(act==='diskInfo'){
    const h=inventory.health,history=h?.previous?.filter(r=>sameDisk(d,r))||[]
    return view('磁盘详情 · '+d.name,readingDetails(reading(h,d))+
@@ -198,7 +335,7 @@ export async function storage(w){
  }
  w.refresh=()=>load()
  w.repeat(async()=>{
-  const busy=inventory?.health?.running||inventory?.volumes?.some(v=>v.stage==='syncing')||inventory?.arrays?.some(a=>a.sync&&a.sync!=='idle')
+  const busy=inventory?.health?.running||Object.values(inventory?.maintenance||{}).some(m=>m.scan?.includes('in progress'))||inventory?.volumes?.some(v=>v.stage==='syncing')||inventory?.arrays?.some(a=>a.sync&&a.sync!=='idle')
   if(!inventory||polling||Date.now()-lastCheck<(busy?2500:14500)||$('dialog[open]'))return
   polling=true
   try{await load(true)}finally{polling=false}

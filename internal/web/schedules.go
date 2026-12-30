@@ -36,7 +36,7 @@ type appSchedules struct {
 func (j *appSchedules) init(dir string) error {
 	j.file = filepath.Join(dir, "app-jobs.json")
 	j.runs = make(map[string]scheduleStatus)
-	if err := secure.Load(j.file, &j.runs); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := secure.LoadBounded(j.file, &j.runs, 1<<20); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	if j.runs == nil || len(j.runs) > 64 {
@@ -63,6 +63,9 @@ func (j *appSchedules) status(id string, g model.AppGrant) scheduleStatus {
 	return v
 }
 func (j *appSchedules) record(id string, r scheduleStatus, d *model.State) error {
+	if j.file == "" {
+		return errors.New("应用计划已暂停，请核对运行记录")
+	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	for k, v := range j.runs {

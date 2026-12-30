@@ -191,7 +191,7 @@ func (s *Server) loadReleases() {
 		return
 	}
 	var prev releaseSnapshot
-	if err := secure.Load(s.releaseFile(), &prev); err != nil {
+	if err := secure.LoadBounded(s.releaseFile(), &prev, 1<<20); err != nil {
 		if !os.IsNotExist(err) {
 			s.releases.result.Problem = "无法读取上一次版本检查结果"
 		}

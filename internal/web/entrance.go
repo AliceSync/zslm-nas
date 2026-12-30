@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/AliceSync/zslm-nas/internal/ports"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 func (s *Server) entranceAPI(w http.ResponseWriter, r *http.Request, a session) (any, error) {
@@ -18,10 +19,15 @@ func (s *Server) entranceAPI(w http.ResponseWriter, r *http.Request, a session) 
 		// actual TCP listener can establish that the trial was reached.
 		st := s.ports.Status()
 		addr, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr)
+		var tls secure.TLSStatus
+		if s.webTLS != nil {
+			tls = s.webTLS.Status()
+		}
 		return struct {
 			ports.Status
-			Reached bool `json:"reached"`
-		}{st, ok && st.Trial != nil && addr.Port == st.Trial.Port}, nil
+			Certificate secure.TLSStatus `json:"certificate"`
+			Reached     bool             `json:"reached"`
+		}{st, tls, ok && st.Trial != nil && addr.Port == st.Trial.Port}, nil
 	}
 	var in struct {
 		Action  string `json:"action"`

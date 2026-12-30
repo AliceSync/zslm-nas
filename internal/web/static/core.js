@@ -7,9 +7,9 @@ export const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<
 export const fmt=(n,d=1)=>Number(n||0).toLocaleString('zh-CN',{maximumFractionDigits:d})
 export const bytes=n=>{
   n=Number(n)||0
-  if(!n)return '0 B'
+  if(!Number.isFinite(n)||n<=0)return '0 B'
   const i=Math.min(5,Math.max(0,Math.floor(Math.log(n)/Math.log(1024))))
-  return fmt(n/1024**i,i>2?2:1)+' '+['B','KB','MB','GB','TB','PB'][i]
+  return fmt(n/1024**i,i>2?2:1)+' '+['B','KiB','MiB','GiB','TiB','PiB'][i]
 }
 export const date=(d,time=true)=>{
   if(!d||d.startsWith('0001'))return '—'
@@ -46,6 +46,7 @@ export async function signOut(){
 }
 
 export async function api(path,body,opts={}){
+  if(state.restarting&&path!=='power')throw new DOMException('正在等待重启','AbortError')
   const data=body!==undefined
   const method=opts.method||(data?'POST':'GET')
   const headers={'X-ZSLM-NAS':'1','X-CSRF-Token':state.me.csrf||'',...opts.headers}
@@ -65,7 +66,7 @@ export async function api(path,body,opts={}){
 }
 let expired=false
 export function expire(){
-  if(expired)return
+  if(expired||state.restarting)return
   expired=true
   background.abort()
   sessionStorage.setItem('loggedOut','1')

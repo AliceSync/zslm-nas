@@ -1,7 +1,11 @@
 @import url("/apps.css");
 @import url("/extra.css");
+@import url("/reboot.css");
+@import url("/protection.css");
+@import url("/theme.css");
+@import url("/storage.css");
 :root {
- --blue:#297df2; --blue2:#196be0; --blue-bg:#e8f3ff; --ink:#1c304b; --text:#405775; --muted:#74869e;
+ --blue:#176ddd; --blue2:#196be0; --blue-bg:#e8f3ff; --ink:#1c304b; --text:#405775; --muted:#74869e;
  --line:#dfe8f1; --green:#13a882; --red:#d94c56; --orange:#dd8632;
  --bar:44px; --dock:99px; --radius:19px; --control:36px;
  --window:rgba(244,249,255,.925); --card:rgba(255,255,255,.91);

@@ -30,6 +30,7 @@ type Account struct {
 	Downloads   bool            `json:"downloads,omitempty"`
 	Revision    uint64          `json:"revision"`
 	Password    secure.Password `json:"password"`
+	SFTP        []SFTPDevice    `json:"sftp,omitempty"`
 	DAV         []DAVToken      `json:"dav,omitempty"`
 	MFA         string          `json:"mfa,omitempty"`
 	LastStep    int64           `json:"lastStep,omitempty"`
@@ -53,14 +54,15 @@ type Grant struct {
 }
 
 type State struct {
-	Media    *MediaGrant         `json:"media,omitempty"`
-	Apps     map[string]AppGrant `json:"apps,omitempty"`
-	Schema   int                 `json:"schema"`
-	Revision uint64              `json:"revision"`
-	Users    map[string]Account  `json:"users"`
-	Groups   []string            `json:"groups"`
-	Rules    []Rule              `json:"rules"`
-	Plugins  map[string]Grant    `json:"plugins"`
+	SFTPEnabled bool                `json:"sftpEnabled,omitempty"`
+	Media       *MediaGrant         `json:"media,omitempty"`
+	Apps        map[string]AppGrant `json:"apps,omitempty"`
+	Schema      int                 `json:"schema"`
+	Revision    uint64              `json:"revision"`
+	Users       map[string]Account  `json:"users"`
+	Groups      []string            `json:"groups"`
+	Rules       []Rule              `json:"rules"`
+	Plugins     map[string]Grant    `json:"plugins"`
 }
 
 type Store struct {
@@ -96,39 +98,8 @@ func Open(file string) (*Store, error) {
 	if enrolled && len(data.Users) == 0 {
 		return nil, errState
 	}
-	// Preserve the effective read-only ceiling when importing an early
-	// development policy. Future grants cannot override this inherited deny.
-	migrated := false
-	for name, u := range data.Users {
-		if u.Role != "observer" {
-			continue
-		}
-		u.Role = "member"
-		u.Downloads = false
-		u.DAV = nil
-		u.Revision++
-		data.Users[name] = u
-		i := slices.IndexFunc(data.Rules, func(r Rule) bool { return r.Subject == "user:"+name && r.Path == "/" })
-		if i < 0 {
-			i = len(data.Rules)
-			data.Rules = append(data.Rules, Rule{Subject: "user:" + name, Path: "/"})
-		}
-		r := &data.Rules[i]
-		r.Allow &= Browse | Read
-		r.Deny |= Write | Create | Delete
-		if r.Allow == 0 {
-			r.SelfOnly = false
-		}
-		migrated = true
-	}
 	if err := data.Validate(); err != nil {
 		return nil, err
-	}
-	if migrated {
-		data.Revision++
-		if err := secure.Save(file, &data); err != nil {
-			return nil, err
-		}
 	}
 	if len(data.Users) > 0 && !enrolled {
 		if err = s.markEnrolled(); err != nil {
@@ -249,7 +220,7 @@ func validAccount(u Account) bool {
 	if u.Downloads && u.Role != "member" {
 		return false
 	}
-	if u.Revision == 0 || !u.Password.Valid() || !validDevices(u.DAV) {
+	if u.Revision == 0 || !u.Password.Valid() || !validDevices(u.DAV) || !validSFTP(u.SFTP) {
 		return false
 	}
 	if u.EmailOTP && (u.MFA != "" || u.LastStep != 0) {
@@ -286,7 +257,14 @@ func (s *State) Validate() error {
 		groups[g] = true
 	}
 	admin := false
+	keys := map[string]bool{}
 	for k, u := range s.Users {
+		for _, v := range u.SFTP {
+			if keys[v.Hash] {
+				return errors.New("此公钥已登记，请先撤销旧授权")
+			}
+			keys[v.Hash] = true
+		}
 		if !Name(k) || (u.Role != "admin" && u.Role != "member") || !validAccount(u) {
 			return fmt.Errorf("无效账户 %q", k)
 		}

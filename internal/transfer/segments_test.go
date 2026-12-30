@@ -284,7 +284,9 @@ func TestParallelThroughConnect(t *testing.T) {
 	// Inject the test certificate and DNS resolver at the HTTP boundary.
 	// Use the real queue, ACL, staging, hash verification and publication.
 	q := testQueue(t)
-	q.client = testClient
+	q.open = func(ctx context.Context, j fetchJob) (downloadSource, error) {
+		return openSource(ctx, testClient, j.URL, j.Threads)
+	}
 	defer q.Close()
 	digest := fmt.Sprintf("%x", sha256.Sum256(data))
 	for _, name := range []string{"publish", "mismatch", "revoke"} {

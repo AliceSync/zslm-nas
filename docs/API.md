@@ -11,9 +11,15 @@
 
 | 方法和路径 | 输入及行为 |
 | --- | --- |
-| `GET /api/session` | 返回 `demo, setup, version, managed`，已登录时还包含 `user, role, csrf, mfa, dav, devices` |
-| `POST /api/setup` | 首次配置时提交 `user, password`，无需访问码或来源 IP 校验。首次有效提交成功后其余注册返回 409。专用安装默认同一密码，可选 `publicKey`（单条 OpenSSH Ed25519 公钥）。若返回 `systemError`，网页账户已创建，请在系统设置中重试激活 |
-| `POST /api/login` | `user, password`。若返回 `needOTP`，下一次提交同时带 `otp` 和返回的 `challenge`（邮箱验证）。`demo:true` 仅限本地演示 |
+| `GET /api/session` | 返回 `demo, setup, version, managed` 和登录时是否需要 `captcha`，已登录时还包含 `user, role, csrf, mfa, dav, devices` |
+| `POST /api/setup` | 首次配置时提交 `user, password`，无需访问码或来源 IP 校验。首次有效提交成功后其余注册返回 409。专用安装默认同一密码，可选 `publicKey`（单条 OpenSSH Ed25519 公钥）。系统用户名等于 `user`，保留名称、NSS 重名、已有主目录均拒绝。若返回 `systemError`，网页账户已创建，请在系统设置中重试激活 |
+| `GET /api/login-challenge` | 图形验证启用后取一次性 `id, kind, prompt, image, lifetime`。Base64 PNG 为 320 × 104，提交原图坐标，有效期 120 秒 |
+| `POST /api/login` | `user, password`。按需附 `captcha`，滑块传 `{id,x}`，点击传 `{id,x,y}`，识别和计算传 `{id,text}`。收到 `needOTP` 后重交用户名、密码、`otp` 和返回的 `challenge`（邮箱）。有 `continuation` 时用其值作新 `captcha.id`。失败后刷新题目。`demo:true` 仅用于本机演示 |
+| `GET /api/login-protection` | 直连管理员查看 `revision, policy, blocks, current, warning` |
+| `POST /api/login-protection` | `action=configure` 传当前 `revision` 和完整 `policy`。字段为 `captcha, kinds, auto, failures, windowMinutes, blockMinutes, allowOnly, allow, deny`。题型为 `slider, click, recognize, math`。`action=unblock` 传封禁列表中的 `source` |
+| `GET /api/theme`、`PUT /api/theme`、`DELETE /api/theme` | 当前用户读取、整体保存、重置主题。`format=zslm-nas-theme, version=1`，字段见默认主题。自定义壁纸 `image` 用 Base64，JSON 上限 3 MiB |
+| `POST /api/theme/preview` | 校验导入主题和壁纸，返回规范化结果，不写盘 |
+| `GET /api/sftp`、`POST /api/sftp` | 专用安装的本地会话。读取服务、主机指纹及本人设备。管理员 `action=enable, disable`。本人 `action=add` 传 `label, root, publicKey, mode, days`，模式为 `read` 或 `add`。撤销 `action=revoke` 传 `id` |
 | `GET /api/ping`、`POST /api/logout` | 检查会话、注销当前设备 |
 | `POST /api/account` | `action` 加操作字段。支持 `password`（newPassword，可选 shared）、`prepareMFA`、`enableMFA`（otp）、`enableMail`（challenge, otp）、`disableMFA`（otp，邮箱模式另传 challenge）、`signoutOthers`、`dav`（label, root, mode, days）、`revokeDAV`（可选 device） |
 | `GET /api/overview` | 授权卷、主机名及近期事件。管理员另有告警和主机指标 |
@@ -79,14 +85,16 @@
 | `POST /api/policy` | 使用上次读取的 `revision`、`action` 和对应字段。支持 `addGroup, removeGroup, addUser, updateUser, resetPassword, clearMFA, revokeApps, rule, removeRule`。新建或修改普通用户时 `downloads` 控制远程下载权限 |
 | `GET /api/access` | `user` 为用户名或 `plugin:ID`，`path` 为虚拟路径。返回 `effective, granted, denied, matches, pinned` 及可能的 `missingBrowse` 等解释 |
 | `GET /api/host` | `op=inventory, monitor, services, smart, logs, vms` 之一，单项查询增加 `name`。后台轮询使用 `monitor` 与 `X-Background: 1`，从 udev 获取设备属性，避免唤醒休眠磁盘。`features` 的 `zfsTools, zfsModule` 分别标识工具和内核模块，`zfsBlocked` 为真表示专用导入保护异常，仅在 `zfs` 为真时提供 ZFS 布局 |
-| `POST /api/host` | `request.op` 为 `plan, commit, delete-plan, delete, mount, smart-settings, smart-scan, service, vm`。预览使用 `name, level, disks`，提交绑定同一会话与未过期的 `token, confirm`。`commit, delete` 需额外验密。`level` 为 `single, 1, 5, 6, 10, zfs, zfs-mirror, zfs-raidz1, zfs-raidz2` 之一。扫描策略传 `health`（interval, temperature, wake） |
+| `POST /api/host` | `request.op` 为 `plan, commit, delete-plan, delete, mount, smart-settings, smart-scan, disk-settings, disk-test, pool-maintenance, service, vm`。预览使用 `name, level, disks`，提交绑定同一会话与未过期的 `token, confirm`。`commit, delete` 需额外验密。`level` 为 `single, 1, 5, 6, 10, zfs, zfs-mirror, zfs-raidz1, zfs-raidz2` 之一。扫描策略传 `health`（interval, temperature, wake） |
 | `GET /api/plugins`、`GET /api/report?id=…` | 插件运行状态及授权信息、当前代次的详细结果 |
 | `POST /api/plugins` | `id` 为 `index, dedup, verify`，`action` 为 `save, start, stop, remove, run`，另有 verify 专用 `accept`。保存传 `grant`，包含 `source, output, enabled, interval`。接受基线必须传当前报告 `scan` |
 | `POST /api/install` | 传 `path, vm`。vm 包含 `name, cpus, memory, disk, network, sha256`。内存单位 MiB，磁盘单位 GiB |
 | `POST /api/console` | `kind=ssh` 使用 `cols, rows`，只能连接当前管理员在专用系统中激活的账户，`name` 可省略，`kind=vnc` 使用受管客户机名称。返回会话专属 `id` |
 | `GET /api/stream`、`POST /api/input`、`POST /api/disconnect` | 查询参数 `id`。前者为唯一输出流，输入按顺序发送最多 64 KiB 的原始字节。终端尺寸通过 `size=列数x行数` 调整 |
 
-管理员查询 `op=inventory` 时，`volumes[].disks` 记录建卷时的成员，`members` 以卷名为键，按同一顺序返回本次核验结果。只有 `state=matched` 才会带 `current` 设备名。其余状态包括 `missing`、`ambiguous`、`changed` 和 `unknown`。硬件在场不代表 MD 已正确组装，挂载操作仍需重新检查。不要把历史设备名当作当前设备名。
+管理员查询 `op=inventory` 时，`layouts` 按盘数列出支持的布局，提交仍需预检实际磁盘。磁盘操作使用 `diskControls[name].token` 绑定本次设备身份。给 `disk-settings` 传 `name, token, standby:{minutes,timeout}`，分钟为 0 时关闭，超时单位为秒。`disk-test` 传 `name, token, action`（`short` 或 `long`）。`pool-maintenance` 传 `name, token`（卷 UUID）、`action`（`check, scrub, repair`）。仅允许对检查结果有效且有不一致的受管 RAID 5/6 修复，另需 `confirm=REPAIR 卷名`。
+
+`volumes[].disks` 记录建卷时的成员，`members` 以卷名为键，按同一顺序返回本次核验结果。只有 `state=matched` 才会带 `current` 设备名。其余状态包括 `missing`、`ambiguous`、`changed` 和 `unknown`。硬件在场不代表 MD 已正确组装，挂载操作仍需重新检查。不要把历史设备名当作当前设备名。
 
 路径权限的 `rule` 包含 `subject, path, allow, deny, selfOnly`。允许与拒绝使用位掩码，浏览 1，读取 2，新建 4，修改 8，删除 16。详见[权限算法](ARCHITECTURE.md)。系统服务 action 为 `start, stop, restart, enable, disable`。虚拟机支持 `start, shutdown, reboot, destroy, eject, delete`。
 
@@ -96,7 +104,8 @@
 | --- | --- |
 | `GET /api/system` | 当前管理员的系统登录状态、SSH 限制、更新记录、固件和代理配置。`view=identity` 仅查询登录信息。`view=packages` 返回当前内核、是否有初装记录和软件包列表，限管理员 |
 | `POST /api/system` | `action=activate` 传 `systemPassword, publicKey`。`public-key` 仅更换公钥。`settings` 处理 `settings.mode`（auto、notify 或 off）、`settings.schedule`（at, days, releases）和 `settings.drivers`。网络配置单独提交。`check` 检查更新。`upgrade` 需 `confirm=UPDATE`。`driver` 需白名单包名 `driver` 和 `confirm=INSTALL`。`package-plan` 传 `selection`（names, upgrade），`package-apply` 传 `planId` |
-| `POST /api/power` | `action=reboot` 或 `poweroff`，对应操作的大写 `confirm`。若任务冲突或状态不明会拒绝。成功仅表示关机请求已提交 |
+| `POST /api/power` | `action=reboot` 或 `poweroff`，对应操作的大写 `confirm`。若任务冲突或状态不明会拒绝。成功表示请求已提交。重启时可带 `watch`（客户端随机 24 字节的 48 位小写十六进制） |
+| `GET /api/reboot-status` | 仅带 `X-ZSLM-Reboot` 票据，不依赖会话。匹配且系统已重新启动时返回 `rebooted:true`。单独重启网页进程不满足条件，未知票据返回 404 |
 | `GET /api/media` | DLNA 局域网接口、共享状态和策略版本，独立软件包安装也支持 |
 | `POST /api/media` | `revision, share`。`share` 含 `host, clients, root, user`。传 `null` 停用。只能选择非管理员身份 |
 

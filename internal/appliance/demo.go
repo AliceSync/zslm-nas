@@ -50,6 +50,8 @@ func (d *Demo) Do(req Request) (Status, error) {
 		}
 		d.trial = &networkTrial{ID: secure.Random(16), Old: *d.prefs, Until: time.Now().Unix() + 120}
 		d.prefs = &next
+	case "check-new", "check-promotion":
+		return Status{Managed: true}, CheckName(req.User)
 	case "packages":
 		return Status{Managed: true, Inventory: &Inventory{Kernel: "6.12 · 演示", Baseline: true, Items: []InstalledPackage{{"zslm-nas", version.Number, version.Number}, {"linux-image-amd64", "6.12.122-1", "6.12.117-1"}, {"smartmontools", "7.4", ""}}}}, nil
 	case "settings":

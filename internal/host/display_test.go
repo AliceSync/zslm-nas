@@ -1,7 +1,10 @@
 package host
 
 import (
+	"github.com/AliceSync/zslm-nas/internal/secure"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -26,5 +29,42 @@ func TestLoginIssue(t *testing.T) {
 		if _, e := issueText(443, bad, false, nil); e == nil {
 			t.Fatal(bad)
 		}
+	}
+}
+
+func TestConsoleDuringOutageAndLateNetwork(t *testing.T) {
+	dir := t.TempDir()
+	last, live, issue := filepath.Join(dir, "console.json"), filepath.Join(dir, "live.json"), filepath.Join(dir, "out", "banner.issue")
+	if text := consoleText(dir, live, nil); !strings.Contains(text, "ZSLM NAS") || !strings.Contains(text, "Waiting") || !strings.Contains(text, "SHA-256") {
+		t.Fatal(text)
+	}
+	ip, n, _ := net.ParseCIDR("192.0.2.9/24")
+	n.IP = ip
+	addrs := []net.Addr{n}
+	fp := strings.Repeat("CA", 32)
+	if err := secure.Save(last, ConsoleInfo{Port: 9443, Fingerprint: fp}); err != nil {
+		t.Fatal(err)
+	}
+	if err := secure.Save(live, ConsoleInfo{Port: 443, Fingerprint: "\\n\\u\nFAKE"}); err != nil {
+		t.Fatal(err)
+	}
+	text := consoleText(dir, live, addrs)
+	if !strings.Contains(text, fp) || !strings.Contains(text, "https://192.0.2.9:9443/") || !strings.Contains(text, "Last known") || strings.Contains(text, "FAKE") {
+		t.Fatal(text)
+	}
+	if err := secure.Save(live, ConsoleInfo{Port: 443, Fingerprint: fp, Setup: true}); err != nil {
+		t.Fatal(err)
+	}
+	text = consoleText(dir, live, addrs)
+	if !strings.Contains(text, "https://192.0.2.9/") || !strings.Contains(text, "First setup") {
+		t.Fatal(text)
+	}
+	for _, want := range []bool{true, false} {
+		if change, err := saveIssue(issue, text); err != nil || change != want {
+			t.Fatal(change, err)
+		}
+	}
+	if st, err := os.Stat(issue); err != nil || st.Mode().Perm() != 0644 {
+		t.Fatal("getty cannot read the banner")
 	}
 }

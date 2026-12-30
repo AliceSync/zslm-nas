@@ -21,24 +21,26 @@ import (
 )
 
 type Demo struct {
-	health   HealthReport
-	market   *market.Manager
-	system   appliance.Demo
-	mu       sync.Mutex
-	base     string
-	plans    planner
-	removals removals
-	disks    []Disk
-	arrays   []Array
-	volumes  []Volume
-	units    []Service
-	vms      []VM
+	sftpEnabled bool
+	standby     map[string]StandbyPolicy
+	health      HealthReport
+	market      *market.Manager
+	system      appliance.Demo
+	mu          sync.Mutex
+	base        string
+	plans       planner
+	removals    removals
+	disks       []Disk
+	arrays      []Array
+	volumes     []Volume
+	units       []Service
+	vms         []VM
 }
 
 func NewDemo(base string) *Demo {
 	d := &Demo{health: HealthReport{Policy: defaultHealth()}, base: base, market: market.New(filepath.Join(base, ".zslmnas-apps"), true).WithVolumes(func(name string) (*os.File, error) { return openAppRoot(base, name, true) })}
 	for i, name := range []string{"sda", "sdb", "sdc", "sdd", "sde", "sdf"} {
-		disk := Disk{Name: name, Model: "ZSLM Archive 4T", Bus: "sata", Size: 4000787030016, Device: fmt.Sprintf("8:%d", 16*i), Sequence: fmt.Sprint(i + 1), Serial: fmt.Sprintf("DEMO-4028-%02d", i+1), Sector: 512}
+		disk := Disk{ATA: true, Rotational: true, Name: name, Model: "ZSLM Archive 4T", Bus: "sata", Size: 4000787030016, Device: fmt.Sprintf("8:%d", 16*i), Sequence: fmt.Sprint(i + 1), Serial: fmt.Sprintf("DEMO-4028-%02d", i+1), Sector: 512}
 		if i < 2 {
 			disk.Blocked = "已加入演示阵列"
 			disk.FSType = "linux_raid_member"
@@ -62,6 +64,17 @@ func (d *Demo) Do(ctx context.Context, r Request) (Reply, error) {
 	defer d.mu.Unlock()
 	f := &Features{Single: true, ZFS: true, ZFSTools: true, ZFSModule: true, RAID: true, SMART: true, Libvirt: true}
 	switch r.Op {
+	case "sftp":
+		switch r.Action {
+		case "enable":
+			d.sftpEnabled = true
+		case "disable":
+			d.sftpEnabled = false
+		case "status":
+		default:
+			return Reply{}, os.ErrPermission
+		}
+		return Reply{SFTP: &SFTPStatus{Enabled: d.sftpEnabled, Running: d.sftpEnabled}}, nil
 	case "power":
 		if r.Action == "reboot" && r.Confirm == "REBOOT" || r.Action == "poweroff" && r.Confirm == "POWEROFF" {
 			return Reply{}, nil
@@ -79,7 +92,7 @@ func (d *Demo) Do(ctx context.Context, r Request) (Reply, error) {
 		}
 		st, e := d.system.Do(*r.System)
 		return Reply{System: &st}, e
-	case "inventory", "monitor", "health", "smart-scan", "smart-settings":
+	case "inventory", "monitor", "health", "smart-scan", "smart-settings", "disk-settings", "disk-test", "pool-maintenance":
 		if r.Op == "smart-settings" {
 			if r.Health == nil || !r.Health.valid() {
 				return Reply{}, os.ErrInvalid
@@ -99,7 +112,56 @@ func (d *Demo) Do(ctx context.Context, r Request) (Reply, error) {
 		reply, err := inventoryReply(slices.Clone(d.disks), slices.Clone(d.arrays), slices.Clone(d.volumes), f)
 		report := d.health
 		reply.Health = &report
-		return reply, err
+		if err != nil {
+			return Reply{}, err
+		}
+		reply.DiskControls = map[string]DiskControl{}
+		for _, drive := range reply.Disks {
+			c := DiskControl{Blocked: driveBlock(drive, reply, d.base)}
+			if c.Blocked == "" {
+				c.Token = driveTicket(drive)
+			}
+			if p, ok := d.standby[driveID(drive)]; ok {
+				c.Policy = &p
+				c.Status = "演示策略已应用"
+			}
+			reply.DiskControls[drive.Name] = c
+		}
+		reply.Maintenance = (&Machine{}).maintenanceList(reply)
+		if r.Op == "disk-settings" || r.Op == "disk-test" {
+			if _, _, e := driveArgs(r); e != nil {
+				return Reply{}, e
+			}
+			drive, e := selectedDrive(reply, r)
+			if e != nil {
+				return Reply{}, e
+			}
+			if r.Op == "disk-test" {
+				return Reply{Text: "模拟设备已通过自检"}, nil
+			}
+			if d.standby == nil {
+				d.standby = map[string]StandbyPolicy{}
+			}
+			d.standby[driveID(drive)] = *r.Standby
+			return Reply{}, nil
+		}
+		if r.Op == "pool-maintenance" {
+			for _, v := range reply.Volumes {
+				if v.Name == r.Name {
+					if err := validateMaintenance(r, v, reply.Maintenance[v.Name]); err != nil {
+						return Reply{}, err
+					}
+					for i := range d.arrays {
+						if d.arrays[i].UUID == v.UUID {
+							d.arrays[i].Mismatch = new(uint64)
+						}
+					}
+					return Reply{}, nil
+				}
+			}
+			return Reply{}, errPlan
+		}
+		return reply, nil
 	case "plan":
 		for _, v := range d.volumes {
 			if v.Name == r.Name {

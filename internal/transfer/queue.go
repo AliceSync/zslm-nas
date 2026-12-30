@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"log"
-	"net/http"
 	"os"
 	"path"
 	"regexp"
@@ -49,13 +48,13 @@ type Queue struct {
 	file   string
 	demo   bool
 	closed bool
-	client *http.Client
+	open   opener
 	audit  func(Task)
 }
 
-func New(file string, fs *vault.FS, demo bool, audit func(Task)) (*Queue, error) {
-	q := &Queue{fs: fs, file: file, demo: demo, slots: make(chan struct{}, 2), client: client(), audit: audit}
-	if e := secure.Load(file, &q.list); e != nil && !errors.Is(e, os.ErrNotExist) {
+func New(file string, fs *vault.FS, demo bool, fetchUID int, audit func(Task)) (*Queue, error) {
+	q := &Queue{fs: fs, file: file, demo: demo, slots: make(chan struct{}, 2), open: workerPeer{Socket, fetchUID}.open, audit: audit}
+	if e := secure.LoadBounded(file, &q.list, 4<<20); e != nil && !errors.Is(e, os.ErrNotExist) {
 		return nil, e
 	}
 	for _, t := range q.list {
@@ -69,6 +68,11 @@ func New(file string, fs *vault.FS, demo bool, audit func(Task)) (*Queue, error)
 	}
 	return q, nil
 }
+
+// Disabled preserves an unreadable queue without starting or replaying jobs.
+func Disabled() *Queue           { return &Queue{closed: true} }
+func (q *Queue) Available() bool { return q.fs != nil }
+
 func (q *Queue) Close() {
 	q.mu.Lock()
 	q.closed = true
@@ -79,7 +83,6 @@ func (q *Queue) Close() {
 	}
 	q.mu.Unlock()
 	q.wg.Wait()
-	q.client.CloseIdleConnections()
 }
 func (q *Queue) List(who string, admin bool) []Task {
 	q.mu.Lock()
@@ -110,30 +113,26 @@ func (q *Queue) Busy() bool {
 }
 
 func (q *Queue) AddManaged(who, raw, p, digest string, threads int, proxy string, profile netcfg.Profile, permitted func() bool) (string, error) {
+	if !q.Available() {
+		return "", errors.New("下载队列不可用，请检查系统状态")
+	}
 	if permitted == nil || !permitted() {
 		return "", os.ErrPermission
 	}
 	if threads < 1 || threads > MaxThreads {
 		return "", errors.New("下载连接数必须是 1 至 8")
 	}
-	transport := q.client
-	if proxy != "" || profile.Proxy != "" || profile.DNS != "" || len(profile.Hosts) > 0 || profile.Required {
-		var err error
-		transport, err = managedClient(profile, proxy)
-		if err != nil {
-			return "", err
-		}
-	}
+	job := fetchJob{URL: raw, Threads: threads, Proxy: proxy, Profile: profile}
 	host := "本机样本"
 	if q.demo {
 		if raw != SampleURL {
 			return "", errors.New("演示模式禁止访问外网，可使用离线样本")
 		}
 	} else {
-		u, e := parseURL(raw)
-		if e != nil {
+		if e := job.validate(); e != nil {
 			return "", e
 		}
+		u, _ := parseURL(raw)
 		host = u.Hostname()
 	}
 	if !sha.MatchString(digest) {
@@ -190,7 +189,7 @@ func (q *Queue) AddManaged(who, raw, p, digest string, threads int, proxy string
 	}
 	q.list = list
 	q.wg.Add(1)
-	go q.start(ctx, t, raw, transport, permitted)
+	go q.start(ctx, t, job, permitted)
 	return t.ID, nil
 }
 
@@ -216,10 +215,7 @@ func (q *Queue) Cancel(who, id string, admin bool) error {
 	}
 	return os.ErrNotExist
 }
-func (q *Queue) start(ctx context.Context, t *Task, raw string, transport *http.Client, permitted func() bool) {
-	if t.Proxied {
-		defer transport.CloseIdleConnections()
-	}
+func (q *Queue) start(ctx context.Context, t *Task, job fetchJob, permitted func() bool) {
 	defer q.wg.Done()
 	var err error
 	select {
@@ -232,7 +228,7 @@ func (q *Queue) start(ctx context.Context, t *Task, raw string, transport *http.
 		if !permitted() {
 			err = os.ErrPermission
 		} else {
-			err = q.fetch(ctx, t, raw, transport, permitted)
+			err = q.fetch(ctx, t, job, permitted)
 		}
 		<-q.slots
 	}
@@ -260,7 +256,7 @@ func (q *Queue) start(ctx context.Context, t *Task, raw string, transport *http.
 	}
 }
 
-func (q *Queue) fetch(ctx context.Context, t *Task, raw string, transport *http.Client, permitted func() bool) error {
+func (q *Queue) fetch(ctx context.Context, t *Task, job fetchJob, permitted func() bool) error {
 	var r io.Reader
 	var total int64
 	connections := 1
@@ -268,7 +264,7 @@ func (q *Queue) fetch(ctx context.Context, t *Task, raw string, transport *http.
 		r = strings.NewReader(Sample)
 		total = int64(len(Sample))
 	} else {
-		source, err := openSource(ctx, transport, raw, t.Threads)
+		source, err := q.open(ctx, job)
 		if err != nil {
 			return err
 		}
@@ -287,7 +283,7 @@ func (q *Queue) fetch(ctx context.Context, t *Task, raw string, transport *http.
 		q.mu.Unlock()
 	}})
 	if err != nil {
-		for _, e := range []error{errProxy, errDNS, errTLS, errURL, errRange, vault.ErrHash, vault.ErrLimit, vault.ErrSpace, os.ErrPermission, os.ErrExist, context.Canceled, context.DeadlineExceeded} {
+		for _, e := range []error{errWorker, errProxy, errDNS, errTLS, errURL, errRange, vault.ErrHash, vault.ErrLimit, vault.ErrSpace, os.ErrPermission, os.ErrExist, context.Canceled, context.DeadlineExceeded} {
 			if errors.Is(err, e) {
 				return e
 			}

@@ -40,6 +40,8 @@ export async function configurePort(){
  }
  const next=await dialog('网页管理端口',
   (status.warning?hint(status.warning,'warning'):'')+
+  (status.certificate?.warning?hint(status.certificate.warning,'warning'):'')+
+  (status.certificate?.fingerprint?`<p>${status.certificate.local?'本机签发':'自备证书'} · 有效期至 ${date(status.certificate.until)}</p><div class="codebox selectable">SHA-256<br>${esc(status.certificate.fingerprint)}</div>`:'')+
   field('HTTPS 端口','port',status.port,'number','min="443" max="65535" required')+
   check('使用其他端口时，允许从 443 跳转','from443',status.from443)+
   hint(status.http?'HTTP 80 会自动跳转到 HTTPS。新端口需在两分钟内验证。':'80 正被占用，未启动 HTTP 跳转。','info')+

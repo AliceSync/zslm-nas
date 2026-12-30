@@ -36,13 +36,13 @@
   <div class="wrap benefits">
     <article><div class="symbol">
       <svg viewBox="0 0 28 28" aria-hidden="true"><rect x="3.5" y="5" width="21" height="8" rx="3"/><rect x="3.5" y="15" width="21" height="8" rx="3"/><path d="M8 9h5m-5 10h5M20 9h.1M20 19h.1"/></svg>
-    </div><h2>磁盘与阵列</h2><p>选择单盘、RAID 或可选的 ZFS 存储池。定期读取 SMART，发现降级后限制写入并预警。</p></article>
+    </div><h2>磁盘与阵列</h2><p>先选磁盘，再比较 RAID 或 ZFS 的容量和容错能力。定期采样 SMART，发现降级时限制写入并预警。</p></article>
     <article><div class="symbol">
       <svg viewBox="0 0 28 28" aria-hidden="true"><path d="M3 10V7a2 2 0 0 1 2-2h6l3 3h8a2 2 0 0 1 2 2v3M5 23a2 2 0 0 1-2-2V10h9l2 2h10a1.5 1.5 0 0 1 1.5 2l-2 7a3 3 0 0 1-3 2H5Z"/></svg>
-    </div><h2>文件与共享</h2><p>按用户和目录分配权限。通过 WebDAV 访问文件，向电视共享媒体。</p></article>
+    </div><h2>文件与共享</h2><p>按用户和目录分配权限。用 WebDAV 令牌或 SFTP 公钥授权设备，通过 DLNA 向电视共享媒体。</p></article>
     <article><div class="symbol">
       <svg viewBox="0 0 28 28" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="2"/><rect x="16" y="16" width="8" height="8" rx="2"/><rect x="4" y="16" width="8" height="8" rx="2"/><path d="M20 4v8m-4-4h8"/></svg>
-    </div><h2>应用与下载</h2><p>为每个应用分配目录和读写权限。下载完成可同时发邮件和手机通知。</p></article>
+    </div><h2>应用与下载</h2><p>给应用分配目录和权限。独立下载服务支持分段、代理和校验，完成后推送到手机或邮箱。</p></article>
     <article><div class="symbol">
       <svg viewBox="0 0 28 28" aria-hidden="true"><rect x="3.5" y="4" width="21" height="16" rx="3"/><path d="m9 10 2.5 2.5L9 15m5 0h4m-8 9h8m-4-4v4"/></svg>
     </div><h2>系统与虚拟机</h2><p>安排 Debian 维护时间，检查作死Nas 新版本。管理员可直接打开自己的 SSH 终端。</p></article>
@@ -54,10 +54,13 @@
       <h2 id="preview-title">一张桌面，管理整台 NAS</h2>
       <div class="choices" aria-label="切换产品截图">
         <button type="button" aria-pressed="true" data-img="desktop" data-alt="作死Nas 桌面和系统概览">系统桌面</button>
-        <button type="button" aria-pressed="false" data-img="storage" data-alt="存储池、磁盘列表与 SMART 扫描计划">存储管理</button>
+        <button type="button" aria-pressed="false" data-img="storage" data-alt="存储池容量、卷状态和成员盘温度">存储管理</button>
+        <button type="button" aria-pressed="false" data-img="health" data-alt="SMART 定时采样、健康历史和磁盘自检">磁盘健康</button>
+        <button type="button" aria-pressed="false" data-img="protection" data-alt="四类图形验证码、失败计数、封禁期限和 IP 规则">登录防护</button>
+        <button type="button" aria-pressed="false" data-img="appearance" data-alt="主题预览、个人壁纸、主色和导入导出">桌面外观</button>
         <button type="button" aria-pressed="false" data-img="profile" data-alt="设置个人头像、共用密码与二步验证">账户安全</button>
         <button type="button" aria-pressed="false" data-img="notifications" data-alt="从桌面右上角打开通知中心">系统通知</button>
-        <button type="button" aria-pressed="false" data-img="system" data-alt="Debian 维护计划、软件包和作死Nas 版本">系统更新</button>
+        <button type="button" aria-pressed="false" data-img="system" data-alt="系统概览、电源控制和维护分类">系统管理</button>
         <button type="button" aria-pressed="false" data-img="store" data-alt="应用商店与安装权限">应用商店</button>
         <button type="button" aria-pressed="false" data-img="linux-guest" data-alt="嵌套虚拟机的图形引导控制台">虚拟机</button>
         <button type="button" aria-pressed="false" data-img="cloud-remote" data-alt="NAS 设备地址、证书与远程功能设置">远程访问</button>

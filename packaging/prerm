@@ -12,20 +12,20 @@ if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
         if [ -e /var/lib/zslm-nas-agent/netprofile.json ]; then
             /usr/bin/zslm-nas network-reset
         fi
-        systemctl disable --now zslm-nas-maintain.timer
+        systemctl disable --now zslm-nas-sftp.service zslm-nas-maintain.timer zslm-nas-display.service
         systemctl disable zslm-nas-hostkeys.service
-        console=/etc/systemd/system/getty@tty1.service.d/zslm-nas.conf
-        if [ "$(readlink "$console" || :)" = /usr/lib/zslm-nas/tty1.conf ]; then
+        console=/etc/systemd/system/getty@.service.d/zslm-nas.conf
+        if [ "$(readlink "$console" || :)" = /usr/lib/zslm-nas/getty.conf ]; then
             rm -f -- "$console"
         fi
         drop=/etc/systemd/system/ssh.service.d/zslm-nas.conf
         if printf '[Unit]\nRequires=zslm-nas-hostkeys.service\nAfter=zslm-nas-hostkeys.service\n' | cmp -s - "$drop"; then
             rm -f -- "$drop"
-            systemctl daemon-reload
         fi
+        systemctl daemon-reload
         echo 'Dedicated SSH policy, accounts, ZFS import restrictions and APT sources preserved. Arrange OS maintenance after removal.'
     fi
-    deb-systemd-invoke stop zslm-nas-net.service zslm-nas-link.service zslm-nas.service zslm-nas-agent.service
+    deb-systemd-invoke stop zslm-nas-net.service zslm-nas-link.service zslm-nas-fetch.service zslm-nas.service zslm-nas-agent.service
     if [ -f /etc/zslm-nas/appliance ]; then
         # Stop the writer before removing its periodically refreshed banner.
         rm -f -- /run/issue.d/50-zslm-nas.issue

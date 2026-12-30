@@ -68,15 +68,19 @@ from_disk() {
 grep -Fq 'squashfs-root/etc/systemd/system-generators/zfs-mount-generator -> /dev/null' root.list
 from_disk 'stat /etc/systemd/system-generators/zfs-mount-generator' >generator
 grep -Fq 'Fast link dest: "/dev/null"' generator
+console=/etc/systemd/system/getty@.service.d/zslm-nas.conf
+grep -Fq "squashfs-root$console -> /usr/lib/zslm-nas/getty.conf" root.list
+from_disk "stat $console" >getty
+grep -Fq 'Fast link dest: "/usr/lib/zslm-nas/getty.conf"' getty
 for path in usr/bin/zslm-nas usr/bin/gnapp usr/share/doc/zslm-nas/DEBIAN-{PACKAGES,SOURCES} \
-            usr/lib/systemd/system/zslm-nas{,-net,-agent,-link}.service \
+            usr/lib/systemd/system/zslm-nas{,-net,-agent,-link,-display,-sftp,-fetch}.service \
             etc/systemd/system/{zfs-import-cache,zfs-import-scan,zfs-mount,zfs-mount@,zfs-share}.service.d/90-zslm-nas.conf \
-            usr/lib/zslm-nas/tty1.conf etc/apt/sources.list.d/zslm-nas.sources etc/ssh/sshd_config etc/fstab "$kernel" "$initrd"; do
+            usr/lib/zslm-nas/{getty,sftp}.conf etc/apt/sources.list.d/zslm-nas.sources etc/ssh/sshd_config etc/fstab "$kernel" "$initrd"; do
     unsquashfs -cat system.squashfs "$path" >copy
     test -s copy
     from_disk "cat /$path" | cmp - copy
     case "$path" in
-        usr/bin/*|usr/lib/zslm-nas/tty1.conf|usr/lib/systemd/system/*) tar -xOf package.tar "./$path" | cmp - copy ;;
+        usr/bin/*|usr/lib/zslm-nas/getty.conf|usr/lib/zslm-nas/sftp.conf|usr/lib/systemd/system/*) tar -xOf package.tar "./$path" | cmp - copy ;;
         usr/share/doc/*) cmp "${path##*/}" copy ;;
         etc/ssh/sshd_config) grep -Fxq 'PermitRootLogin no' copy; grep -Fxq 'PrintMotd no' copy ;;
         etc/systemd/*) printf '[Unit]\nConditionPathExists=!/etc/zslm-nas/appliance\n' | cmp - copy ;;

@@ -22,9 +22,10 @@ import (
 )
 
 type Machine struct {
+	checks, scans       sync.Map
+	driveResults        sync.Map
 	health              healthStore
 	poolStates          sync.Map
-	displayMu           sync.Mutex
 	market              *market.Manager
 	appliance           *appliance.Engine
 	r                   runner
@@ -47,10 +48,8 @@ func NewMachine(uid, gid int) *Machine {
 
 func (m *Machine) Do(ctx context.Context, v Request) (Reply, error) {
 	switch v.Op {
-	case "display":
-		m.displayMu.Lock()
-		defer m.displayMu.Unlock()
-		return Reply{}, updateIssue(ctx, m.r, "/run/issue.d", v.Port, v.Name, v.Action == "setup")
+	case "sftp":
+		return m.shareService(ctx, v)
 	case "power":
 		return Reply{}, m.power(ctx, v)
 	case "market":
@@ -75,6 +74,19 @@ func (m *Machine) Do(ctx context.Context, v Request) (Reply, error) {
 		vs, e := m.records()
 		info := m.healthReport(false)
 		return Reply{Arrays: readArrays(), Volumes: vs, Health: &info}, e
+	case "disk-settings", "disk-test", "pool-maintenance":
+		if err := m.storageOps.enter(ctx); err != nil {
+			return Reply{}, err
+		}
+		defer m.storageOps.leave()
+		if !m.health.scan.TryLock() {
+			return Reply{}, errors.New("磁盘健康采样中，请稍后再试")
+		}
+		defer m.health.scan.Unlock()
+		if v.Op == "pool-maintenance" {
+			return m.poolMaintenance(ctx, v)
+		}
+		return m.diskAction(ctx, v)
 	case "smart-settings", "smart-scan":
 		return m.scanAction(ctx, v)
 	case "inventory", "monitor":
@@ -95,6 +107,10 @@ func (m *Machine) Do(ctx context.Context, v Request) (Reply, error) {
 			}
 		}
 		reply.Health = &info
+		if err == nil {
+			reply.DiskControls = m.diskControls(reply)
+			reply.Maintenance = m.maintenanceList(reply)
+		}
 		return reply, err
 	case "plan", "commit", "mount", "delete-plan", "delete":
 		if err := m.storageOps.enter(ctx); err != nil {

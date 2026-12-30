@@ -2,7 +2,6 @@
 Description=ZSLM NAS constrained local storage and service agent
 Wants=systemd-udev-settle.service
 After=local-fs.target systemd-udev-settle.service systemd-modules-load.service zfs-load-module.service
-Before=zslm-nas.service
 
 [Service]
 Type=simple

@@ -18,6 +18,7 @@ func (s *Server) power(w http.ResponseWriter, r *http.Request, a session) (any, 
 	var in struct {
 		Action  string `json:"action"`
 		Confirm string `json:"confirm"`
+		Watch   string `json:"watch,omitempty"`
 	}
 	if err := input(w, r, &in); err != nil {
 		return nil, err
@@ -46,13 +47,22 @@ func (s *Server) power(w http.ResponseWriter, r *http.Request, a session) (any, 
 			return nil, errors.New("请等待或取消所有下载任务")
 		}
 	}
-	for _, p := range s.plugins.Status() {
+	for _, p := range s.pluginStatus() {
 		if p.Status == "running" {
 			return nil, errors.New("请等待存储工具结束扫描")
 		}
 	}
+	watching := !s.demo && in.Action == "reboot" && in.Watch != ""
+	if watching {
+		if err := s.reboot.arm(in.Watch); err != nil {
+			return nil, err
+		}
+	}
 	_, err := s.host.Do(r.Context(), host.Request{Op: "power", Action: in.Action, Confirm: in.Confirm, Owner: a.ID})
 	s.audit.record(a.User, ip(r), "系统 · "+in.Action, "", err == nil)
+	if err != nil && watching {
+		s.reboot.clear()
+	}
 	if err == nil && !s.demo {
 		s.stopping = true
 	}

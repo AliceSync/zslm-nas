@@ -18,21 +18,22 @@ import (
 )
 
 type node struct {
-	Name     string   `json:"kname"`
-	Kind     string   `json:"type"`
-	Size     int64    `json:"size"`
-	Sector   int      `json:"log-sec"`
-	Device   string   `json:"maj:min"`
-	Serial   string   `json:"serial"`
-	Model    string   `json:"model"`
-	WWN      string   `json:"wwn"`
-	RO       *bool    `json:"ro"`
-	RM       *bool    `json:"rm"`
-	FS       string   `json:"fstype"`
-	PT       string   `json:"pttype"`
-	Mounts   []string `json:"mountpoints"`
-	Bus      string   `json:"tran"`
-	Children []node   `json:"children"`
+	Rotational *bool    `json:"rota"`
+	Name       string   `json:"kname"`
+	Kind       string   `json:"type"`
+	Size       int64    `json:"size"`
+	Sector     int      `json:"log-sec"`
+	Device     string   `json:"maj:min"`
+	Serial     string   `json:"serial"`
+	Model      string   `json:"model"`
+	WWN        string   `json:"wwn"`
+	RO         *bool    `json:"ro"`
+	RM         *bool    `json:"rm"`
+	FS         string   `json:"fstype"`
+	PT         string   `json:"pttype"`
+	Mounts     []string `json:"mountpoints"`
+	Bus        string   `json:"tran"`
+	Children   []node   `json:"children"`
 }
 
 func (n node) mounts() []string {
@@ -48,7 +49,8 @@ func (n node) mounts() []string {
 	return list
 }
 func (n node) disk() Disk {
-	d := Disk{Name: n.Name, Model: strings.TrimSpace(n.Model), Serial: strings.TrimSpace(n.Serial), WWN: strings.TrimSpace(n.WWN), Size: n.Size, Bus: n.Bus, Device: n.Device, Sector: n.Sector, Mounts: n.mounts(), FSType: n.FS}
+	ata := n.Kind == "disk" && (n.Bus == "ata" || n.Bus == "sata") && strings.HasPrefix(n.Name, "sd") && n.RO != nil && !*n.RO && n.RM != nil && !*n.RM && n.PT == ""
+	d := Disk{ATA: ata, Rotational: n.Rotational != nil && *n.Rotational, Name: n.Name, Model: strings.TrimSpace(n.Model), Serial: strings.TrimSpace(n.Serial), WWN: strings.TrimSpace(n.WWN), Size: n.Size, Bus: n.Bus, Device: n.Device, Sector: n.Sector, Mounts: n.mounts(), FSType: n.FS}
 	switch {
 	case !driveName.MatchString(n.Name) || n.Kind != "disk":
 		d.Blocked = "不支持的设备类型"
@@ -80,7 +82,7 @@ func readDisks(ctx context.Context, r runner) ([]Disk, error) {
 // Actions that can alter a disk still do a full inventory and independent
 // signature, generation and exclusive-open checks.
 func diskInventory(ctx context.Context, r runner, passive bool) ([]Disk, error) {
-	args := []string{"--bytes", "--json", "--tree", "--exclude", "7", "--output", "KNAME,TYPE,SIZE,LOG-SEC,MODEL,SERIAL,WWN,RO,RM,FSTYPE,PTTYPE,MOUNTPOINTS,TRAN,MAJ:MIN"}
+	args := []string{"--bytes", "--json", "--tree", "--exclude", "7", "--output", "KNAME,TYPE,SIZE,LOG-SEC,MODEL,SERIAL,WWN,RO,RM,ROTA,FSTYPE,PTTYPE,MOUNTPOINTS,TRAN,MAJ:MIN"}
 	if passive {
 		args = append(args, "--properties-by", "udev,none")
 	}
@@ -137,6 +139,9 @@ func readArrays() []Array {
 		}
 		md := func(key string) string { return field(filepath.Join(dir, "md", key)) }
 		a := Array{Device: name, Level: md("level"), UUID: md("uuid"), State: md("array_state"), Sync: md("sync_action"), Progress: md("sync_completed")}
+		if n, err := strconv.ParseUint(md("mismatch_cnt"), 10, 64); err == nil {
+			a.Mismatch = &n
+		}
 		if n, e := strconv.Atoi(md("degraded")); e == nil {
 			a.Degraded = n
 		} else {
@@ -197,26 +202,38 @@ func checkDrive(ctx context.Context, r runner, d Disk) error {
 	if e := noSignatures(ctx, r, dev); e != nil {
 		return e
 	}
-	fd, e := syscall.Open(dev, syscall.O_RDONLY|syscall.O_EXCL|syscall.O_CLOEXEC|syscall.O_NOFOLLOW, 0)
+	f, err := openDrive(d, syscall.O_EXCL)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return sampleBlank(f, d.Size)
+}
+
+// Pin and verify the specific block device across a bounded hardware operation.
+func openDrive(d Disk, flags int) (*os.File, error) {
+	if !driveName.MatchString(d.Name) || !generationUnchanged([]Disk{d}) {
+		return nil, errPlan
+	}
+	dev := "/dev/" + d.Name
+	fd, e := syscall.Open(dev, syscall.O_RDONLY|flags|syscall.O_CLOEXEC|syscall.O_NOFOLLOW, 0)
 	if e != nil {
-		return e
+		return nil, e
 	}
 	f := os.NewFile(uintptr(fd), dev)
-	defer f.Close()
 	info, e := f.Stat()
-	if e != nil {
-		return e
-	}
-	if info.Mode()&os.ModeDevice == 0 || info.Mode()&os.ModeCharDevice != 0 {
-		return errPlan
+	if e != nil || info.Mode()&os.ModeDevice == 0 || info.Mode()&os.ModeCharDevice != 0 {
+		f.Close()
+		return nil, errPlan
 	}
 	var seq uint64
 	// BLKGETDISKSEQ, <linux/fs.h>. Check the actual open device, not just sysfs.
 	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), 0x80081280, uintptr(unsafe.Pointer(&seq)))
 	if errno != 0 || strconv.FormatUint(seq, 10) != d.Sequence || diskField(d.Name, "dev") != d.Device {
-		return errPlan
+		f.Close()
+		return nil, errPlan
 	}
-	return sampleBlank(f, d.Size)
+	return f, nil
 }
 
 func smart(ctx context.Context, r runner, name string) (Reply, error) {

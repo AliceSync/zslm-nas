@@ -8,31 +8,49 @@ import (
 	"time"
 
 	"github.com/AliceSync/zslm-nas/internal/host"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
-// Publish the fingerprint of the certificate actually loaded by the HTTPS
-// listener. Refresh addresses after DHCP renewals and after initialization.
-func publishLogin(ctx context.Context, api host.API, fp string, port func() int, changes <-chan struct{}) {
-	tick := time.NewTicker(15 * time.Second)
+// Record only public facts, never a credential or the private key. The
+// runtime record lives exactly as long as the Web systemd unit. The last
+// known record survives a restart even if the next Web launch fails.
+func publishLogin(ctx context.Context, tls *secure.WebTLS, port func() int, changes <-chan struct{}) {
+	tick := time.NewTicker(10 * time.Second)
 	defer tick.Stop()
+	var saved, live host.ConsoleInfo
+	path := filepath.Join(state, "console.json")
+	if err := secure.Load(path, &saved); err != nil {
+		saved = host.ConsoleInfo{}
+	}
 	var failed bool
 	for {
-		v := host.Request{Op: "display", Name: fp, Port: port()}
-		if _, e := os.Stat(filepath.Join(state, "policy.json.initialized")); os.IsNotExist(e) {
-			v.Action = "setup"
+		_, err := os.Stat(filepath.Join(state, "policy.json.initialized"))
+		next := host.ConsoleInfo{Port: port(), Fingerprint: tls.Status().Fingerprint, Setup: os.IsNotExist(err)}
+		var issue error
+		if live != next {
+			if err := secure.Save(host.LiveConsole, next); err == nil {
+				live = next
+			} else {
+				issue = err
+			}
 		}
-		run, cancel := context.WithTimeout(ctx, 6*time.Second)
-		_, err := api.Do(run, v)
-		cancel()
-		if err != nil && !failed && ctx.Err() == nil {
-			log.Printf("更新登录提示失败: %v", err)
+		if saved != next {
+			if err := secure.Save(path, next); err == nil {
+				saved = next
+			} else {
+				issue = err
+			}
 		}
-		failed = err != nil
+		if issue != nil && !failed {
+			log.Printf("更新登录提示失败: %v", issue)
+		}
+		failed = issue != nil
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
 		case <-changes:
+		case <-tls.Changed():
 		}
 	}
 }

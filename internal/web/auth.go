@@ -5,12 +5,14 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/AliceSync/zslm-nas/internal/appliance"
+	"github.com/AliceSync/zslm-nas/internal/loginguard"
 	"github.com/AliceSync/zslm-nas/internal/model"
 	"github.com/AliceSync/zslm-nas/internal/otpqr"
 	"github.com/AliceSync/zslm-nas/internal/secure"
@@ -85,17 +87,24 @@ func (a *auth) reset(key string) {
 	delete(a.throttle, key)
 }
 func (a *auth) check(h secure.Password, p string) bool {
+	valid, _ := a.validatePassword(h, p)
+	return valid
+}
+func (a *auth) validatePassword(h secure.Password, p string) (valid, busy bool) {
 	select {
 	case a.hashing <- struct{}{}:
 		defer func() { <-a.hashing }()
-		return h.Check(p)
+		return h.Check(p), false
 	default:
-		return false
+		return false, true
 	}
 }
 
 func ip(r *http.Request) string {
 	addr, _, _ := net.SplitHostPort(r.RemoteAddr)
+	if parsed, e := netip.ParseAddr(addr); e == nil {
+		addr = parsed.Unmap().WithZone("").String()
+	}
 	if remoteLease(r) != nil {
 		return "relay/" + addr
 	}
@@ -193,6 +202,9 @@ func (s *Server) logout(w http.ResponseWriter, a session) {
 
 func (s *Server) identity(r *http.Request, a session) map[string]any {
 	data := map[string]any{"demo": s.demo, "setup": len(s.store.Snapshot().Users) == 0, "version": Version, "managed": s.managed, "remote": a.Scope != ""}
+	if a.ID == "" {
+		data["captcha"] = s.guard.Captcha()
+	}
 	if a.ID != "" {
 		u := s.store.Snapshot().Users[a.User]
 		data["user"] = a.User
@@ -230,10 +242,26 @@ type credential struct {
 	Password       string `json:"password"`
 	OTP            string `json:"otp"`
 
-	Demo bool `json:"demo"`
+	Demo    bool              `json:"demo"`
+	Captcha loginguard.Answer `json:"captcha,omitempty"`
 }
 
-func (s *Server) setup(in credential) error {
+func (s *Server) checkAccount(r *http.Request, name string, promotion bool) error {
+	if err := appliance.CheckName(name); err != nil {
+		return err
+	}
+	if !s.managed {
+		return nil
+	}
+	op := "check-new"
+	if promotion {
+		op = "check-promotion"
+	}
+	_, err := s.osCall(r.Context(), op, name)
+	return err
+}
+
+func (s *Server) setup(r *http.Request, in credential) error {
 	// Serialize the first write, including password hashing. Only a complete,
 	// valid submission can win. Viewing the form never reserves a device.
 	s.setupMu.Lock()
@@ -244,8 +272,8 @@ func (s *Server) setup(in credential) error {
 	if len(s.store.Snapshot().Users) > 0 {
 		return model.ErrClaimed
 	}
-	if !model.Name(in.User) || in.User == "root" {
-		return errors.New("请使用有效的管理员名称，root 为保留名称")
+	if err := s.checkAccount(r, in.User, false); err != nil {
+		return err
 	}
 	if s.managed {
 		if in.SystemPassword == "" {
@@ -294,8 +322,15 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, e
 	}
 	key := "login:" + ip(r)
-	if r.URL.Path != "/api/setup" && !s.auth.allow(key, 12) {
-		return nil, errSlow
+	setup := r.URL.Path == "/api/setup"
+	if !setup {
+		if err := s.guard.Check(ip(r), true); err != nil {
+			return nil, err
+		}
+		// Independent ceiling for CPU work, including allowlisted clients.
+		if !s.auth.allow(key, 90) {
+			return nil, errSlow
+		}
 	}
 	if s.demo && in.Demo {
 		in.User = demoUser
@@ -315,7 +350,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) (any, error) {
 	defer func() { s.audit.record(auditName, ip(r), op, "", ok) }()
 	if r.URL.Path == "/api/setup" {
 		op = "初始化"
-		if e := s.setup(in); e != nil {
+		if e := s.setup(r, in); e != nil {
 			return nil, e
 		}
 	}
@@ -324,12 +359,30 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) (any, error) {
 	// a second password check could strand its owner before system account
 	// activation if concurrent logins have filled all password workers.
 	if r.URL.Path != "/api/setup" && !(s.demo && in.Demo) {
+		failed := func(err error) error {
+			if s.guard.Failure(ip(r)) {
+				s.audit.record(auditName, ip(r), "登录自动封禁", "", false)
+				return loginguard.ErrBlocked
+			}
+			return err
+		}
+		if err := s.guard.Verify(ip(r), remoteScope(r), in.User, u.Revision, in.OTP != "", in.Captcha); err != nil {
+			if errors.Is(err, loginguard.ErrCaptcha) {
+				return nil, failed(err)
+			}
+			return nil, err
+		}
+		resume := func() (string, error) { return s.guard.Continue(ip(r), remoteScope(r), in.User, u.Revision) }
 		h := u.Password
 		if !found {
 			h = s.auth.dummy
 		}
-		if !s.auth.check(h, in.Password) || !found || u.Disabled {
-			return nil, errAuth
+		valid, busy := s.auth.validatePassword(h, in.Password)
+		if busy {
+			return nil, errSlow
+		}
+		if !valid || !found || u.Disabled {
+			return nil, failed(errAuth)
 		}
 		if u.EmailOTP {
 			key := mailBinding{in.User, remoteScope(r), "login", u.Revision}
@@ -337,20 +390,28 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) (any, error) {
 				op = "等待邮箱验证"
 				id, err := s.challenge(r.Context(), key, s.inbox.Profile(in.User).Mail, "登录验证")
 				ok = err == nil
-				return map[string]any{"needOTP": true, "emailOTP": true, "challenge": id, "sent": ok}, nil
+				next, e := resume()
+				if e != nil {
+					return nil, e
+				}
+				return map[string]any{"needOTP": true, "emailOTP": true, "challenge": id, "sent": ok, "continuation": next}, nil
 			}
 			_, valid := s.codes.accept(key, in.Challenge, in.OTP)
 			if !valid && (len(in.OTP) != 20 || s.verifyOTP(in.User, in.OTP, u.Revision) != nil) {
-				return nil, errAuth
+				return nil, failed(errAuth)
 			}
 		} else if u.MFA != "" {
 			if in.OTP == "" {
 				op = "等待动态口令"
 				ok = true
-				return map[string]bool{"needOTP": true}, nil
+				next, e := resume()
+				if e != nil {
+					return nil, e
+				}
+				return map[string]any{"needOTP": true, "continuation": next}, nil
 			}
 			if e := s.verifyOTP(in.User, in.OTP, u.Revision); e != nil {
-				return nil, errAuth
+				return nil, failed(errAuth)
 			}
 		}
 	}
@@ -359,6 +420,12 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) (any, error) {
 	}
 	if old, yes := s.current(r, false); yes {
 		s.logout(w, old)
+	}
+	if !setup {
+		if err := s.guard.Check(ip(r), true); err != nil {
+			return nil, err
+		}
+		s.guard.Success(ip(r))
 	}
 	sess := s.issue(w, r, in.User, u)
 	s.auth.reset(key)
@@ -545,6 +612,7 @@ func (s *Server) account(w http.ResponseWriter, r *http.Request, a session) (any
 			}
 			u.Password = nextPW
 			u.DAV = nil
+			u.SFTP = nil
 			rotate = true
 		case "enableMail":
 			if u.EmailOTP || u.MFA != "" || !s.checkMail(a, "enable", in.Challenge, in.OTP) {
@@ -552,6 +620,7 @@ func (s *Server) account(w http.ResponseWriter, r *http.Request, a session) (any
 			}
 			u.EmailOTP = true
 			u.DAV = nil
+			u.SFTP = nil
 			codes, hashes := recoveryCodes()
 			u.Recovery = hashes
 			result["recovery"] = codes
@@ -568,6 +637,7 @@ func (s *Server) account(w http.ResponseWriter, r *http.Request, a session) (any
 				return errAuth
 			}
 			u.DAV = nil
+			u.SFTP = nil
 			u.MFA = a.PendingMFA
 			u.LastStep = step
 			codes, hashes := recoveryCodes()
@@ -583,6 +653,7 @@ func (s *Server) account(w http.ResponseWriter, r *http.Request, a session) (any
 				return errAuth
 			}
 			u.DAV = nil
+			u.SFTP = nil
 			u.MFA = ""
 			u.EmailOTP = false
 			u.LastStep = 0
@@ -605,6 +676,7 @@ func (s *Server) account(w http.ResponseWriter, r *http.Request, a session) (any
 		return nil, e
 	}
 	if rotate {
+		s.pruneShares()
 		s.logout(w, a)
 		a = s.issue(w, r, a.User, updated)
 	}

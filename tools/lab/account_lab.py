@@ -17,7 +17,7 @@ def test(owner, tmp, require):
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True)
     staff.public_key = key.with_suffix(".pub").read_text().strip()
     staff.ssh[staff.ssh.index("-i")+1] = key
-    staff.ssh[-1] = "gna-labstaff@127.0.0.1"
+    staff.ssh[-1] = "labstaff@127.0.0.1"
     console = dict(kind="ssh", cols=92, rows=29)
 
     def change(action="updateUser", expected=200, **changes):
@@ -71,12 +71,12 @@ def test(owner, tmp, require):
         staff.login()
         staff.ssh_password(staff.password)
         staff.api("system", dict(action="public-key", publicKey=staff.public_key))
-        require(staff.sudo('test "$SUDO_USER" = gna-labstaff; id -u').strip() == "0", "sudo mapping")
+        require(staff.sudo('test "$SUDO_USER" = labstaff; id -u').strip() == "0", "sudo mapping")
 
     def revoked():
         staff.api("overview", expected=401)
         owner.sudo(r"""
-u=gna-labstaff
+u=labstaff
 test "$(getent passwd "$u" | cut -d: -f7)" = /usr/sbin/nologin
 test "$(passwd -S "$u" | cut -d' ' -f2)" = L
 case " $(id -Gn "$u") " in *" zslm-nas-admin "*) exit 1;; esac
@@ -95,14 +95,14 @@ exit 1
     change("addUser", role="member", newPassword=staff.password)
     member()
     enroll()
-    owner.sudo("if getent passwd gna-labstaff; then exit 1; fi")
+    owner.sudo("if getent passwd labstaff; then exit 1; fi")
     print("OK ordinary user has no OS account, system management or terminal access")
     promote()
     change(expected=400, role="member", groups=["missing"])
     require(staff.api("system?view=identity")["activated"], "invalid policy changed OS account")
     require(staff.api("console", console)["id"], "Web SSH was not opened")
     owner.sudo(r"""
-u=gna-labstaff
+u=labstaff
 test "$(id -u "$u")" != "$(id -u "$SUDO_USER")"
 test "$(stat -c %a "/home/$u")" = 700
 test -s "/etc/zslm-nas/keys/$u"
@@ -125,7 +125,7 @@ exit 1
     revoked()
     staff.login()
     staff.ssh_password(staff.password)
-    owner.sudo("test ! -e /etc/zslm-nas/keys/gna-labstaff")
+    owner.sudo("test ! -e /etc/zslm-nas/keys/labstaff")
     change(role="admin", disabled=True)
     revoked()
     require(owner.api("system?view=identity")["activated"], "primary identity disturbed")

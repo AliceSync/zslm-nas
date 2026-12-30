@@ -2,7 +2,7 @@
 
 作死Nas（`zslm-nas`）是非盈利组织[作死联萌](https://zslm.org/)基于 Debian 13 amd64 构建的开源 NAS 系统。用浏览器管理磁盘、共享目录、用户、应用和虚拟机。Go 服务和应用 SDK 只依赖标准库，桌面资源随程序分发。
 
-[下载安装](https://github.com/AliceSync/zslm-nas/releases) · [安装指南](docs/INSTALL.md) · [用户手册](docs/USER-GUIDE.md) · [自建中继](cloud/README.md) · [代理与 DNS](docs/NETWORK.md) · [本地构建](docs/BUILD.md) · [QEMU 测试](docs/QEMU.md) · [手动发行](docs/RELEASE.md)
+[下载安装](https://github.com/AliceSync/zslm-nas/releases) · [安装指南](docs/INSTALL.md) · [用户手册](docs/USER-GUIDE.md) · [自建中继](cloud/README.md) · [代理与 DNS](docs/NETWORK.md) · [本地构建](docs/BUILD.md) · [QEMU 测试](docs/QEMU.md) · [手动发行](docs/RELEASE.md) · [实测范围](docs/VALIDATION.md)
 
 ![作死Nas 桌面与程序坞](docs/images/desktop.png)
 
@@ -20,6 +20,8 @@
 **安装前备份并断开数据盘。** 图形安装会清空所选系统盘。专用安装接管 APT、系统维护和 SSH。首次开机核对屏幕上的 HTTPS 地址与证书指纹，立即在可信网络创建管理员。第一个成功提交的人取得管理权，无访问码或来源 IP 限制。默认 HTTPS 443，HTTP 80 跳转。设置一个至少 8 个字符的管理员密码即可登录网页、SSH 和使用 sudo。可改用独立系统密码。禁止远程 root 登录。
 
 当前版本适合隔离试部署。真机兼容性、断电恢复和安全边界需自行验收，详见[验证范围](docs/VALIDATION.md)和[安全策略](SECURITY.md)。
+
+专用安装的管理员使用同一个名字登录网页、TTY、SSH 和 Web SSH。例如管理员 `alice` 使用 `ssh alice@主机地址`，默认用网页登录密码执行 sudo。系统保留名、已有账户和组会在建号时检查。普通用户没有主机登录权限。关闭远程 root 登录。
 
 ## 只想先看看桌面
 
@@ -63,33 +65,44 @@ go build -mod=readonly -trimpath -buildvcs=false -o zslm-nas ./cmd/zslm-nas
 | 应用 | 能做什么 | 主要限制 |
 | --- | --- | --- |
 | 概览与日志 | CPU、内存、网络、卷空间、维护提示、账户活动 | 用户仅看自己的活动和已授权的卷 |
-| 存储管理 | 单盘 ext4、MD RAID 1/5/6/10、可选 OpenZFS、定期 SMART 和降级保护 | 仅在合格空盘创建。创建、删除须确认身份并验密。仅支持移除受管空池 |
+| 存储管理 | 按选盘数量显示 ext4、MD RAID 1/5/6/10、可选 OpenZFS 和预计容量 | 仅合格空盘可创建，只能删除受管空池。创建与删除要求管理员密码 |
+| 磁盘维护 | SMART 定时采样、自检、MD 一致性检查、ZFS Scrub、降级保护 | 休眠计时仅支持符合条件的直连 ATA 机械数据盘 |
 | 文件管理 | 搜索、多选、拖放上传、分块续传、编辑、预览、连续播放、校验、移动、回收站和 ZIP | 链接、跨挂载访问与特殊设备受限。播放格式取决于浏览器，未提供转码 |
 | 用户与权限 | 管理员与用户，组与路径 ACL，可查询权限来源 | 浏览、读取、新建、修改、删除分别授权。拒绝优先 |
-| 文件共享 | 按设备签发限目录的 WebDAV 令牌，授权局域网播放器访问 DLNA | DLNA 默认关闭，明文、只读、限定 IPv4 接口和客户端。未实现 SMB 和 NFS |
+| 文件共享 | [WebDAV](docs/USER-GUIDE.md#接入-webdav) 设备令牌、[SFTP](docs/USER-GUIDE.md#使用-sftp) 设备公钥、DLNA 媒体库 | SFTP 和 DLNA 默认关闭。SFTP 限私有 IPv4 和只读或新建。DLNA 明文、限指定设备只读。未提供托管 SMB 或 NFS |
 | 应用商店 | 安装内置应用、导入签名 `.gnapp`、更新、授权、定时服务、隔离发行者和卸载 | 本机离线目录，每个应用与用户分开运行。无任意安装脚本、外网或直接磁盘访问 |
 | 存储工具 | 文件索引、重复检测、完整性基线和报告 | 三项独立服务，输入、输出和拒绝规则分开设置 |
-| 下载中心 | 1 至 8 路分段下载、代理、取消、进度和 SHA-256 校验 | 仅公网 HTTPS 直链。用户需额外授权。校验通过后才发布文件 |
+| 下载中心 | 独立低权限进程、1 至 8 路分段下载、代理、取消、进度和 SHA-256 校验 | 仅公网 HTTPS 直链。用户需额外授权。校验通过后才发布文件 |
 | 系统管理 | Debian 软件包安装与更新、维护日程、固件、Web SSH、GitHub 版本检查 | 固定发行版和官方 HTTPS 软件源，新增固件需明确选择。不会自动重启 |
 | 系统服务 | 查看白名单中的服务、日志、开机状态，按策略启停 | 仅支持明确列出的操作 |
 | 虚拟机 | 校验 ISO，创建 QEMU 或 KVM 来宾，图形控制台、键鼠、光驱和电源操作 | x86-64、Q35、VirtIO、BIOS，默认不接入网络 |
 
-## 账户和通知
+## 桌面、账户和通知
+
+「设置 → 桌面外观」可实时预览壁纸、主色和窗口样式，导入或导出个人主题。管理员在「用户与权限 → 登录防护」设置随机验证码、失败窗口、封禁时长和 IP 地址规则。支持滑块、点击、识别和计算四种题型。默认 10 分钟内失败 8 次封禁 30 分钟。
 
 「设置」可修改头像，配置自己的 SMTP 服务器，验证收件地址后选择邮箱验证码或 TOTP。右上角铃铛打开通知中心。按事件订阅邮件、Bark、ntfy 或 Gotify，可向多个设备同时推送。[配置步骤](docs/USER-GUIDE.md)
 
 | 存储池和 SMART | 应用商店 |
 | --- | --- |
 | ![存储池与定期健康扫描](docs/images/storage.png) | ![本机安装目录](docs/images/store.png) |
+| 磁盘健康 | 登录防护 |
+| ![SMART、自检和历史数据](docs/images/health.png) | ![验证码、封禁和地址规则](docs/images/protection.png) |
 | 账户安全 | 通知中心 |
 | ![个人头像、SSH 和二步验证](docs/images/profile.png) | ![桌面右侧浮动通知面板](docs/images/notifications.png) |
 
 <details>
-<summary>安装完成、首次启动与管理入口</summary>
+<summary>桌面外观、安装完成与首次启动</summary>
+
+![自定义主题与导入导出](docs/images/appearance.png)
 
 ![选择立即重启或关机](docs/images/install-finish.png)
 ![本机登录提示、管理地址和测试机证书指纹](docs/images/console-login.png)
 ![首次设置管理员](docs/images/first-run.png)
+
+| 等待开机完成 | 返回登录 |
+| --- | --- |
+| ![确认新一次系统启动并提示已上线](docs/images/online.png) | ![居中的登录页面](docs/images/sign-in.png) |
 
 </details>
 
@@ -97,7 +110,7 @@ go build -mod=readonly -trimpath -buildvcs=false -o zslm-nas ./cmd/zslm-nas
 <summary>Web SSH、系统更新与虚拟机</summary>
 
 ![个人系统账户的 Web SSH](docs/images/web-ssh.png)
-![维护时间、Debian 包与作死Nas 版本](docs/images/system.png)
+![系统概览与电源管理](docs/images/system.png)
 ![嵌套虚拟机引导画面](docs/images/linux-guest.png)
 
 </details>

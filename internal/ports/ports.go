@@ -4,7 +4,6 @@ package ports
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"log"
@@ -29,6 +28,9 @@ type Config struct {
 }
 
 func (c Config) validate() error {
+	if c.Port == 2022 {
+		return errors.New("端口 2022 预留给独立 SFTP 服务")
+	}
 	if c.Port != 443 && (c.Port < 1024 || c.Port > 65535) || c.Port == 443 && c.From443 {
 		return errors.New("请选择 443 或 1024 至 65535 的 HTTPS 端口，默认端口无需额外跳转")
 	}
@@ -51,7 +53,7 @@ type Manager struct {
 	mu      sync.RWMutex
 	file    string
 	host    string
-	cert    tls.Certificate
+	cert    *secure.WebTLS
 	app     http.Handler
 	active  map[int]*endpoint
 	status  Status
@@ -62,7 +64,7 @@ type Manager struct {
 	listen  func(int) (net.Listener, error)
 }
 
-func New(dir string, cert tls.Certificate) *Manager {
+func New(dir string, cert *secure.WebTLS) *Manager {
 	h, _ := os.Hostname()
 	return &Manager{file: filepath.Join(dir, "entrance.json"), cert: cert, host: h,
 		active: make(map[int]*endpoint), errs: make(chan error, 1), changed: make(chan struct{}, 1),
@@ -77,22 +79,25 @@ func (m *Manager) Start(app http.Handler) error {
 	}
 	m.app = app
 	c := Config{Port: 443}
-	if err := secure.Load(m.file, &c); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("管理入口配置: %w", err)
-	}
-	if err := c.validate(); err != nil {
-		return err
+	if err := secure.LoadBounded(m.file, &c, 64<<10); err != nil && !os.IsNotExist(err) || c.validate() != nil {
+		c = Config{Port: 443}
+		m.status.Warning = "入口设置损坏，已临时采用默认配置。请重新保存管理端口。"
 	}
 	if err := m.bind(c.Port); err != nil {
-		if c.Port == 443 {
-			return err
+		wanted := c.Port
+		var fallback int
+		for _, port := range []int{443, 8443, 9443, 10443} {
+			if port != wanted && m.bind(port) == nil {
+				fallback = port
+				break
+			}
 		}
-		log.Printf("管理端口 %d 不可用，回退到 443: %v", c.Port, err)
-		m.status.Warning = "上次配置的端口被占用，临时使用 443。请重新保存入口设置。"
-		c = Config{Port: 443}
-		if err := m.bind(c.Port); err != nil {
-			return err
+		if fallback == 0 {
+			return fmt.Errorf("管理端口和备用 HTTPS 端口均不可用: %w", err)
 		}
+		c = Config{Port: fallback}
+		m.status.Warning = fmt.Sprintf("端口 %d 不可用，正在临时使用 HTTPS %d。请检查端口占用并重新保存设置。", wanted, fallback)
+		log.Print(m.status.Warning)
 	}
 	if c.From443 {
 		if err := m.bind(443); err != nil {
@@ -152,7 +157,7 @@ func (m *Manager) bind(p int) error {
 		http.NotFound(w, r)
 	})
 	if p != 80 {
-		srv.TLSConfig = &tls.Config{Certificates: []tls.Certificate{m.cert}, MinVersion: tls.VersionTLS12}
+		srv.TLSConfig = m.cert.Config()
 	}
 	m.active[p] = ep
 	go func() {
@@ -201,7 +206,7 @@ func (m *Manager) redirect(w http.ResponseWriter, r *http.Request, port int) {
 	// Preserve verified DNS names and the machine hostname, e.g. nas.local.
 	h = strings.ToLower(h)
 	if h != "" && len(h) <= 253 && strings.IndexFunc(h, func(c rune) bool { return !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '.' || c == '-') }) < 0 {
-		if _, e := netip.ParseAddr(h); e != nil && (strings.EqualFold(h, m.host) || strings.EqualFold(h, m.host+".local") || h == "localhost" && local.IP.IsLoopback() || m.cert.Leaf != nil && m.cert.Leaf.VerifyHostname(h) == nil) {
+		if _, e := netip.ParseAddr(h); e != nil && (strings.EqualFold(h, m.host) || strings.EqualFold(h, m.host+".local") || h == "localhost" && local.IP.IsLoopback() || m.cert.Pair().Leaf != nil && m.cert.Pair().Leaf.VerifyHostname(h) == nil) {
 			name = h
 		}
 	}

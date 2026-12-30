@@ -52,7 +52,26 @@ type alert struct {
 
 func (s *Server) notices(ctx context.Context, visible []vault.Entry) []alert {
 	h, offline := s.health.snapshot(ctx, s.host)
-	rows := assess(h, offline, visible, s.plugins.Status(), time.Now(), s.tlsUntil, s.demo)
+	var until time.Time
+	var warning string
+	if s.webTLS != nil {
+		tls := s.webTLS.Status()
+		until = tls.Until
+		warning = tls.Warning
+	}
+	rows := assess(h, offline, visible, s.pluginStatus(), time.Now(), until, s.demo)
+	rows = append(rows, s.componentAlerts()...)
+	if s.offline.fetchDown.Load() {
+		rows = append(rows, alert{"orange", "下载进程离线", "请检查 zslm-nas-fetch 服务，恢复后可重新提交下载。", "downloads"})
+	}
+	if warning != "" {
+		rows = append(rows, alert{"orange", "HTTPS 证书需要确认", warning, "settings"})
+	}
+	if s.ports != nil {
+		if warn := s.ports.Status().Warning; warn != "" {
+			rows = append(rows, alert{"orange", "管理入口已调整", warn, "settings"})
+		}
+	}
 	if s.managed {
 		rows = s.maintenance.appendTo(rows)
 	}

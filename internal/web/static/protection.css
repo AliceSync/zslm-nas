@@ -1,0 +1,17 @@
+.guard-config .card{padding:18px}
+.guard-config textarea{width:100%;min-height:86px;resize:vertical;font-family:ui-monospace,monospace;font-size:13px;line-height:1.5}
+.guard-config .form-error:empty{display:none}
+.guard-bans{display:flex;flex-direction:column;gap:10px}
+.guard-bans>div{border-top:1px solid var(--line);padding-top:10px}
+.guard-config small{line-height:1.7}
+.captcha-box{display:flex;flex-direction:column;gap:8px}
+.captcha-refresh{display:inline-flex;align-items:center;gap:5px;padding:4px;color:var(--blue2);font-size:13px}
+.captcha-picture{position:relative;border-radius:12px;overflow:hidden;line-height:0;isolation:isolate;user-select:none}
+.captcha-picture>img{width:100%;height:auto;pointer-events:none}
+.captcha-picture.target{cursor:crosshair}
+.captcha-picture:focus-visible{outline:2px solid var(--blue)}
+.captcha-picture i{pointer-events:none;position:absolute;width:3px;height:100%;transform:translate(-50%,-50%);background:#ff713d;box-shadow:0 0 0 1px #fff}
+.captcha-picture.target i{background:#ffbb6a63;width:15%;height:auto;aspect-ratio:1;border-radius:50%;border:3px solid #ff713d;box-shadow:0 0 0 2px white,0 2px 12px #6c371642}
+.captcha-box input[type=range]{margin:0;padding:0;width:100%;height:22px;accent-color:var(--blue);cursor:ew-resize;border:0;box-shadow:none;background:none}
+.captcha-box input[type=text]{width:100%;height:39px;padding:0 12px;background:var(--card);border:1px solid var(--line);border-radius:10px}
+@media(max-width:520px){.guard-config .grid3,.guard-config .grid2{grid-template-columns:minmax(0,1fr)}}

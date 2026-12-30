@@ -22,13 +22,14 @@ type publicUser struct {
 	Disabled  bool     `json:"disabled"`
 	MFA       bool     `json:"mfa"`
 	DAV       bool     `json:"dav"`
+	SFTP      bool     `json:"sftp"`
 }
 
 func (s *Server) policyInfo() any {
 	data := s.store.Snapshot()
 	list := []publicUser{}
 	for k, u := range data.Users {
-		list = append(list, publicUser{u.Downloads, k, u.Role, u.Groups, u.Disabled, u.MFA != "" || u.EmailOTP, u.HasDAV(time.Now())})
+		list = append(list, publicUser{u.Downloads, k, u.Role, u.Groups, u.Disabled, u.MFA != "" || u.EmailOTP, u.HasDAV(time.Now()), len(u.SFTP) > 0})
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
 	return map[string]any{"users": list, "groups": data.Groups, "rules": data.Rules, "revision": data.Revision}
@@ -89,8 +90,8 @@ func (s *Server) policy(w http.ResponseWriter, r *http.Request, a session) (any,
 					return err
 				}
 			}
-			if in.Name == "root" {
-				return errors.New("root 为保留账户名")
+			if err := s.checkAccount(r, in.Name, false); err != nil {
+				return err
 			}
 			if _, ok := d.Users[in.Name]; ok {
 				return os.ErrExist
@@ -102,6 +103,7 @@ func (s *Server) policy(w http.ResponseWriter, r *http.Request, a session) (any,
 				return os.ErrNotExist
 			}
 			u.DAV = nil
+			u.SFTP = nil
 			d.Users[in.Name] = u
 		case "updateUser", "resetPassword", "clearMFA":
 			u, ok := d.Users[in.Name]
@@ -122,6 +124,11 @@ func (s *Server) policy(w http.ResponseWriter, r *http.Request, a session) (any,
 			revoke := s.managed && u.Role == "admin" && (in.Action == "resetPassword" ||
 				in.Action == "updateUser" && (in.Disabled || in.Role != "admin"))
 			if in.Action == "updateUser" {
+				if in.Role == "admin" && !in.Disabled && (u.Disabled || u.Role != "admin") {
+					if err := s.checkAccount(r, in.Name, true); err != nil {
+						return err
+					}
+				}
 				u.Groups = in.Groups
 				if d.Media != nil && d.Media.User == in.Name && (in.Role == "admin" || in.Disabled) {
 					d.Media = nil
@@ -156,6 +163,7 @@ func (s *Server) policy(w http.ResponseWriter, r *http.Request, a session) (any,
 				u.PendingSSH = s.managed && u.Role == "admin" && !u.Disabled
 			}
 			u.DAV = nil
+			u.SFTP = nil
 			u.Revision++
 			d.Users[in.Name] = u
 			if revoke {
@@ -189,6 +197,7 @@ func (s *Server) policy(w http.ResponseWriter, r *http.Request, a session) (any,
 	if in.Action == "updateUser" || in.Action == "resetPassword" || in.Action == "clearMFA" {
 		s.downloads.Revoke(in.Name)
 	}
+	s.pruneShares()
 	s.sweep()
 	return s.policyInfo(), nil
 }

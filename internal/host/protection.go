@@ -229,17 +229,25 @@ func (m *Machine) inspectStorage(ctx context.Context) {
 	}
 }
 func (m *Machine) watchStorage(ctx context.Context) {
+	// Start protection before any firmware command. The scan and a
+	// standby command share a lock, so defer automatic SMART collection
+	// until policies are applied. Keep inspecting between drive commands.
 	tick := time.NewTicker(15 * time.Second)
 	defer tick.Stop()
+	m.inspectStorage(ctx)
+	applied := make(chan struct{})
+	go func(ready chan struct{}) { defer close(ready); m.restoreStandby(ctx) }(applied)
 	for ctx.Err() == nil {
-		if available(smartctl) {
-			_ = m.beginHealth(ctx, false)
-		}
-		m.inspectStorage(ctx)
 		select {
 		case <-ctx.Done():
 			return
+		case <-applied:
+			applied = nil
 		case <-tick.C:
+			m.inspectStorage(ctx)
+		}
+		if applied == nil && available(smartctl) {
+			_ = m.beginHealth(ctx, false)
 		}
 	}
 }

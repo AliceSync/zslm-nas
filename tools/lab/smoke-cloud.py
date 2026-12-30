@@ -41,6 +41,16 @@ def checked_copy(path, digest, target):
 
 
 def prepare_disk(wd, args):
+    # A private builder can use its verified raw file directly and avoid a
+    # second compression/decompression cycle. Verify the private copy.
+    if args.image.suffix == ".img":
+        src = args.image
+        require(src.is_file() and not src.is_symlink() and src.stat().st_size == 16*2**30 and
+                re.fullmatch("[0-9a-fA-F]{64}", args.image_sha), "use a verified 16 GiB raw disk")
+        subprocess.run(["cp", "--sparse=always", "--reflink=auto", "--", src, wd/"disk.img"], check=True)
+        with (wd/"disk.img").open("rb") as f:
+            require(hashlib.file_digest(f, "sha256").hexdigest() == args.image_sha.lower(), "raw disk hash")
+        return
     checked_copy(args.image, args.image_sha, wd/"disk.img.xz")
     data = subprocess.check_output(["xz", "--robot", "--list", "disk.img.xz"], cwd=wd, text=True)
     totals = next(line.split("\t") for line in data.splitlines() if line.startswith("totals\t"))
@@ -114,21 +124,21 @@ def verify(wd, guest_pin, ssh, user):
     # The fixture certificate is scoped to disposable guest units and apt-helper. No change
     # to the host, distribution CA certificates, or real systemd state.
     sudo("""/bin/sh -ec 'install -m644 ./resolver.crt /run/gn-test-resolver.crt
-for s in zslm-nas-net zslm-nas-link zslm-nas; do
+for s in zslm-nas-net zslm-nas-link zslm-nas-fetch zslm-nas; do
     dir=/run/systemd/system/$s.service.d
     mkdir -p "$dir"
     echo "[Service]" >"$dir/test.conf"
     echo "Environment=SSL_CERT_FILE=/run/gn-test-resolver.crt" >>"$dir/test.conf"
 done
 systemctl daemon-reload
-systemctl restart zslm-nas zslm-nas-link'""")
+systemctl restart zslm-nas zslm-nas-link zslm-nas-fetch'""")
     text = sudo("./kit/install.sh --name relay.zslmnas.test:9445 --zone devices.zslmnas.test --listen 127.0.0.1:9445")
     pins = re.findall(r"SHA-256 ([0-9A-F]{64})", text)
     require(len(pins) == 2 and pins[0] != pins[1], "missing distinct server certificates")
     print("Installed non-root relay as a systemd service")
     sudo("""/bin/sh -ec 'systemctl is-active --quiet zslm-nas-server
 test "$(systemctl show -p User --value zslm-nas-server)" = zslm-nas-server
-for unit in zslm-nas zslm-nas-agent zslm-nas-link; do systemctl is-active --quiet "$unit"; done
+for unit in zslm-nas zslm-nas-agent zslm-nas-link zslm-nas-fetch; do systemctl is-active --quiet "$unit"; done
 /usr/sbin/sshd -T | grep -x "permitrootlogin no"'""")
     cfg = dict(web=user["password"], account=user["user"], nas=guest_pin, public=pins[0], panel=pins[1])
     print("Checking system resolver, authenticated proxy and NAS authorization")

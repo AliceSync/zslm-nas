@@ -1,0 +1,43 @@
+[Unit]
+Description=ZSLM NAS console addresses and HTTPS fingerprint
+ConditionPathExists=/etc/zslm-nas/appliance
+After=local-fs.target
+Wants=getty-pre.target
+Before=getty-pre.target getty.target
+
+[Service]
+Type=simple
+ExecStartPre=/usr/bin/zslm-nas display-once
+ExecStart=/usr/bin/zslm-nas display
+TimeoutStartSec=8s
+Restart=always
+RestartSec=4s
+UMask=0022
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/run
+InaccessiblePaths=-/var/lib/zslm-nas-agent -/var/lib/zslm-nas-link -/srv -/etc/ssh
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_NETLINK AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=~@mount @reboot @swap @module @raw-io @obsolete
+LimitCORE=0
+TasksMax=32
+MemoryMax=64M
+
+[Install]
+WantedBy=multi-user.target

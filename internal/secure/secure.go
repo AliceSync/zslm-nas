@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"unicode/utf8"
 )
 
@@ -129,11 +130,25 @@ func Decode(r io.Reader, v any) error {
 	}
 	return nil
 }
-func Load(file string, v any) error {
-	f, err := os.Open(file)
+func Load(file string, v any) error { return LoadBounded(file, v, 0) }
+
+// Local state is always a regular file. A stale FIFO, link or device must
+// not make startup wait forever or redirect a sensitive configuration read.
+func LoadBounded(file string, v any, limit int64) error {
+	f, err := os.OpenFile(file, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
+	st, e := f.Stat()
+	if e != nil {
+		return e
+	}
+	if !st.Mode().IsRegular() || limit > 0 && st.Size() > limit {
+		return os.ErrInvalid
+	}
+	if limit > 0 {
+		return Decode(io.LimitReader(f, limit+1), v)
+	}
 	return Decode(f, v)
 }

@@ -8,9 +8,10 @@ umask 077
 [[ $EUID != 0 && ( ( $# == 2 && -d $1 && -s $1/build-images.sh && ! -e $2 && ! -L $2 ) ||
     ( $# == 1 && $1 == --wifi-test ) ) ]] ||
     { echo 'usage: qemu-builder.sh PREPARED_INPUT NEW_OUTPUT_DIR | --wifi-test' >&2; exit 1; }
-for name in cpio mkfs.ext4 debugfs depmod debootstrap dpkg-deb gpgv python3 apt-get curl; do
+for name in cpio mkfs.ext4 debugfs depmod debootstrap dpkg-deb python3 apt-get; do
     command -v "$name" >/dev/null || { echo "missing $name" >&2; exit 1; }
 done
+command -v gpgv >/dev/null || command -v sqv >/dev/null || { echo 'missing gpgv or sqv' >&2; exit 1; }
 if [[ -z ${ZSLMNAS_QEMU_PREFIX:-} ]]; then command -v qemu-system-x86_64 >/dev/null; fi
 [[ ${ZSLMNAS_IMAGE_GIB:-16} =~ ^[1-9][0-9]{1,3}$ && ${ZSLMNAS_FIRMWARE:-common} =~ ^(none|common)$ ]]
 lab=$(mktemp -d --tmpdir zslm-nas-build.XXXXXXXX)
@@ -19,7 +20,7 @@ trap 'exit 1' INT TERM HUP
 flags=(--keyring "${ZSLMNAS_DEBIAN_KEYRING:-/usr/share/keyrings/debian-archive-keyring.gpg}" --seed "$lab/seed")
 if [[ ${ZSLMNAS_FIRMWARE:-common} == none ]]; then flags+=(--no-firmware); fi
 case ${ZSLMNAS_DEBIAN_MIRROR:-https://deb.debian.org/debian} in
-    https://deb.debian.org/debian) mirror=$lab/archive ;;
+    https://deb.debian.org/debian) command -v curl >/dev/null; mirror=$lab/archive ;;
     file:///*) mirror=$(realpath -e -- "${ZSLMNAS_DEBIAN_MIRROR#file://}");flags+=(--verify-only) ;;
     *) echo 'use the official Debian archive or a signed local cache' >&2; exit 1;;
 esac

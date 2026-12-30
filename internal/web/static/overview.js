@@ -2,7 +2,7 @@ import {$,api,icon,openApp,esc,fmt,bytes,date,ago,state,admin,demo,humanPath,act
 
 const pad=n=>String(n).padStart(2,'0')
 const upTime=t=>`${Math.floor(t/86400)} 天 ${pad(Math.floor(t%86400/3600))} 小时 ${pad(Math.floor(t%3600/60))} 分`
-const rate=n=>n>1048576?[fmt(n/1048576),'MB/s']:n>1024?[fmt(n/1024),'KB/s']:[fmt(n),'B/s']
+const rate=n=>n>=1048576?[fmt(n/1048576),'MiB/s']:n>=1024?[fmt(n/1024),'KiB/s']:[fmt(n),'B/s']
 function gauge(label,percent,color,tip){
   const val=Math.max(0,Math.min(100,Math.round(percent||0)))
   return `<div class="gauge" title="${esc(tip)}"><div><svg viewBox="0 0 80 80" aria-hidden="true">
@@ -29,8 +29,10 @@ function chart(rows){
 }
 
 export function volumeUsage(v){
- if(demo()&&v.name==='ocean')return {total:'4 TB',used:'1.68 TB',percent:42}
- if(demo()&&v.name==='local')return {total:'512 GB',used:'86.4 GB',percent:17}
+ if(demo()&&(v.name==='ocean'||v.name==='local')){
+  const [total,percent]=v.name==='ocean'?[4000787030016,42]:[512110190592,17]
+  return {total:bytes(total),used:bytes(total*percent/100),percent}
+ }
  const percent=v.total?Math.min(100,Math.round((1-v.free/v.total)*100)):0
  return {total:bytes(v.total),used:bytes(v.total-v.free),percent}
 }

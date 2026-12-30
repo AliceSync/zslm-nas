@@ -170,6 +170,10 @@ func execute(ctx context.Context, timeout time.Duration, in io.Reader, cmd strin
 		return "", ctx.Err()
 	}
 	if e != nil {
+		var exit *exec.ExitError
+		if cmd == getent && len(args) == 2 && errors.As(e, &exit) && exit.ExitCode() == 2 && out.buf.Len() == 0 && se.buf.Len() == 0 {
+			return "", errNoEntry
+		}
 		// Never expose stdin, secrets, raw APT sources or command arguments.
 		log.Printf("appliance command=%s failed=%v", cmd, e)
 		return "", errors.New(filepath.Base(cmd) + " 执行失败，请检查主机服务、锁和系统日志")
@@ -209,6 +213,8 @@ func (m *Engine) Do(ctx context.Context, r Request) (Status, error) {
 	var out Status
 	out.Managed = true
 	switch r.Action {
+	case "check-new", "check-promotion":
+		return out, m.preflight(ctx, r.User, r.Action == "check-promotion")
 	case "packages":
 		list, e := m.inventory(ctx)
 		out.Inventory = list

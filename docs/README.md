@@ -2,8 +2,12 @@
 
 | 目标 | 文档 |
 | --- | --- |
-| 下载、制作 U 盘、PVE 虚拟机、选盘、配网、初始化和升级 | [安装指南](INSTALL.md) |
+| 下载、制作 U 盘、PVE 虚拟机、选盘、配网、初始化和卸载 | [安装指南](INSTALL.md) |
 | 桌面、文件、共享、账户与应用 | [用户手册](USER-GUIDE.md) |
+| 验证码、自动封禁和 IP 访问规则 | [登录防护](USER-GUIDE.md#登录防护) |
+| 墙纸、窗口外观和主题导入导出 | [桌面外观](USER-GUIDE.md#保存和分享外观) |
+| 按设备配置文件和媒体共享 | [WebDAV](USER-GUIDE.md#接入-webdav) · [SFTP](USER-GUIDE.md#使用-sftp) · [DLNA](USER-GUIDE.md#开启-dlna-局域网播放) |
+| 选盘、RAID、健康检查和休眠 | [存储管理](USER-GUIDE.md#存储管理) |
 | 自建中继安装、升级和管理账户恢复 | [服务端手册](../cloud/README.md) |
 | 设备绑定、Token 轮换、证书与远程访问 | [接入指南](CLOUD.md) |
 | 代理、DNS、DoH、静态映射与回滚 | [网络设置](NETWORK.md) |

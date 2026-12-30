@@ -98,7 +98,7 @@ func testQueue(t *testing.T) *Queue {
 	}
 	fs := vault.New(dir, s)
 	queueFile := filepath.Join(dir, "jobs")
-	q, e := New(queueFile, fs, false, nil)
+	q, e := New(queueFile, fs, false, 0, nil)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -135,7 +135,12 @@ func TestQueueVerifiedPublication(t *testing.T) {
 	tr.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
 	}
-	q.client.Transport = tr
+	client := client()
+	client.Transport = tr
+	defer client.CloseIdleConnections()
+	q.open = func(ctx context.Context, j fetchJob) (downloadSource, error) {
+		return openSource(ctx, client, j.URL, j.Threads)
+	}
 	for _, v := range []struct{ name, hash string }{{"ok", "good"}, {"bad", "wrong"}, {"redirect", "good"}} {
 		_, err := q.AddWith("admin", "https://example.com/"+v.name+"?token=private", "/local/"+v.name, secure.Digest(v.hash), 1, "", func() bool { return true })
 		if err != nil {

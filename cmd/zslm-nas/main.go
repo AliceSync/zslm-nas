@@ -3,7 +3,6 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -27,6 +26,8 @@ import (
 	"github.com/AliceSync/zslm-nas/internal/plugin"
 	"github.com/AliceSync/zslm-nas/internal/ports"
 	"github.com/AliceSync/zslm-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/sftp"
+	"github.com/AliceSync/zslm-nas/internal/transfer"
 	"github.com/AliceSync/zslm-nas/internal/web"
 )
 
@@ -47,8 +48,23 @@ func run(args []string) error {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	if len(args) == 3 && args[0] == "sftp-key" || len(args) == 2 && args[0] == "-c" && args[1] == "zslm-sftp" {
+		account := sftp.Login
+		if args[0] == "sftp-key" {
+			account = sftp.KeyAccount
+		}
+		uid, _, err := ids(account)
+		webID, _, webErr := ids("zslm-nas")
+		if err != nil || webErr != nil || uid == webID || uid != os.Geteuid() {
+			return os.ErrPermission
+		}
+		if account == sftp.KeyAccount {
+			return sftp.Key(ctx, webID, args[1], args[2], os.Stdout)
+		}
+		return sftp.Session(ctx, webID)
+	}
 	usage := func() error {
-		return errors.New("用法: zslm-nas demo [-listen 127.0.0.1:9080] | serve | agent | link | net-service | network-reset | worker ID | maintain {daily|manual} | version")
+		return errors.New("用法: zslm-nas demo [-listen 127.0.0.1:9080] | serve | agent | display | link | fetch | net-service | network-reset | worker ID | maintain {daily|manual} | version")
 	}
 	if len(args) == 0 {
 		return usage()
@@ -65,6 +81,13 @@ func run(args []string) error {
 			return usage()
 		}
 		return appliance.New().Maintain(ctx, args[1])
+	case "fetch":
+		uid, _, e := ids(transfer.Account)
+		webID, _, we := ids("zslm-nas")
+		if e != nil || we != nil || webID == uid || uid != os.Geteuid() {
+			return os.ErrPermission
+		}
+		return transfer.RunWorker(ctx, webID)
 	case "net-service":
 		uid, _, e := ids("zslm-nas-net")
 		if e != nil || uid != os.Geteuid() {
@@ -80,6 +103,11 @@ func run(args []string) error {
 			return os.ErrPermission
 		}
 		return link.Run(ctx, link.StateDir, link.ControlPath, link.Socket{Path: link.IngressPath, UID: webID})
+	case "display", "display-once":
+		if os.Geteuid() != 0 || !appliance.Enabled() {
+			return os.ErrPermission
+		}
+		return host.Display(ctx, state, args[0] == "display-once")
 	case "agent":
 		return agent(ctx)
 	case "worker":
@@ -160,8 +188,6 @@ func frontend(ctx context.Context, demo bool, args []string) error {
 	cfg := web.Config{Demo: demo, Managed: demo || appliance.Enabled(), Workers: map[string]int{}}
 	socket := plugin.Socket
 	mode := os.FileMode(0666)
-	var pair tls.Certificate
-	var fp string
 	if demo {
 		h, _, e := net.SplitHostPort(*listen)
 		if e != nil || h != "127.0.0.1" && h != "::1" {
@@ -189,22 +215,7 @@ func frontend(ctx context.Context, demo bool, args []string) error {
 		cfg.Volumes = "/srv/zslm-nas"
 		cfg.CheckVolume = local.Registry(local.RuntimeDir).Verify
 		cfg.Host = host.NewClient(host.Socket)
-		linkID, _, err := ids("zslm-nas-link")
-		if err != nil || linkID == uid {
-			return errors.New("请检查 zslm-nas-link 独立服务账户")
-		}
-		cfg.Link = &link.Socket{Path: link.ControlPath, UID: linkID}
-		cfg.Ingress = link.IngressPath
-		seen := map[int]bool{uid: true, linkID: true}
-		for _, id := range plugin.IDs {
-			n, _, e := ids("gn-" + id)
-			if e != nil || seen[n] {
-				return errors.New("插件进程必须使用唯一的系统账户")
-			}
-			cfg.Workers[id] = n
-			seen[n] = true
-		}
-
+		peers(&cfg, uid, ids)
 	}
 	lock, e := os.Open(cfg.Dir)
 	if demo && errors.Is(e, os.ErrNotExist) {
@@ -220,37 +231,38 @@ func frontend(ctx context.Context, demo bool, args []string) error {
 		return errors.New("状态目录已被其他进程使用")
 	}
 	if !demo {
-		generate := cert == "" && key == ""
-		if generate {
-			cert = filepath.Join(state, "cert.pem")
-			key = filepath.Join(state, "key.pem")
-		}
-		pair, fp, e = secure.Certificate(cert, key, generate)
+		cfg.TLS, e = secure.NewWebTLS(state, cert, key)
 		if e != nil {
 			return e
 		}
-		cfg.TLSUntil = pair.Leaf.NotAfter
-		cfg.TLSFingerprint = fp
 		if *listen == "" {
-			cfg.Ports = ports.New(state, pair)
+			cfg.Ports = ports.New(state, cfg.TLS)
 		}
-		log.Print("TLS 证书 SHA-256 ", fp)
+		log.Print("TLS 证书 SHA-256 ", cfg.TLS.Status().Fingerprint)
+		go cfg.TLS.Watch(ctx)
 	}
 	app, e := web.New(cfg)
 	if e != nil {
 		return e
 	}
 	defer app.Close()
-	broker, listener, e := local.Listen(socket, -1, mode, app.Broker())
-	if e != nil {
-		return e
-	}
-	defer broker.Close()
-	errch := make(chan error, 3)
-	go func() { errch <- broker.Serve(listener) }()
+	errch := make(chan error, 1)
 	defer cancel()
-	if !demo {
-		go app.Broker().Restore(ctx)
+	if app.Broker() != nil {
+		broker, listener, err := local.Listen(socket, -1, mode, app.Broker())
+		if err != nil {
+			app.WorkerFailure(err)
+		} else {
+			defer broker.Close()
+			go func() {
+				if err := broker.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) && ctx.Err() == nil {
+					app.WorkerFailure(err)
+				}
+			}()
+			if !demo {
+				go app.Broker().Restore(ctx)
+			}
+		}
 	}
 	if cfg.Ports != nil {
 		if err := cfg.Ports.Start(app); err != nil {
@@ -259,11 +271,10 @@ func frontend(ctx context.Context, demo bool, args []string) error {
 		defer cfg.Ports.Close()
 		log.Printf("HTTPS 管理端 :%d", cfg.Ports.Status().Port)
 		if cfg.Managed {
-			go publishLogin(ctx, cfg.Host, fp, func() int { return cfg.Ports.Status().Port }, cfg.Ports.Changed())
+			go publishLogin(ctx, cfg.TLS, func() int { return cfg.Ports.Status().Port }, cfg.Ports.Changed())
 		}
 		select {
 		case <-ctx.Done():
-		case e = <-errch:
 		case e = <-cfg.Ports.Errors():
 		}
 	} else {
@@ -280,11 +291,11 @@ func frontend(ctx context.Context, demo bool, args []string) error {
 			log.Printf("演示 http://%s/ · 仅回环地址，退出时清理临时数据", l.Addr())
 			go func() { errch <- server.Serve(l) }()
 		} else {
-			server.TLSConfig = &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12}
+			server.TLSConfig = cfg.TLS.Config()
 			log.Printf("HTTPS 固定监听 %s", l.Addr())
 			go func() { errch <- server.ServeTLS(l, "", "") }()
 			if cfg.Managed {
-				go publishLogin(ctx, cfg.Host, fp, func() int { return l.Addr().(*net.TCPAddr).Port }, nil)
+				go publishLogin(ctx, cfg.TLS, func() int { return l.Addr().(*net.TCPAddr).Port }, nil)
 			}
 		}
 		select {

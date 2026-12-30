@@ -96,12 +96,15 @@ func New(dir string, fs *vault.FS, store *model.Store, api host.API, demo bool, 
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return nil, e
 	}
+	if st, e := os.Lstat(dir); e != nil || !st.IsDir() || st.Mode().Perm()&0022 != 0 {
+		return nil, os.ErrPermission
+	}
 	b := &Broker{dir: dir, fs: fs, store: store, host: api, demo: demo, state: map[string]*runtimeState{}, uids: uids, audit: audit}
 	for _, id := range IDs {
 		g := store.Snapshot().Plugins[id]
 		st := &runtimeState{}
 		var saved savedReport
-		e := secure.Load(b.file(id), &saved)
+		e := secure.LoadBounded(b.file(id), &saved, 32<<20)
 		if id == "verify" && g.Generation != "" {
 			ref, err := b.loadBase(g, &saved, e)
 			if err != nil {

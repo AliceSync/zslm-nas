@@ -19,12 +19,12 @@ import (
 
 func TestPortTransaction(t *testing.T) {
 	dir := t.TempDir()
-	cert, _, err := secure.Certificate(filepath.Join(dir, "cert"), filepath.Join(dir, "key"), true)
+	cert, err := secure.NewWebTLS(dir, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	pool := x509.NewCertPool()
-	pool.AddCert(cert.Leaf)
+	pool.AddCert(cert.Pair().Leaf)
 	tr := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, ServerName: "localhost"}}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }, Transport: tr, Timeout: 3 * time.Second}
@@ -110,4 +110,49 @@ func TestPortTransaction(t *testing.T) {
 		t.Fatal("unable to return to 443")
 	}
 	probe(443, "GET", 200, "")
+}
+
+func TestHTTPSAvailableAfterPortConflictOrBrokenConfig(t *testing.T) {
+	dir := t.TempDir()
+	cert, err := secure.NewWebTLS(dir, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "entrance.json")
+	for _, raw := range []string{"{", "{\"port\":25}", "{\"port\":443}"} {
+		if err = os.WriteFile(path, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		m := New(dir, cert)
+		m.listen = func(port int) (net.Listener, error) {
+			if port != 9443 {
+				return nil, os.ErrPermission
+			}
+			return net.Listen("tcp", "127.0.0.1:0")
+		}
+		if err := m.Start(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })); err != nil {
+			t.Fatal(err)
+		}
+		st := m.Status()
+		if st.Port != 9443 || st.HTTP || st.Warning == "" {
+			t.Fatal(st)
+		}
+		pool := x509.NewCertPool()
+		pool.AddCert(cert.Pair().Leaf)
+		tr := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, ServerName: "localhost", MinVersion: tls.VersionTLS12}}
+		c := &http.Client{Transport: tr, Timeout: time.Second * 3}
+		resp, err := c.Get("https://" + m.active[9443].Addr().String() + "/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 204 {
+			t.Fatal(resp.StatusCode)
+		}
+		tr.CloseIdleConnections()
+		m.Close()
+		if b, e := os.ReadFile(path); e != nil || string(b) != raw {
+			t.Fatal("silently overwrote saved entrance")
+		}
+	}
 }

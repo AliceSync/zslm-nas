@@ -47,6 +47,10 @@ func (s *Server) dav(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(204)
 		return
 	}
+	if err := s.guard.Check(ip(r), false); err != nil {
+		fail(w, err)
+		return
+	}
 	who, token, ok := r.BasicAuth()
 	u, found := s.store.Snapshot().Users[who]
 	t, valid := u.FindDAV(secure.Digest(token), time.Now())

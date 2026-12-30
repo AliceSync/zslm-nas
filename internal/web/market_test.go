@@ -18,7 +18,7 @@ func TestManagedEnrollmentStoreAndGrants(t *testing.T) {
 	req.SystemPassword = ""
 	data := parse(t, b.call(200, "POST", "/api/setup", req))
 	b.csrf = data["csrf"].(string)
-	if data["ssh"] != "gna-tester" || data["systemError"] != nil {
+	if data["ssh"] != "tester" || data["systemError"] != nil {
 		t.Fatal("system credential not set")
 	}
 	if !parse(t, b.call(200, "GET", "/api/system?view=identity", nil))["activated"].(bool) {

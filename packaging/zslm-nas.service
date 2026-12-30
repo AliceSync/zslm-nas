@@ -1,7 +1,7 @@
 [Unit]
 Description=ZSLM NAS management desktop and file service
-Wants=network-online.target zslm-nas-agent.service
-After=network-online.target zslm-nas-agent.service
+Wants=zslm-nas-agent.service zslm-nas-fetch.service
+After=network.target
 
 [Service]
 Type=simple
@@ -23,7 +23,7 @@ PrivateTmp=yes
 PrivateDevices=yes
 ProtectSystem=strict
 ProtectHome=yes
-ReadWritePaths=/srv/zslm-nas
+ReadWritePaths=-/srv/zslm-nas
 InaccessiblePaths=-/var/lib/zslm-nas-agent -/var/lib/zslm-nas-link -/var/lib/libvirt
 ProtectControlGroups=yes
 ProtectKernelTunables=yes

@@ -127,7 +127,7 @@ func inventoryReply(disks []Disk, arrays []Array, vs []Volume, f *Features) (Rep
 	for _, v := range vs {
 		_, reports[v.Name] = resolveMembers(v.Disks, disks)
 	}
-	return Reply{Disks: disks, Arrays: arrays, Volumes: vs, Members: reports, Features: f}, nil
+	return Reply{Disks: disks, Arrays: arrays, Volumes: vs, Members: reports, Features: f, Layouts: availableLayouts(f, len(disks))}, nil
 }
 
 // identify makes a bijection between the original hardware and today's MD

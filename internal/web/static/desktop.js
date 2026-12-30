@@ -3,11 +3,14 @@ import {avatar,setAvatar} from './icons.js'
 import {dashboard,sync,showAlerts} from './overview.js'
 import {files,trash} from './files.js'
 import {storage,services,plugins,downloads,virtual} from './system.js'
-import {policy,settings,events,applyPrefs} from './accounts.js'
+import {loadTheme} from './theme.js'
+import {policy,settings,events} from './accounts.js'
 import {market,refreshApps} from './market.js'
 import {shares} from './shares.js'
 import {appliance} from './appliance.js'
 import {remote} from './remote.js'
+import {challengeForm} from './protection.js'
+import {resumeReboot} from './reboot.js'
 import {terminal} from './console.js'
 
 register('dashboard','系统概览',[820,608],dashboard)
@@ -62,6 +65,7 @@ function showAbout(){
  <p class="muted">双击窗口标题栏可最大化。按 Alt + M 最小化，Alt + 空格打开全部应用。</p>`)
 }
 function desktop(){
+ loadTheme()
  setAvatar(state.me.avatar)
  $('#login').hidden=true;$('#desktop').hidden=false
  $('#bar').innerHTML=`<div><button class="brand" data-do="home" title="显示桌面"><img src="/logo.svg" alt="">作死Nas</button><b></b>
@@ -123,7 +127,7 @@ function desktop(){
  openApp('dashboard')
  if(state.me.ports&&location.hash==='#web-port')import('./ports.js').then(m=>m.configurePort()).catch(e=>notice(e.message,true))
  refreshApps().catch(()=>{})
- setInterval(()=>{if(!document.hidden)sync(true).catch(()=>{})},3000)
+ setInterval(()=>{if(!document.hidden&&!state.restarting)sync(true).catch(()=>{})},3000)
  document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync(true).catch(()=>{})})
  let lastActive=0
  function touched(e){
@@ -134,36 +138,47 @@ function desktop(){
  document.addEventListener('keydown',touched)
 }
 
-function login(needOTP=false,prior,challenge={}){
+function login(needOTP=false,prior,challenge={},message=''){
  const setup=state.me.setup,managed=setup&&state.me.managed
  const area=$('#login')
  area.hidden=false
  area.innerHTML=`<form class="welcome glass ${managed?'enroll':''}">
   <div class="login-logo"><img src="/logo.svg" alt="">作死Nas</div>
   <h1>${setup?'设置你的 NAS':needOTP?'双因素验证':'欢迎回来'}</h1>
-  <p>${setup?'请核对主机的 HTTPS 证书指纹。首个完成注册的人将成为管理员，请在可信网络中操作。':needOTP?(challenge.emailOTP?(challenge.sent?'请输入邮箱收到的 6 位验证码或一次性恢复码。':'邮件暂未送达，请使用恢复码或稍后重试。'):'输入动态口令或一次性恢复码。'):'登录作死Nas 桌面'}</p>
+  <p>${setup?'请在可信网络核对 HTTPS 指纹。首个注册成功的人将成为管理员。':needOTP?(challenge.emailOTP?(challenge.sent?'请输入邮箱收到的 6 位验证码或一次性恢复码。':'邮件暂未送达，请使用恢复码或稍后重试。'):'输入动态口令或一次性恢复码。'):'登录作死Nas 桌面'}</p>
   ${needOTP?field('验证码','otp','','text','autocomplete="one-time-code" required autofocus'):`<label class="field"><span>${setup?'管理员名称':'账户'}</span><input autocomplete="username" name="user" placeholder="小写字母开头" pattern="[a-z][a-z0-9_\\-]{0,30}" required></label>
    <label class="field"><span>${managed?'管理员密码':'密码'}</span><input type="password" name="password" placeholder="${setup?'至少 8 个字符':'请输入密码'}" autocomplete="${setup?'new-password':'current-password'}" ${setup?'minlength="8"':''} required></label>`}
   ${setup?field('再次输入密码','repeat','','password','required'):''}
-  ${managed?`<div class="enroll-sub">${icon('terminal',17)}此密码也用于 SSH 和 sudo，可在设置中改用独立密码。</div>
+  ${managed?`<div class="enroll-sub">${icon('terminal',17)}SSH 使用相同用户名，sudo 默认共用密码。系统与服务保留名称不可用。</div>
   <div class="enroll-wide">${field('SSH 公钥（可选）','publicKey','','text','maxlength="512" placeholder="ssh-ed25519 …"')}</div>`:''}
-  <div class="form-error" role="alert"></div><button class="btn primary" type="submit">${setup?'完成初始化':'登录'}${icon('arrow',18)}</button>
+  ${!setup&&!needOTP&&state.me.captcha?'<div class="captcha-box"></div>':''}
+  <div class="form-error" role="alert">${esc(message)}</div><button class="btn primary" type="submit">${setup?'完成初始化':'登录'}${icon('arrow',18)}</button>
   ${demo()?action('进入本机演示','demo','play','flat'):''}
   ${needOTP?action('返回登录','back','left','flat'):''}
   <small>作死联萌 · zslm.org · v${esc(state.me.version)} ${demo()?'· 本机演示':'· HTTPS'}</small>
  </form>`
  const form=$('form',area)
+ const box=$('.captcha-box',area),puzzle=box?challengeForm(box):null
  async function submit(data){
   const btn=$('button[type=submit]',form)
+  if(btn.disabled)return
+  if(puzzle&&!data.demo){
+   try{data.captcha=puzzle.value()}catch(e){$('.form-error',form).textContent=e.message;return}
+  }
   btn.disabled=true
   try{
    const me=await api(setup?'setup':'login',data)
-   if(me.needOTP){login(true,{...data,challenge:me.challenge},me);return}
+   if(me.needOTP){login(true,{...data,challenge:me.challenge,captcha:me.continuation?{id:me.continuation}:undefined},me);return}
    state.me=me;form.reset();area.replaceChildren()
    sessionStorage.removeItem('loggedOut')
    desktop()
    if(me.systemError){notice(me.systemError,true);openApp('system',{tab:'ssh'})}
-  }catch(e){$('.form-error',form).textContent=e.message;btn.disabled=false}
+  }catch(e){
+   if(!setup&&!puzzle&&e.message.includes('图形验证')){state.me.captcha=true;login(false,null,{},e.message);return}
+   if(needOTP&&prior?.captcha){login(false,null,{},e.message+'，请重新登录。');return}
+   $('.form-error',form).textContent=e.message;btn.disabled=false
+   if(e.status!==429&&e.status!==403)puzzle?.load()
+  }
  }
  form.onsubmit=e=>{
   e.preventDefault()
@@ -175,8 +190,8 @@ function login(needOTP=false,prior,challenge={}){
  $('[data-act=back]',form)?.addEventListener('click',()=>login())
 }
 async function boot(){
- applyPrefs()
  try{
+  if(resumeReboot())return
   state.me=await api('session')
   if(state.me.demo&&!state.me.user&&!sessionStorage.getItem('loggedOut'))state.me=await api('login',{demo:true})
   if(!state.me.user){login();return}

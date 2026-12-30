@@ -1,0 +1,37 @@
+[Unit]
+Description=ZSLM NAS isolated OpenSSH file sharing
+ConditionPathExists=/etc/zslm-nas/appliance
+After=network.target zslm-nas-hostkeys.service zslm-nas.service
+Wants=zslm-nas-hostkeys.service
+
+[Service]
+Type=exec
+UMask=0077
+ExecStartPre=/usr/sbin/sshd -t -f /usr/lib/zslm-nas/sftp.conf
+ExecStart=/usr/sbin/sshd -D -e -f /usr/lib/zslm-nas/sftp.conf
+Restart=on-failure
+RestartSec=10s
+KillMode=control-group
+TimeoutStopSec=10s
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+InaccessiblePaths=-/srv/zslm-nas -/var/lib/zslm-nas -/var/lib/zslm-nas-agent -/var/lib/zslm-nas-link -/var/lib/libvirt
+ReadWritePaths=-/run -/var/log
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+LimitCORE=0
+TasksMax=256
+MemoryMax=384M
+
+[Install]
+WantedBy=multi-user.target

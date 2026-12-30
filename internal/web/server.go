@@ -18,12 +18,12 @@ import (
 	"strings"
 	"sync"
 	"syscall"
-	"time"
 
 	"github.com/AliceSync/zslm-nas/cloud/link"
 	"github.com/AliceSync/zslm-nas/internal/appliance"
 	"github.com/AliceSync/zslm-nas/internal/console"
 	"github.com/AliceSync/zslm-nas/internal/host"
+	"github.com/AliceSync/zslm-nas/internal/loginguard"
 	"github.com/AliceSync/zslm-nas/internal/media"
 	"github.com/AliceSync/zslm-nas/internal/model"
 	"github.com/AliceSync/zslm-nas/internal/netcfg"
@@ -42,21 +42,26 @@ const Version = version.Number
 var desktop embed.FS
 
 type Config struct {
-	Notifications  notify.Transport
-	Ports          *ports.Manager
-	Link           *link.Socket
-	Ingress        string
-	Managed        bool
-	Dir            string
-	Volumes        string
-	Host           host.API
-	Demo           bool
-	Workers        map[string]int
-	TLSUntil       time.Time
-	TLSFingerprint string
-	CheckVolume    func(string, *os.File) error
+	FetchUID           int
+	SFTP               *SFTPSocket
+	WorkersUnavailable bool
+	LinkUnavailable    bool
+	Notifications      notify.Transport
+	Ports              *ports.Manager
+	Link               *link.Socket
+	Ingress            string
+	Managed            bool
+	Dir                string
+	Volumes            string
+	Host               host.API
+	Demo               bool
+	Workers            map[string]int
+	TLS                *secure.WebTLS
+	CheckVolume        func(string, *os.File) error
 }
 type Server struct {
+	sftp        fileGateway
+	offline     availability
 	inbox       *notify.Center
 	codes       challengeBook
 	images      chan struct{}
@@ -67,6 +72,8 @@ type Server struct {
 	loops       sync.WaitGroup
 	writeGate   sync.RWMutex
 	stopping    bool
+	reboot      rebootWatch
+	guard       *loginguard.Guard
 	media       *media.Controller
 	marketMu    sync.RWMutex
 	schedules   appSchedules
@@ -87,7 +94,7 @@ type Server struct {
 	downloads   *transfer.Queue
 	metrics     metrics
 	health      healthCache
-	tlsUntil    time.Time
+	webTLS      *secure.WebTLS
 	otpTag      string
 	static      http.Handler
 	cancel      context.CancelFunc
@@ -100,44 +107,56 @@ func New(cfg Config) (*Server, error) {
 	if e := os.MkdirAll(cfg.Dir, 0700); e != nil {
 		return nil, e
 	}
-	s := &Server{ports: cfg.Ports, managed: cfg.Managed, dir: cfg.Dir, demo: cfg.Demo, host: cfg.Host, tlsUntil: cfg.TLSUntil}
+	s := &Server{ports: cfg.Ports, managed: cfg.Managed, dir: cfg.Dir, demo: cfg.Demo, host: cfg.Host, webTLS: cfg.TLS}
 	// Distinguish the same account name on different devices. This is
 	// only an authenticator label. Certificate renewal cannot change a key.
-	if secure.Hex(strings.ToLower(cfg.TLSFingerprint), 32) {
-		s.otpTag = "@" + strings.ToUpper(cfg.TLSFingerprint[:8])
+	if cfg.TLS != nil {
+		s.otpTag = "@" + cfg.TLS.Status().Fingerprint[:8]
 	}
 	var e error
 	s.store, e = model.Open(filepath.Join(s.dir, "policy.json"))
 	if e != nil {
 		return nil, e
 	}
+	s.sftp = fileGateway{writers: make(chan struct{}, 4), tickets: make(map[string]shareTicket), sessions: make(map[net.Conn]*fileSession)}
+	s.reboot.load(s.dir)
+	s.guard = loginguard.Open(s.dir)
 	s.files = vault.NewManaged(cfg.Volumes, s.store, cfg.CheckVolume)
 	s.uploads = vault.NewUploads(s.files)
 	s.audit.file = filepath.Join(cfg.Dir, "audit.jsonl")
 	if e = s.audit.load(); e != nil {
-		return nil, e
+		s.warn("审计记录无法完整读取", "请核对 audit.jsonl 文件类型、权限与磁盘空间，部分新活动可能仅在内存中可见。", "events", e)
 	}
 	s.auth.init()
 	s.images = make(chan struct{}, 2)
 	if e = s.initInbox(cfg.Notifications); e != nil {
-		return nil, e
+		if s.inbox.HasProfiles() {
+			s.warn("通知历史已转为临时记录", "请检查 notifications/history.json。历史队列未重放，当前通知只保存在内存。", "settings", e)
+		} else {
+			s.warn("邮件与推送已暂停", "请核对通知密钥与加密账户配置。邮件验证仍为必需，未关闭任何账户的二步验证。", "settings", e)
+		}
 	}
 	if cfg.Demo {
 		if e = s.seed(cfg.Volumes); e != nil {
 			return nil, e
 		}
 	}
-	s.plugins, e = plugin.New(filepath.Join(cfg.Dir, "reports"), s.files, s.store, cfg.Host, cfg.Demo, cfg.Workers, func(id, target string, ok bool) {
-		s.audit.record("plugin:"+id, "local", "插件扫描", target, ok)
-	})
-	if e != nil {
-		return nil, e
+	if cfg.WorkersUnavailable {
+		s.WorkerFailure(errToolsOffline)
+	} else {
+		s.plugins, e = plugin.New(filepath.Join(cfg.Dir, "reports"), s.files, s.store, cfg.Host, cfg.Demo, cfg.Workers, func(id, target string, ok bool) {
+			s.audit.record("plugin:"+id, "local", "插件扫描", target, ok)
+		})
+		if e != nil {
+			s.WorkerFailure(e)
+		}
 	}
-	s.downloads, e = transfer.New(filepath.Join(cfg.Dir, "queue.json"), s.files, s.demo, func(t transfer.Task) {
+	s.downloads, e = transfer.New(filepath.Join(cfg.Dir, "queue.json"), s.files, s.demo, cfg.FetchUID, func(t transfer.Task) {
 		s.audit.record(t.User, "local", "下载 · "+t.Status, t.Path, t.Status == "complete")
 	})
 	if e != nil {
-		return nil, e
+		s.downloads = transfer.Disabled()
+		s.warn("下载服务已暂停", "请检查 queue.json。原队列未修改，系统不会重放或覆盖损坏的任务。", "downloads", e)
 	}
 	static, e := fs.Sub(desktop, "static")
 	if e != nil {
@@ -148,20 +167,36 @@ func New(cfg Config) (*Server, error) {
 	s.metrics.init(s.demo)
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
-	if err := s.schedules.init(s.dir); err != nil {
-		cancel()
-		s.downloads.Close()
-		return nil, err
-	}
-	if cfg.Link != nil && !cfg.Demo {
-		if err := s.startGateway(ctx, *cfg.Link, cfg.Ingress); err != nil {
-			cancel()
-			s.downloads.Close()
-			return nil, err
+	if !cfg.Demo && s.downloads.Available() {
+		if cfg.FetchUID <= 0 {
+			s.warn("下载进程未就绪", "请核对下载服务的独立身份。管理页不会代替它访问下载源。", "downloads", os.ErrPermission)
+		} else {
+			s.loops.Go(func() { s.watchFetch(ctx, cfg.FetchUID) })
 		}
 	}
-	s.schedules.wg.Add(1)
-	go s.scheduleLoop(ctx)
+	if cfg.Managed && !cfg.Demo {
+		if cfg.SFTP == nil {
+			s.warn("SFTP 组件未就绪", "请检查专用服务身份，管理 SSH 不受影响。", "shares", os.ErrPermission)
+		} else if err := s.startSFTP(ctx, *cfg.SFTP); err != nil {
+			s.warn("SFTP 接口不可用", "请检查独立服务与通信目录。", "shares", err)
+		}
+	}
+	if err := s.schedules.init(s.dir); err != nil {
+		s.schedules.file = ""
+		s.schedules.runs = make(map[string]scheduleStatus)
+		s.warn("定时应用已暂停", "请核对 app-jobs.json，检查完成前不会执行定时任务。", "market", err)
+	} else {
+		s.schedules.wg.Add(1)
+		go s.scheduleLoop(ctx)
+	}
+	if cfg.LinkUnavailable {
+		s.warn("云服务已暂停", "请检查 zslm-nas-link 服务账户，局域网登录仍可用。", "system", os.ErrPermission)
+	}
+	if cfg.Link != nil && !cfg.LinkUnavailable && !cfg.Demo {
+		if err := s.startGateway(ctx, *cfg.Link, cfg.Ingress); err != nil {
+			s.warn("云服务已暂停", "无法建立独立的转发接口，请检查云服务通信配置。", "system", err)
+		}
+	}
 	s.media = media.New(s.store, s.files, s.demo)
 	s.loops.Go(func() { s.media.Watch(ctx) })
 	s.loops.Go(func() { s.monitor(ctx) })
@@ -243,7 +278,13 @@ func status(e error) (int, string) {
 	switch {
 	case errors.Is(e, errExpired), errors.Is(e, errAuth):
 		return 401, e.Error()
-	case errors.Is(e, errSlow):
+	case errors.Is(e, loginguard.ErrDenied):
+		return 403, e.Error()
+	case errors.Is(e, loginguard.ErrPolicy):
+		return 503, e.Error()
+	case errors.Is(e, loginguard.ErrCaptcha):
+		return 400, e.Error()
+	case errors.Is(e, errSlow), errors.Is(e, loginguard.ErrBusy), errors.Is(e, loginguard.ErrBlocked):
 		return 429, e.Error()
 	case errors.Is(e, host.ErrUnavailable):
 		return http.StatusServiceUnavailable, host.ErrUnavailable.Error()
@@ -370,6 +411,15 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) (any, error) {
 	if change && r.Header.Get("X-ZSLM-NAS") != "1" {
 		return nil, os.ErrPermission
 	}
+	if method == "GET" && p == "/api/reboot-status" {
+		return s.reboot.check(r.Header.Get("X-ZSLM-Reboot"))
+	}
+	if method == "GET" && p == "/api/login-challenge" {
+		if !s.auth.allow("challenge:"+ip(r), 60) {
+			return nil, errSlow
+		}
+		return s.guard.NewChallenge(ip(r), remoteScope(r))
+	}
 	if method == "GET" && p == "/api/session" {
 		a, _ := s.current(r, false)
 		return s.identity(r, a), nil
@@ -385,6 +435,8 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, os.ErrPermission
 	}
 	switch method + " " + p {
+	case "GET /api/login-protection", "POST /api/login-protection":
+		return s.loginProtection(w, r, a)
 	case "GET /api/ping":
 		return success, nil
 	case "POST /api/logout":
@@ -393,6 +445,10 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) (any, error) {
 		return success, nil
 	case "GET /api/notifications", "POST /api/notifications":
 		return s.notifications(w, r, a)
+	case "GET /api/sftp", "POST /api/sftp":
+		return s.shareAPI(w, r, a)
+	case "GET /api/theme", "PUT /api/theme", "DELETE /api/theme", "POST /api/theme/preview":
+		return s.themeAPI(w, r, a)
 	case "GET /api/avatar", "PUT /api/avatar", "DELETE /api/avatar":
 		return s.avatarAPI(w, r, a)
 	case "POST /api/account":
@@ -420,6 +476,9 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) (any, error) {
 	case "GET /api/downloads", "POST /api/downloads":
 		if !s.store.Snapshot().Users[a.User].CanDownload() {
 			return nil, os.ErrPermission
+		}
+		if !s.downloads.Available() {
+			return nil, errors.New("下载队列不可用，请联系管理员核对系统状态")
 		}
 		if method == "GET" {
 			return s.downloads.List(a.User, a.Admin), nil
@@ -463,10 +522,19 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) (any, error) {
 	case "POST /api/install":
 		return s.installVM(w, r, a)
 	case "GET /api/plugins":
+		if s.offline.workersDown.Load() || s.plugins == nil {
+			return nil, errToolsOffline
+		}
 		return s.plugins.Status(), nil
 	case "GET /api/report":
+		if s.offline.workersDown.Load() || s.plugins == nil {
+			return nil, errToolsOffline
+		}
 		return s.plugins.Report(r.URL.Query().Get("id"))
 	case "POST /api/plugins":
+		if s.offline.workersDown.Load() || s.plugins == nil {
+			return nil, errToolsOffline
+		}
 		return s.configure(w, r, a)
 	case "POST /api/console", "GET /api/stream", "POST /api/input", "POST /api/disconnect":
 		return s.consoleAPI(w, r, a)
@@ -499,7 +567,7 @@ func (s *Server) hostAPI(w http.ResponseWriter, r *http.Request, a session) (any
 		return nil, os.ErrPermission
 	}
 	switch v.Op {
-	case "plan", "delete-plan", "mount", "service", "vm", "smart-settings", "smart-scan":
+	case "plan", "delete-plan", "mount", "service", "vm", "smart-settings", "smart-scan", "disk-settings", "disk-test", "pool-maintenance":
 		if err := s.alive(a); err != nil {
 			return nil, err
 		}
@@ -535,7 +603,7 @@ func (s *Server) hostAPI(w http.ResponseWriter, r *http.Request, a session) (any
 	} else {
 		out, e = s.host.Do(r.Context(), v)
 	}
-	if v.Op == "delete" || v.Op == "mount" || v.Op == "commit" || v.Op == "smart-settings" || v.Op == "smart-scan" {
+	if v.Op == "delete" || v.Op == "mount" || v.Op == "commit" || v.Op == "smart-settings" || v.Op == "smart-scan" || v.Op == "pool-maintenance" {
 		s.health.invalidate()
 	}
 	if out.Plan != nil {

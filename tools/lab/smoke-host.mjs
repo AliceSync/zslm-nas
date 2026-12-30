@@ -1,5 +1,6 @@
 // Real first registration, RAID 1 or nested libvirt only in a fresh, private QEMU child.
-// Usage and space requirements in tools/README.md. No remote target option.
+// --entry needs no data disks and follows a real reboot initiated from the desktop.
+// Usage and space requirements in tools/README.md.
 import assert from 'node:assert/strict'
 import {execFileSync, spawn} from 'node:child_process'
 import {createHash, randomBytes} from 'node:crypto'
@@ -14,11 +15,17 @@ import {fileURLToPath} from 'node:url'
 
 const [mode, source, digest, target, isoDigest] = process.argv.slice(2)
 const withVM = mode === '--vm'
+const entry = mode === '--entry'
 assert(process.platform === 'linux' && process.getuid() !== 0, 'run as an ordinary Linux user')
-assert(((process.argv.length === 6 && mode === '--raid1') ||
+assert(((process.argv.length === 6 && (mode === '--raid1' || entry)) ||
   (process.argv.length === 7 && withVM && /^[a-f0-9]{64}$/.test(isoDigest))) &&
   source.endsWith('.img.xz') && /^[a-f0-9]{64}$/.test(digest),
-  'usage: node tools/lab/smoke-host.mjs --raid1|--vm RELEASE.img.xz SHA256 NEW_LAB [ISO_SHA256]')
+  'usage: node tools/lab/smoke-host.mjs --entry|--raid1|--vm RELEASE.img.xz SHA256 NEW_LAB [ISO_SHA256]')
+// Match qemu.sh. Never let the resource-saving option weaken the empty
+// disk and exact-size checks on both sides of the guest boundary.
+const dataSize = mode === '--raid1' ? process.env.ZSLMNAS_VM_DATA_GIB || '20' : '20'
+assert(/^([2-9]|1[0-9]|20)$/.test(dataSize),'ZSLMNAS_VM_DATA_GIB must be 2..20')
+const dataBytes = Number(dataSize)*2**30
 assert(lstatSync(source).isFile(), 'expected a regular compressed image')
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const version = execFileSync(root+'scripts/version.sh', {encoding:'utf8'}).trim()
@@ -42,7 +49,7 @@ let identity, fsid, mdid, child, port, alternate
 
 function prepare() {
   const fs = statfsSync(work)
-  const space = withVM ? 12 : 45
+  const space = withVM || entry ? 12 : Math.max(12,2*Number(dataSize)+5)
   assert(fs.bavail * fs.bsize >= space*2**30, 'allow at least '+space+' GiB for this lab')
   copyFileSync(source, stored, constants.COPYFILE_EXCL)
   const actual = execFileSync('sha256sum', ['verified.img.xz'], {cwd:work,encoding:'utf8'}).split(' ')[0]
@@ -58,11 +65,11 @@ function prepare() {
 }
 
 function blank() {
-  assert.equal(readFileSync(vm+'/storage','utf8'), withVM?'nvme 0\n':'nvme 2\n')
-  if (withVM) return
+  assert.equal(readFileSync(vm+'/storage','utf8'), entry?'virtio 0\n':withVM?'nvme 0\n':'nvme 2\n')
+  if (entry || withVM) return
   for (const n of [1,2]) {
     const st = lstatSync(vm+'/data'+n+'.img')
-    assert(st.isFile() && st.size === 20*2**30 && st.nlink === 1 && st.blocks === 0,
+    assert(st.isFile() && st.size === dataBytes && st.nlink === 1 && st.blocks === 0,
       'expected two empty private virtual disks')
   }
 }
@@ -142,7 +149,7 @@ function makeTestCD() {
 }
 
 async function webSSH({js,click,until,shot,show,session}) {
-  assert.equal(session.ssh,'gna-labowner')
+  assert.equal(session.ssh,'labowner')
   await click('#dock [data-do=launch]')
   await click('#popup [data-act=terminal]')
   await show('.app-terminal .term-input')
@@ -152,9 +159,9 @@ async function webSSH({js,click,until,shot,show,session}) {
     e.dispatchEvent(new Event('input'))
     e.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',cancelable:true}))`,text)
   const output = 'document.querySelector(".app-terminal .terminal").textContent'
-  await until('return /gna-labowner@[^ ]+.*\\$/.test('+output+')',40)
+  await until('return /labowner@[^ ]+.*\\$/.test('+output+')',40)
   await line("printf 'USER=%s UID=%s\\n' \"$(id -un)\" \"$(id -u)\"")
-  await until('return /USER=gna-labowner UID=[1-9][0-9]{3,}/.test('+output+')',30)
+  await until('return /USER=labowner UID=[1-9][0-9]{3,}/.test('+output+')',30)
   await shot('web-ssh')
   await line('sudo -k -p "Verify account: " id')
   await until('return '+output+'.trimEnd().endsWith("Verify account:")',30)
@@ -164,6 +171,33 @@ async function webSSH({js,click,until,shot,show,session}) {
   await line('exit')
   await until('return document.querySelector(".app-terminal .term-input").disabled',30)
   console.log('OK Web SSH logged in as the administrator’s non-root system account')
+}
+
+async function webReboot({click,js,show,shot,until,state}) {
+  await click('.app-terminal [data-act=closeWin]')
+  await click('#dock [data-do=launch]')
+  await click('#popup [data-act=system]')
+  await click('.app-system [data-act=reboot]')
+  await show('dialog[open] [name=confirm]')
+  assert.deepEqual(await certificate(),identity)
+  assert.equal(monitor('status'),'running')
+  await js(`const f=document.querySelector("dialog[open] form")
+    f.elements.confirm.value='REBOOT'
+    f.requestSubmit()`)
+  await show('.reboot-panel .reboot-orbit')
+  await until(`return ['waiting','offline','uncertain'].includes(document.querySelector('.reboot-panel')?.dataset.phase)`,50)
+  await shot('reboot')
+  await until(`return !!document.querySelector('.reboot-panel[data-phase=ready]')`,580)
+  assert.deepEqual(await certificate(),identity)
+  assert.equal(monitor('status'),'running')
+  await shot('online')
+  await click('.reboot-panel .reboot-actions button')
+  await until(`return !document.querySelector('#login')?.hidden && !!document.querySelector('#login .welcome')`)
+  const info = await state()
+  assert(info.managed && !info.setup && !info.role && !info.demo && info.version===version)
+  await wait(700)
+  await shot('sign-in')
+  console.log('OK Web reboot, waiting panel, verified new boot and return to login')
 }
 
 // Use explicit QEMU forwardings, never the raw guest URLs, which could
@@ -330,12 +364,17 @@ async function verify(reboot) {
     assert(init.managed && !init.demo && init.setup === !reboot && init.version === version)
     if (!reboot) {
       await show('#login .enroll')
+      await js('return document.fonts.ready.then(()=>true)')
+      await wait(500)
       await shot('setup')
     }
     const capture = name => {
       monitor('shot',name+'.png')
       copyFileSync(vm+'/'+name+'.png',lab+'/'+name+'.png',constants.COPYFILE_EXCL)
     }
+    // A successful HTTPS handshake can precede the next independent
+    // getty refresh. Allow one display cycle before keeping the screenshot.
+    await wait(6000)
     capture(reboot?'reboot-login':'login')
     if (!reboot) {
       // A blank login line must not switch to a separate screen.
@@ -360,6 +399,14 @@ async function verify(reboot) {
     const session = await state()
     assert.equal(session.role,'admin')
     assert.equal(session.setup,false)
+    if (entry) {
+      assert.deepEqual(await certificate(),identity)
+      const disks = (await inventory()).disks
+      assert.equal(disks.length,1)
+      assert(disks[0].serial==='ZSLMNAS-QEMU-01' && disks[0].blocked && disks[0].mounts.includes('/'))
+      await webSSH({js,click,until,shot,show,session})
+      return webReboot({click,js,show,shot,until,state})
+    }
     if (withVM) {
       await checkPorts({js,send,show,click,until})
       await click('#dock [data-do=launch]')
@@ -382,14 +429,24 @@ async function verify(reboot) {
       const disks = (await inventory()).disks
       const data = disks.filter(d=>!d.blocked).sort((a,b)=>a.serial.localeCompare(b.serial))
       assert.deepEqual(data.map(d=>d.serial),['ZSLMNAS-DATA-1','ZSLMNAS-DATA-2'])
-      assert(data.every(d=>d.size===20*2**30 && d.sequence && /^vd[ab]$/.test(d.name)))
+      assert(data.every(d=>d.size===dataBytes && d.sequence && /^vd[ab]$/.test(d.name)))
       assert(disks.some(d=>d.serial==='ZSLMNAS-QEMU-01' && d.blocked && d.mounts.includes('/')))
       console.log('OK browser enrollment, refresh, protected system and two new QEMU disks')
+      await click('.app-storage [data-tab=disks]')
+      await show('.app-storage table')
       await shot('inventory')
+      await click('.app-storage [data-tab=pools]')
       await click('.app-storage [data-act=create]')
-      await show('dialog[open] [name=level]')
+      await show('dialog[open] [name=disks]')
+      const levels = () => js('return Array.from(document.querySelectorAll("dialog[open] [name=level]"), el => el.value)')
+      assert.deepEqual(await levels(),[])
+      await click('dialog[open] input[value="'+data[0].name+'"]')
+      assert.deepEqual(await levels(),['single'])
+      await click('dialog[open] input[value="'+data[1].name+'"]')
+      assert.deepEqual(await levels(),['1'])
+      assert.equal(await js('return document.querySelector("dialog[open] [name=level]:checked")?.value'),'1')
+      console.log('OK disk-first layout choices on two '+dataSize+' GiB blank drives')
       await js('document.querySelector("dialog[open] [name=name]").value="testmd"')
-      for (const disk of data) await click('dialog[open] input[value="'+disk.name+'"]')
       await click('dialog[open] button[type=submit]')
       await show('dialog[open] [name=confirm]')
       const phrase = await js('return document.querySelector("dialog[open] .mono").innerText')
@@ -474,7 +531,9 @@ async function boot(reboot) {
   await new Promise(resolve => listener.close(resolve))
   const env = {...process.env,ZSLMNAS_VM_PORT:String(port),ZSLMNAS_VM_DISPLAY:'none',
     ZSLMNAS_VM_ALT:withVM?String(alternate):'',ZSLMNAS_VM_HTTP:'',
-    ZSLMNAS_VM_BUS:'nvme',ZSLMNAS_VM_DATA:withVM?'0':'2',ZSLMNAS_VM_FIRMWARE:'uefi',ZSLMNAS_VM_SSH:''}
+    ZSLMNAS_VM_BUS:entry?'virtio':'nvme',ZSLMNAS_VM_DATA:entry||withVM?'0':'2',
+    ZSLMNAS_VM_DATA_BUS:'virtio',ZSLMNAS_VM_DATA_GIB:dataSize,ZSLMNAS_VM_REBOOT:entry?'1':'0',
+    ZSLMNAS_VM_FIRMWARE:entry?'bios':'uefi',ZSLMNAS_VM_SSH:'',ZSLMNAS_VM_SFTP:''}
   child = spawn(root+'scripts/qemu.sh',reboot?['boot',vm]:['raw',vm,image],
     {env,stdio:['ignore','ignore','inherit']})
   const exited = once(child,'exit')
@@ -522,7 +581,7 @@ try {
   assert.equal(process.exitCode || 0,0,'interrupted')
   await boot(false)
   assert.equal(process.exitCode || 0,0,'interrupted')
-  if (!withVM) await boot(true)
+  if (!entry && !withVM) await boot(true)
 } finally {
   if (alive()) {
     child.kill('SIGTERM')

@@ -120,7 +120,7 @@ func Handler(api API, uid int) http.Handler {
 			var v Request
 			if err = secure.Decode(http.MaxBytesReader(w, r.Body, gnapp.MaxMessage+4096), &v); err == nil {
 				result, err = api.Do(r.Context(), v)
-				if v.Op != "display" && v.Op != "market" && v.Op != "appliance" && v.Op != "health" && v.Op != "inventory" && v.Op != "monitor" && v.Op != "services" && v.Op != "vms" && v.Action != "status" {
+				if v.Op != "market" && v.Op != "appliance" && v.Op != "health" && v.Op != "inventory" && v.Op != "monitor" && v.Op != "services" && v.Op != "vms" && v.Action != "status" {
 					log.Printf("agent op=%q name=%q action=%q ok=%v", v.Op, v.Name, v.Action, err == nil)
 				}
 			}

@@ -75,9 +75,41 @@ type Center struct {
 var purpose = []byte("zslm-nas/notifications/v1")
 
 func Open(dir string, users Users, sender Transport) (*Center, error) {
+	c, e := openCenter(dir, users, sender)
+	if e != nil {
+		return nil, e
+	}
+	return c, nil
+}
+
+func newJournal() journal {
+	return journal{Seen: map[string]time.Time{}, Delivery: map[string]Delivery{}, Alerts: map[string]string{}}
+}
+
+// OpenForWeb always supplies a usable in-memory inbox. A broken queue never
+// replays partially decoded jobs. If the encrypted profiles cannot be read,
+// prevent enrollment, edits and delivery rather than replacing the account keys.
+func OpenForWeb(dir string, users Users, sender Transport) (*Center, error) {
+	c, e := openCenter(dir, users, sender)
+	if e == nil {
+		return c, nil
+	}
+	if c == nil {
+		c = &Center{users: users, profiles: map[string]saved{}, running: map[string]bool{}, ready: make(chan struct{}, 4)}
+	}
+	c.path = ""
+	c.book = newJournal()
+	return c, e
+}
+
+func (c *Center) HasProfiles() bool { return c.box != nil }
+func openCenter(dir string, users Users, sender Transport) (*Center, error) {
 	dir = filepath.Join(dir, "notifications")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
+	}
+	if st, e := os.Lstat(dir); e != nil || !st.IsDir() || st.Mode().Perm()&0022 != 0 {
+		return nil, os.ErrPermission
 	}
 	c := &Center{path: filepath.Join(dir, "history.json"), key: filepath.Join(dir, "accounts.box"), users: users, sender: sender,
 		profiles: map[string]saved{}, running: map[string]bool{}, ready: make(chan struct{}, 4)}
@@ -109,13 +141,13 @@ func Open(dir string, users Users, sender Transport) (*Center, error) {
 	} else if !os.IsNotExist(e) {
 		return nil, e
 	}
-	c.book = journal{Seen: map[string]time.Time{}, Delivery: map[string]Delivery{}, Alerts: map[string]string{}}
+	c.book = newJournal()
 	if b, e := private(c.path, 12<<20); e == nil {
 		if secure.Decode(bytes.NewReader(b), &c.book) != nil || c.book.Seen == nil || c.book.Delivery == nil || c.book.Alerts == nil || len(c.book.Jobs) > 2048 || len(c.book.History) > 1024 {
-			return nil, errors.New("通知队列损坏")
+			return c, errors.New("通知队列损坏")
 		}
 	} else if !os.IsNotExist(e) {
-		return nil, e
+		return c, e
 	}
 	return c, nil
 }
@@ -136,6 +168,9 @@ func (c *Center) Profile(user string) Profile {
 	return c.profiles[user].Profile.Clone()
 }
 func (c *Center) Update(user string, fn func(*Profile) error) error {
+	if !c.HasProfiles() {
+		return errors.New("通知配置暂不可用，请检查密钥和配置文件")
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	admin, ok := c.users()[user]
@@ -211,6 +246,9 @@ func (c *Center) Update(user string, fn func(*Profile) error) error {
 	return nil
 }
 func (c *Center) persist() {
+	if c.path == "" {
+		return
+	}
 	if err := secure.Save(c.path, c.book); err != nil {
 		log.Print("通知记录未写入，请检查系统盘空间与权限")
 	}
@@ -227,6 +265,9 @@ func (c *Center) Deliveries(user string) map[string]Delivery {
 	return out
 }
 func (c *Center) Test(ctx context.Context, user, id string) error {
+	if !c.HasProfiles() || c.sender == nil {
+		return errors.New("通知服务暂不可用，请联系管理员")
+	}
 	p := c.Profile(user)
 	ch, ok := p.Channel(id)
 	admin, active := c.users()[user]
@@ -245,6 +286,9 @@ func (c *Center) Test(ctx context.Context, user, id string) error {
 	return err
 }
 func (c *Center) SendCode(ctx context.Context, m Mail, code, purpose string) error {
+	if !c.HasProfiles() || c.sender == nil {
+		return errors.New("邮件服务暂不可用，请联系管理员")
+	}
 	return c.sender.Deliver(ctx, m, Channel{Kind: "mail"}, "作死Nas · "+purpose, "验证码 "+code+"，10 分钟内有效。请勿转发。如果没有发起此操作，请忽略。")
 }
 

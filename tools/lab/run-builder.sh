@@ -17,6 +17,8 @@ size=${ZSLMNAS_IMAGE_GIB:-16}
 [[ $size =~ ^[1-9][0-9]{1,3}$ ]] && ((size>=16 && size<=1024))
 truncate -s "$((size+8))G" stage.fs
 mkfs.ext4 -q -m0 -L ZSLMNAS_BUILD stage.fs
+memory=${ZSLMNAS_BUILDER_MIB:-5120}
+[[ $memory =~ ^[1-9][0-9]{3}$ ]] && ((memory>=2560 && memory<=8192)) || { echo 'ZSLMNAS_BUILDER_MIB must be 2560..8192' >&2; exit 1; }
 accel=(-accel tcg,thread=multi -cpu max)
 if [[ -w /dev/kvm && ${ZSLMNAS_VM_TCG:-0} != 1 ]]; then accel=(-accel kvm -cpu host); fi
 args=()
@@ -27,7 +29,7 @@ if [[ -n ${ZSLMNAS_QEMU_PREFIX:-} ]]; then
     args=(-L "$prefix/usr/share/qemu" -bios "$prefix/usr/share/seabios/bios-256k.bin")
 fi
 qemu-system-x86_64 -nodefaults -nographic -no-reboot -nic none -serial stdio -monitor none \
-    -machine q35 "${accel[@]}" -m 5120 -smp 2 -kernel vmlinuz -initrd initrd \
+    -machine q35 "${accel[@]}" -m "$memory" -smp 2 -kernel vmlinuz -initrd initrd \
     -append 'console=ttyS0,115200 rdinit=/builder-init zslmnas_build=1 panic=2 loglevel=3' \
     -drive if=virtio,format=raw,file=stage.fs,discard=unmap \
     -virtfs "local,path=$mirror,mount_tag=archive,security_model=none,readonly=on" \

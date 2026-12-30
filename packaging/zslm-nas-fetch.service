@@ -1,0 +1,48 @@
+[Unit]
+Description=ZSLM NAS isolated HTTPS download worker
+After=network.target
+PartOf=zslm-nas.service
+
+[Service]
+Type=simple
+User=zslm-nas-fetch
+Group=zslm-nas-fetch
+RuntimeDirectory=zslm-nas-fetch
+RuntimeDirectoryMode=0711
+UMask=0077
+ExecStart=/usr/bin/zslm-nas fetch
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=12s
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+InaccessiblePaths=-/srv -/var/lib/zslm-nas -/var/lib/zslm-nas-agent -/var/lib/zslm-nas-link -/var/lib/libvirt -/run/zslm-nas-agent -/run/zslm-nas-link -/run/zslm-nas-plugins
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectProc=invisible
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=~@mount @reboot @swap @module @raw-io @obsolete
+SystemCallErrorNumber=EPERM
+LimitCORE=0
+TasksMax=96
+LimitNOFILE=256
+MemoryHigh=192M
+MemoryMax=320M
+Environment=GOMEMLIMIT=144MiB
+
+[Install]
+WantedBy=multi-user.target

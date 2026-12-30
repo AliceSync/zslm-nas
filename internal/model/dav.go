@@ -26,7 +26,10 @@ type DAVToken struct {
 }
 
 func (t DAVToken) valid() bool {
-	if !secure.Hex(t.ID, 12) || !secure.Hex(t.Hash, 32) || !Clean(t.Root) || !slices.Contains([]string{"read", "submit", "inherit"}, t.Mode) {
+	return slices.Contains([]string{"read", "submit", "inherit"}, t.Mode) && t.validDevice()
+}
+func (t DAVToken) validDevice() bool {
+	if !secure.Hex(t.ID, 12) || !secure.Hex(t.Hash, 32) || !Clean(t.Root) {
 		return false
 	}
 	if t.Label == "" || !utf8.ValidString(t.Label) || utf8.RuneCountInString(t.Label) > 40 || strings.TrimSpace(t.Label) != t.Label {
@@ -112,6 +115,11 @@ func (u *Account) IssueDAV(label, root, mode string, days int, now time.Time) (s
 func (s *State) deviceRootUnder(p string, now time.Time) bool {
 	for _, u := range s.Users {
 		if !u.Disabled {
+			for _, t := range u.SFTP {
+				if t.Active(now) && Under(p, t.Root) {
+					return true
+				}
+			}
 			for _, t := range u.DAV {
 				if t.Active(now) && Under(p, t.Root) {
 					return true

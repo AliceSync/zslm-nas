@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path"
 	"regexp"
 	"sync/atomic"
 
@@ -73,6 +74,17 @@ type TreeWatch struct {
 
 func (fs *FS) invalidate(p string) {
 	fs.changes.Add(1)
+	// Coarse filesystem timestamps (including rapid ext4 updates in VMs)
+	// cannot distinguish every mkdir or rename. Version the parent under
+	// fs.mu. On bounded-cache eviction invalidate all old directory cursors.
+	fs.dirEpoch++
+	if fs.dirVersions == nil || len(fs.dirVersions) >= 4096 {
+		fs.dirVersions = make(map[string]uint64)
+		if fs.dirEpoch > 1 {
+			fs.dirFloor = fs.dirEpoch
+		}
+	}
+	fs.dirVersions[path.Dir(p)] = fs.dirEpoch
 	for w := range fs.watches {
 		if model.Under(w.source, p) || model.Under(p, w.source) {
 			w.changed.Store(true)

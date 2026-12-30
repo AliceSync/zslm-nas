@@ -19,8 +19,8 @@ type API interface {
 }
 
 type Request struct {
+	Standby *StandbyPolicy     `json:"standby,omitempty"`
 	Health  *HealthPolicy      `json:"health,omitempty"`
-	Port    int                `json:"port,omitempty"`
 	Market  *market.Request    `json:"market,omitempty"`
 	System  *appliance.Request `json:"system,omitempty"`
 	Op      string             `json:"op"`
@@ -34,36 +34,43 @@ type Request struct {
 }
 
 type Reply struct {
-	Health   *HealthReport             `json:"health,omitempty"`
-	Market   *market.Reply             `json:"market,omitempty"`
-	System   *appliance.Status         `json:"system,omitempty"`
-	Disks    []Disk                    `json:"disks,omitempty"`
-	Arrays   []Array                   `json:"arrays,omitempty"`
-	Volumes  []Volume                  `json:"volumes,omitempty"`
-	Members  map[string][]MemberStatus `json:"members,omitempty"`
-	Plan     *Plan                     `json:"plan,omitempty"`
-	Services []Service                 `json:"services,omitempty"`
-	Text     string                    `json:"text,omitempty"`
-	VMs      []VM                      `json:"vms,omitempty"`
-	Features *Features                 `json:"features,omitempty"`
+	SFTP         *SFTPStatus               `json:"sftp,omitempty"`
+	Layouts      map[int][]Layout          `json:"layouts,omitempty"`
+	Maintenance  map[string]Maintenance    `json:"maintenance,omitempty"`
+	DiskControls map[string]DiskControl    `json:"diskControls,omitempty"`
+	Health       *HealthReport             `json:"health,omitempty"`
+	Market       *market.Reply             `json:"market,omitempty"`
+	System       *appliance.Status         `json:"system,omitempty"`
+	Disks        []Disk                    `json:"disks,omitempty"`
+	Arrays       []Array                   `json:"arrays,omitempty"`
+	Volumes      []Volume                  `json:"volumes,omitempty"`
+	Members      map[string][]MemberStatus `json:"members,omitempty"`
+	Plan         *Plan                     `json:"plan,omitempty"`
+	Services     []Service                 `json:"services,omitempty"`
+	Text         string                    `json:"text,omitempty"`
+	VMs          []VM                      `json:"vms,omitempty"`
+	Features     *Features                 `json:"features,omitempty"`
 }
 
 type Disk struct {
-	Name     string   `json:"name"`
-	Model    string   `json:"model"`
-	Size     int64    `json:"size"`
-	Sector   int      `json:"sector"`
-	Serial   string   `json:"serial"`
-	WWN      string   `json:"wwn"`
-	Bus      string   `json:"bus"`
-	Mounts   []string `json:"mounts,omitempty"`
-	FSType   string   `json:"fstype,omitempty"`
-	Device   string   `json:"device"`
-	Sequence string   `json:"sequence"`
-	Blocked  string   `json:"blocked,omitempty"`
+	ATA        bool     `json:"ata,omitempty"`
+	Rotational bool     `json:"rotational,omitempty"`
+	Name       string   `json:"name"`
+	Model      string   `json:"model"`
+	Size       int64    `json:"size"`
+	Sector     int      `json:"sector"`
+	Serial     string   `json:"serial"`
+	WWN        string   `json:"wwn"`
+	Bus        string   `json:"bus"`
+	Mounts     []string `json:"mounts,omitempty"`
+	FSType     string   `json:"fstype,omitempty"`
+	Device     string   `json:"device"`
+	Sequence   string   `json:"sequence"`
+	Blocked    string   `json:"blocked,omitempty"`
 }
 
 type Array struct {
+	Mismatch *uint64  `json:"mismatch,omitempty"`
 	Device   string   `json:"device"`
 	UUID     string   `json:"uuid"`
 	Level    string   `json:"level"`

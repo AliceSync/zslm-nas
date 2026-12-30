@@ -49,9 +49,15 @@ esac
 # gnapp. Refuse the fresh-install path before changing APT, SSH or logins.
 for entry in /usr/bin/gnapp /etc/systemd/system-generators/systemd-ssh-generator \
     /etc/sudoers.d/zslm-nas-admin /etc/systemd/system/ssh.service.d/zslm-nas.conf \
-    /etc/systemd/system/getty@tty1.service.d/zslm-nas.conf; do
+    /etc/systemd/system/getty@.service.d/zslm-nas.conf \
+    /etc/systemd/system/getty@tty[0-9]*.service.d/zslm-nas.conf; do
     [ ! -L "$entry" ] && [ ! -e "$entry" ] || fail "unexpected local policy $entry"
 done
+gettydir=/etc/systemd/system/getty@.service.d
+if [ -e "$gettydir" ] || [ -L "$gettydir" ]; then
+    [ ! -L "$gettydir" ] && [ -d "$gettydir" ] && [ "$(stat -c '%u:%g:%a' "$gettydir")" = 0:0:755 ] ||
+        fail "unexpected local console directory $gettydir"
+fi
 # Replacing ZFS boot-time discovery would make a host already depending
 # on those imports unsafe to convert. Check before touching SSH or APT.
 if grep -q ' - zfs ' /proc/self/mountinfo || [ -s /etc/zfs/zpool.cache ]; then
@@ -80,7 +86,7 @@ if [ -e "$generators" ]; then
 fi
 generator=$generators/zfs-mount-generator
 [ ! -L "$generator" ] && [ ! -e "$generator" ] || fail "check existing ZFS generator $generator"
-if getent group zslm-nas-admin >/dev/null || getent passwd | grep -q '^gna-'; then
+if getent group zslm-nas-admin >/dev/null; then
     fail 'reserved administrator identity already exists'
 fi
 [ -f "$2" ] && [ ! -L "$2" ] || fail 'local regular .deb required'
@@ -239,7 +245,7 @@ install -d -m 0755 /etc/systemd/system-generators
 ln -s /dev/null /etc/systemd/system-generators/systemd-ssh-generator
 printf 'debian-13-v1\n' >/etc/zslm-nas/appliance
 dpkg -i ./zslm-nas.deb
-units='zslm-nas-hostkeys.service ssh.service zslm-nas-agent.service zslm-nas.service zslm-nas-link.service zslm-nas-maintain.timer'
+units='zslm-nas-hostkeys.service zslm-nas-display.service ssh.service zslm-nas-agent.service zslm-nas.service zslm-nas-link.service zslm-nas-fetch.service zslm-nas-maintain.timer'
 if [ "$mode" = --dedicated ]; then
     # Baseline only. This list is never used as input to apt-get.
     dpkg-query -W -f='${binary:Package}\t${db:Status-Status}\t${Version}\n' > package-list

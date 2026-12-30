@@ -14,6 +14,7 @@ import lzma
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -75,7 +76,14 @@ def get_indexes(root, keys, cached=False, sections=COMPONENTS, add_missing=False
         if not cached:
             download(prefix + dist + "InRelease", signed, 3_000_000)
         # Parse only the cleartext emitted by the signature verifier.
-        text = "\n" + run("gpgv", "--keyring", str(keys), "--output", "-", str(signed))
+        if shutil.which("gpgv"):
+            text = "\n" + run("gpgv", "--keyring", str(keys), "--output", "-", str(signed))
+        else:
+            # sqv prints signers on stdout. The authenticated content goes to a file.
+            with tempfile.TemporaryDirectory() as tmp:
+                verified = Path(tmp) / "release"
+                run("sqv", "--cleartext", "--keyring", str(keys), "--output", str(verified), str(signed))
+                text = "\n" + verified.read_text(encoding="utf-8")
         require("\nOrigin: Debian\n" in text and f"\nCodename: {suite}\n" in text, "wrong suite")
         date = stamp(re.search(r"(?m)^Date: (.+)", text)[1])
         until = re.search(r"(?m)^Valid-Until: (.+)", text)
@@ -172,7 +180,15 @@ def main():
             lines = run("debootstrap", "--arch=amd64", "--variant=minbase", "--merged-usr",
                         "--force-check-gpg", "--keyring=" + str(keys), "--include=" + selection,
                         "--print-debs", "trixie", temp + "/root", "file://" + str(root))
-        return set(lines.split())
+        # Debian 13's sqv also prints one signer fingerprint per line.
+        packages = set()
+        for line in lines.splitlines():
+            if re.fullmatch(r"[A-F0-9]{40}", line):
+                continue
+            for name in line.split():
+                require(re.fullmatch(r"[a-z0-9][a-z0-9+.-]*", name), "invalid debootstrap package")
+                packages.add(name)
+        return packages
 
     base = base_names(packages)
     packages = BUILDER_PACKAGES

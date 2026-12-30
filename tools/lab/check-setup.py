@@ -102,7 +102,11 @@ def check_vm(args, lab_check=None):
         require(0 <= count <= 10, "unexpected storage metadata")
         for number in range(1, count+1):
             disk = disks.get(f"ZSLMNAS-DATA-{number}", {})
-            require(disk.get("size") == 20*2**30 and not disk.get("blocked") and disk.get("sequence"),
+            image = args.vm / f"data{number}.img"
+            length = image.lstat().st_size
+            require(image.is_file() and not image.is_symlink() and 2*2**30 <= length <= 20*2**30 and
+                    length % 2**30 == 0 and disk.get("size") == length and
+                    not disk.get("blocked") and disk.get("sequence"),
                     "expected a blank, identifiable virtual data disk")
         print("System disk protected, blank QEMU data disks:", count)
         if args.ssh_port:
@@ -135,7 +139,7 @@ def check_vm(args, lab_check=None):
                             "-o", "StrictHostKeyChecking=yes", "-o", "HostKeyAlgorithms=ssh-ed25519",
                             "-o", "GlobalKnownHostsFile=/dev/null", "-o", "IdentityAgent=none",
                             "-o", f"UserKnownHostsFile={tmp}/known_hosts", "-p", str(args.ssh_port),
-                            f"gna-{user['user']}@{endpoint}"]
+                            f"{user['user']}@{endpoint}"]
             subprocess.run([*ssh, cmds],
                            input=user["password"]+"\n", text=True, check=True, timeout=120)
             print("SSH as non-root administrator, shared web/sudo credential, root policy and services OK")

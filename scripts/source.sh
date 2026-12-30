@@ -25,7 +25,7 @@ trap 'rm -rf -- "$tmp"' EXIT
         -o -name '*.md' -o -name '*.sh' -o -name '*.service' \) -print0
     find tools/lab -type f -name '*.go' -print0
     find docs -type f \( -name '*.md' -o -name '*.png' \) -print0
-    find packaging -type f \( -name '*.service' -o -name '*.timer' -o -name '*.socket' -o -name '*.slice' -o -name 'tty1.conf' \) -print0
+    find packaging -type f \( -name '*.service' -o -name '*.timer' -o -name '*.socket' -o -name '*.slice' -o -name 'tty1.conf' -o -name 'sftp.conf' \) -print0
     find scripts tests tools installer -type f \( -name '*.md' -o -name '*.sh' -o -name '*.py' -o -name '*.mjs' -o -name '*.cfg' \) -print0
     find website -type f \( -name '*.html' -o -name '*.css' -o -name '*.js' -o -name '*.svg' -o -name '*.md' \) -print0
 } >"$tmp/input"

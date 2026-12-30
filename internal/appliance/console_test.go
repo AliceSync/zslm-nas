@@ -21,7 +21,7 @@ func TestLoopbackKeyRestrictions(t *testing.T) {
 	if err := m.identity(t.Context(), req); err != nil {
 		t.Fatal(err)
 	}
-	path := m.consoleFile("gna-rin")
+	path := m.consoleFile("rin")
 	b, err := os.ReadFile(path)
 	if err != nil || !strings.HasPrefix(string(b), `from="127.0.0.1",restrict,pty,expiry-time="`) || len(activeKeys(string(b), time.Now())) != 1 || len(activeKeys(string(b), time.Now().Add(31*time.Second))) != 0 {
 		t.Fatal(string(b), err)
@@ -35,7 +35,7 @@ func TestLoopbackKeyRestrictions(t *testing.T) {
 	if err := m.identity(t.Context(), Request{User: "rin", Action: "sync", Secret: "abcdefgh"}); err != nil {
 		t.Fatal(err)
 	}
-	if id, err := m.lookup("rin"); err != nil || id.Key != key || !id.Enabled || m.stdin != "gna-rin:abcdefgh\n" {
+	if id, err := m.lookup("rin"); err != nil || id.Key != key || !id.Enabled || m.stdin != "rin:abcdefgh\n" {
 		t.Fatal(id, err)
 	}
 }

@@ -31,7 +31,7 @@ func (s *Server) initInbox(sender notify.Transport) error {
 		sender = notify.Sender{Network: s.networkProfile}
 	}
 	var err error
-	s.inbox, err = notify.Open(s.dir, func() map[string]bool {
+	s.inbox, err = notify.OpenForWeb(s.dir, func() map[string]bool {
 		users := map[string]bool{}
 		for name, u := range s.store.Snapshot().Users {
 			if !u.Disabled {
@@ -40,9 +40,7 @@ func (s *Server) initInbox(sender notify.Transport) error {
 		}
 		return users
 	}, sender)
-	if err == nil {
-		s.audit.event = s.event
-	}
+	s.audit.event = s.event
 	return err
 }
 

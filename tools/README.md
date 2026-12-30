@@ -13,9 +13,10 @@
 | `tools/lab/monitor.py`、`check-setup.py` | 本机 QMP 截屏与输入、首个管理员并发注册和 SSH 验证 |
 | `scripts/verify-download.sh` | [核验单个本地下载的摘要或签名清单](../docs/RELEASE.md#核对单个附件) |
 | `tools/lab/verify-rebuild.sh` | 从本地源码清单复建 NAS 安装包、中继双架构包与可选官网，逐字节比对 |
-| `tools/lab/verify-images.sh`、`smoke-iso.py` | 检查完整附件，试装 BIOS 或 UEFI，核对首启 |
+| `tools/lab/verify-images.sh`、`smoke-iso.py`、`framecheck/` | 只读检查完整附件，识别 BIOS 或 UEFI 试装画面，核对首启 |
 | `tools/lab/smoke-debian.sh`、`guest-debian.sh` | [在新 Debian 13 控制台测试独立安装包](../docs/QEMU.md#单独测试-debian-安装包) |
-| `tools/lab/smoke-host.mjs` | 在新实例中验证网页注册、双盘重启、Web SSH、嵌套虚拟机和关机保护 |
+| `tools/lab/smoke-host.mjs` | `--entry` 验证浏览器注册、同名 Web SSH 和重启提示，`--raid1` 验证双盘，`--vm` 验证嵌套虚拟机和关机保护 |
+| `tools/lab/availability.py`、`sftp_lab.py` | 由 `smoke-storage.py` 调用的[启动故障与 SFTP 测试](../docs/QEMU.md#可访问性共享与休眠) |
 | `tools/lab/smoke-storage.py`、`signed_app.py`、`account_lab.py` | [账户撤销、单盘、RAID 故障、OpenZFS、签名应用和 APT 实验](../docs/QEMU.md#存储池和保护测试) |
 | `tools/lab/check-otp.py`、`otpcheck/` | 可选的本机 ZBar 二维码解码测试，使用 200 组公开的身份验证器样例 |
 | `tools/lab/smoke-server.py` | 校验并运行 AMD64 或 ARM64 中继包，检查证书与管理入口隔离 |
@@ -82,7 +83,7 @@ python3 -I -u tools/lab/smoke-iso.py "dist/full/$iso" "$digest" \
 
 ### 自动验证整盘镜像
 
-准备[本地 QEMU 和 OVMF](../docs/QEMU.md#准备)，按[贡献指南](../CONTRIBUTING.md#离线工作流)启动专用的本机 ChromeDriver。使用匹配的 Chromium 和 Node.js 22 或更新版本。使用默认的 16 GiB 整盘镜像，在 `lab/` 所在的磁盘上至少预留 45 GiB。仅在可信的本地测试环境运行。
+准备[本地 QEMU 和 OVMF](../docs/QEMU.md#准备)，按[贡献指南](../CONTRIBUTING.md#离线工作流)启动专用的本机 ChromeDriver。使用匹配的 Chromium 和 Node.js 22 或更新版本。使用默认的 16 GiB 整盘镜像，双盘测试默认预留 45 GiB。空间有限时可先执行 `export ZSLMNAS_VM_DATA_GIB=2`，双盘测试至少预留 12 GiB。此设置仅改变新建虚拟数据盘的容量，每块允许 2–20 GiB。仅在可信的本地测试环境运行。
 
 ```sh
 set -eu
@@ -95,7 +96,7 @@ BROWSER_BINARY=/usr/bin/chromium DRIVER_PORT=9515 \
   node tools/lab/smoke-host.mjs --raid1 "dist/full/$raw" "$digest" lab/raid1
 ```
 
-脚本校验压缩包副本后启动独立 UEFI 虚拟机，使用 NVMe 系统盘、两块 20 GiB 空白 VirtIO 数据盘和随机回环端口。首次启动固定本次虚拟机的证书，生成临时账户。脚本不接收 NAS 地址、原有实例或写入目标。它检查盘序列号、挂载和空盘状态，操作网页创建 RAID 1，等待同步，写入文件，正常关机。第二次启动检查证书、原账户、阵列和文件系统标识、挂载、成员以及读回内容。正常退出删除临时虚拟盘和凭据，在新目录中保留截图。测试完成后停止 ChromeDriver。
+脚本校验压缩包副本后启动独立 UEFI 虚拟机，使用 NVMe 系统盘、两块默认 20 GiB 的空白 VirtIO 数据盘和随机回环端口。首次启动固定本次虚拟机的证书，生成临时账户。脚本不接收 NAS 地址、原有实例或写入目标。它检查盘序列号、挂载和空盘状态，操作网页创建 RAID 1，等待同步，写入文件，正常关机。第二次启动检查证书、原账户、阵列和文件系统标识、挂载、成员以及读回内容。正常退出删除临时虚拟盘和凭据，在新目录中保留截图。测试完成后停止 ChromeDriver。
 
 ### 手动验证 ISO
 

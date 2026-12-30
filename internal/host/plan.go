@@ -29,13 +29,37 @@ type planner struct {
 	plans map[string]Plan
 }
 
-func selectDisks(req Request, disks []Disk) ([]Disk, int64, error) {
-	if !volumeName.MatchString(req.Name) || req.Name == "local" || strings.HasPrefix(req.Name, "md") && digits.MatchString(req.Name[2:]) {
-		return nil, 0, errors.New("卷名须为小写字母开头的 1 至 15 位小写字母、数字或下划线，local 和 md 数字名称保留")
+// Derive the options for the browser from the same constraints as commits.
+// Data is the theoretical number of disks before metadata and reserved space.
+type Layout struct {
+	Level string `json:"level"`
+	Data  int    `json:"data"`
+}
+
+func availableLayouts(f *Features, maxDisks int) map[int][]Layout {
+	if f == nil {
+		return nil
 	}
-	n := len(req.Disks)
+	out := make(map[int][]Layout)
+	for _, level := range []string{"single", "1", "5", "6", "10", "zfs", "zfs-mirror", "zfs-raidz1", "zfs-raidz2"} {
+		if backendAvailable(level, *f) != nil {
+			continue
+		}
+		for n := 1; n <= min(maxDisks, 16); n++ {
+			if count := dataDisks(level, n); count != 0 {
+				out[n] = append(out[n], Layout{level, count})
+			}
+		}
+	}
+	return out
+}
+
+func dataDisks(level string, n int) int {
+	if n < 1 || n > 16 {
+		return 0
+	}
 	data := 0
-	switch req.Level {
+	switch level {
 	case "single", "zfs":
 		if n == 1 {
 			data = 1
@@ -57,7 +81,16 @@ func selectDisks(req Request, disks []Disk) ([]Disk, int64, error) {
 			data = n / 2
 		}
 	}
-	if data == 0 || n > 16 {
+	return data
+}
+
+func selectDisks(req Request, disks []Disk) ([]Disk, int64, error) {
+	if !volumeName.MatchString(req.Name) || req.Name == "local" || strings.HasPrefix(req.Name, "md") && digits.MatchString(req.Name[2:]) {
+		return nil, 0, errors.New("卷名须为小写字母开头的 1 至 15 位小写字母、数字或下划线，local 和 md 数字名称保留")
+	}
+	n := len(req.Disks)
+	data := dataDisks(req.Level, n)
+	if data == 0 {
 		return nil, 0, errors.New("单盘需 1 盘，镜像需 2 盘，单校验至少 3 盘，双校验至少 4 盘，RAID 10 至少 4 盘且为偶数，最多 16 盘")
 	}
 	selected := make([]Disk, 0, n)
