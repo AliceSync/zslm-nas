@@ -7,6 +7,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -26,6 +27,7 @@ type Package struct {
 	To   string `json:"to"`
 }
 type Report struct {
+	Progress
 	Plan     *PackagePlan `json:"plan,omitempty"`
 	Status   string       `json:"status"`
 	Kind     string       `json:"kind"`
@@ -38,6 +40,7 @@ type Report struct {
 	Changed  int          `json:"changed"`
 	Reboot   bool         `json:"reboot"`
 	BootID   string       `json:"bootId"`
+	zfsNote  string       // appended to the final report, separate from APT success
 }
 
 func bootID() string {
@@ -81,13 +84,13 @@ func (m *Engine) enqueue(r Request) error {
 	if e != nil || active != "inactive" && active != "failed" {
 		return errors.New("更新服务正在运行或状态未知")
 	}
-	var prev Report
-	if err := secure.Load(m.file("updates.json"), &prev); err != nil && !errors.Is(err, os.ErrNotExist) {
+	prev, err := m.readReport(context.Background(), true)
+	if err != nil {
 		return err
 	}
-	j := Report{Status: "queued", Kind: r.Action, Driver: r.Driver, Started: time.Now().UTC(), BootID: bootID(), Message: "等待系统执行"}
+	j := Report{Progress: Progress{ID: secure.Random(16)}, Status: "queued", Kind: r.Action, Driver: r.Driver, Started: time.Now().UTC(), BootID: bootID(), Message: "等待系统执行"}
 	j.Reboot = prev.Reboot && prev.BootID == j.BootID
-	if prev.BootID == j.BootID && prev.Status == "queued" && j.Started.Sub(prev.Started) < 3*time.Minute {
+	if prev.Status == "queued" || prev.Status == "running" {
 		return errors.New("已有维护任务等待执行")
 	}
 	switch r.Action {
@@ -103,10 +106,7 @@ func (m *Engine) enqueue(r Request) error {
 		return e
 	}
 	if _, e = m.quick(context.Background(), systemctl, "start", "--no-block", manualUnit); e != nil {
-		j.Status = "error"
-		j.Message = "无法启动更新服务"
-		_ = m.report(j)
-		return e
+		return errors.Join(e, m.failJob(&j, "无法启动更新服务，请查看维护服务日志。"))
 	}
 	return nil
 }
@@ -141,6 +141,25 @@ func (m *Engine) apt(ctx context.Context, args ...string) (string, error) {
 		"-o", "Acquire::https::Verify-Peer=true", "-o", "Acquire::https::Verify-Host=true", "-o", "Acquire::https::AllowRedirect=false",
 		"-o", "Acquire::Retries=2", "-o", "Acquire::https::Timeout=45", "-o", "DPkg::Lock::Timeout=120", "-o", "Dpkg::Options::=--force-confold",
 		"--no-install-recommends", "--no-remove", "-q"}
+	cfg, err := m.settings()
+	if err != nil {
+		return "", err
+	}
+	if proxy := cfg.NetworkProfile().EnvironmentProxy(); proxy != "" {
+		addr := proxy + "/"
+		if cfg.Network.APTDirect {
+			addr = "DIRECT"
+		}
+		// Keep credentials inside the local proxy adapter. Explicit transport
+		// options apply equally to index, preview, download and install.
+		for _, proto := range []string{"https", "http"} {
+			key := "Acquire::" + proto + "::Proxy"
+			fixed = append(fixed, "-o", key+"="+addr, "-o", key+"::deb.debian.org="+addr, "-o", key+"::security.debian.org="+addr)
+		}
+	}
+	if p, _ := ctx.Value(progressKey{}).(*aptProgress); p != nil && m.stoppingJob(p.job.ID) {
+		return "", errStopped
+	}
 	return m.run(ctx, 2*time.Hour, nil, aptGet, append(fixed, args...)...)
 }
 func (m *Engine) plan(ctx context.Context, action []string) ([]Package, error) {
@@ -155,8 +174,15 @@ func (m *Engine) plan(ctx context.Context, action []string) ([]Package, error) {
 // browser stuck in "running" after reboot. The actual maintenance path uses
 // a separate process lock, including during unattended installation.
 func (m *Engine) currentReport(ctx context.Context) (Report, error) {
+	return m.readReport(ctx, false)
+}
+
+// Callers already holding the lock can reconcile an interrupted task before
+// enqueueing its successor. Readers must reload after locking so that a late
+// poll cannot replace a completion or a new job.
+func (m *Engine) readReport(ctx context.Context, locked bool) (Report, error) {
 	var r Report
-	e := secure.Load(m.file("updates.json"), &r)
+	e := secure.LoadBounded(m.file("updates.json"), &r, 2<<20)
 	if errors.Is(e, os.ErrNotExist) {
 		return Report{}, nil
 	}
@@ -166,22 +192,70 @@ func (m *Engine) currentReport(ctx context.Context) (Report, error) {
 	if r.Status != "queued" && r.Status != "running" {
 		return r, nil
 	}
-	expired := r.BootID != bootID()
-	if !expired && time.Since(r.Started) > 3*time.Minute {
+	r.Stopping = m.stoppingJob(r.ID)
+	sameBoot := r.BootID == bootID()
+	age := time.Since(r.Started)
+	grace := 10 * time.Second
+	if r.Status == "running" {
+		grace = 40 * time.Second
+		if !r.Latest.IsZero() {
+			age = time.Since(r.Latest)
+		}
+	}
+	if sameBoot && age >= 0 && age < grace {
+		return r, nil
+	}
+	if !locked {
+		lock, err := m.exclusive()
+		if err != nil {
+			return r, nil
+		}
+		defer lock.Close()
+		return m.readReport(ctx, true)
+	}
+	msg := "主机重启中断了上次维护。请先核对 dpkg 与 APT 日志，再重新检查。"
+	if sameBoot {
 		unit := manualUnit
 		if r.Kind == "daily" {
 			unit = "zslm-nas-maintain@daily.service"
 		}
 		state, e := m.quick(ctx, systemctl, "show", "--property=ActiveState", "--value", unit)
-		if e == nil && (state == "failed" || state == "inactive") {
-			expired = true
+		if e != nil || state != "inactive" && state != "failed" {
+			return r, nil
+		}
+		msg = "维护服务意外停止。请先核对服务日志和 dpkg 状态。"
+		if r.Status == "queued" {
+			msg = "维护服务未能开始执行。请查看服务日志，修复后重试。"
+		}
+		r.add(unit + " · " + state)
+		if state == "failed" {
+			status, err := m.quick(ctx, systemctl, "show", "--property=ExecMainStatus", "--value", unit)
+			if n, errNum := strconv.Atoi(status); err == nil && errNum == nil && n >= 0 && n <= 255 {
+				r.add(fmt.Sprintf("systemd · ExecMainStatus=%d", n))
+			}
 		}
 	}
-	if expired {
-		r.Status = "error"
-		r.Message = "上次维护未正常结束。请先核对 dpkg 与 APT 日志，再重新检查。"
+	err := m.failJob(&r, msg)
+	return r, err
+}
+
+// The lock protects the current record and archive as a pair. Losing the
+// worker must not leave a reusable preview or an indefinite stop request.
+func (m *Engine) failJob(r *Report, message string) error {
+	now := time.Now().UTC()
+	r.Finished = &now
+	r.Latest = now
+	r.Status = "error"
+	r.Message = message
+	r.Plan = nil
+	r.Stopping = false
+	r.Rate = 0
+	r.Worker = ""
+	r.add(message)
+	if err := m.report(*r); err != nil {
+		return err
 	}
-	return r, nil
+	return m.archiveReport(*r)
 }
 
 const zfsGenerator = "/etc/systemd/system-generators/zfs-mount-generator"
@@ -236,9 +310,61 @@ func (m *Engine) checkStorageUpgrade(changes []Package) error {
 	return nil
 }
 
+// Debian can start zfs-load-module from zfsutils-linux.postinst before DKMS
+// has built the module. Retry only the stock loader after a reviewed install.
+// Never reload a running module, force a signature or import a pool.
+func (m *Engine) activateZFS(ctx context.Context, job *Report) error {
+	if job.Kind != "package-apply" || job.Plan == nil || !slices.Contains(job.Plan.Selection.Names, "zfs-dkms") {
+		return nil
+	}
+	module := m.path("/sys/module/zfs")
+	if _, err := os.Stat(module); !errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err := m.phase(job, "finish", "检查当前内核的 OpenZFS 模块"); err != nil {
+		return err
+	}
+	if !m.ZFSRestricted() {
+		job.zfsNote = "ZFS 自动导入保护异常，已跳过加载"
+	} else if path, err := m.quick(ctx, "/usr/sbin/modinfo", "-F", "filename", "zfs"); err != nil || path == "" {
+		job.zfsNote = "当前内核未找到 ZFS 模块，请检查内核头文件、DKMS 和待重启的内核更新"
+	} else {
+		if m.stoppingJob(job.ID) {
+			return errStopped
+		}
+		_, err := m.quick(ctx, systemctl, "start", "zfs-load-module.service")
+		st, statErr := os.Stat(module)
+		if err != nil || statErr != nil || !st.IsDir() {
+			job.zfsNote = "ZFS 模块未确认加载，请检查 zfs-load-module.service 日志和安全启动签名"
+		} else {
+			job.zfsNote = "当前内核已加载 ZFS 模块"
+		}
+	}
+	job.add(job.zfsNote)
+	return nil
+}
+
 func (m *Engine) runUpdate(ctx context.Context, job *Report, cfg Settings) error {
+	if job.ID == "" {
+		job.ID = secure.Random(16)
+	}
+	p := &aptProgress{engine: m, job: job, group: m.maintenanceGroup()}
+	ctx = context.WithValue(ctx, progressKey{}, p)
+	job.Route = "系统默认"
+	if cfg.Proxy != "" {
+		job.Route = "系统代理"
+		if cfg.Network.APTDirect {
+			job.Route = "APT 指定直连"
+		}
+	}
+	if e := m.phase(job, "index", "核对 Debian 签名并刷新索引"); e != nil {
+		return e
+	}
 	if _, e := m.apt(ctx, "--error-on=any", "update"); e != nil {
 		return fmt.Errorf("刷新签名索引失败，未使用旧索引安装。%w", e)
+	}
+	if e := m.phase(job, "plan", "分析候选版本和依赖"); e != nil {
+		return e
 	}
 	upgrade := []string{"--with-new-pkgs", "upgrade"}
 	doUpgrade := job.Kind == "upgrade" || job.Kind == "daily" && cfg.Mode == "auto"
@@ -252,6 +378,10 @@ func (m *Engine) runUpdate(ctx context.Context, job *Report, cfg Settings) error
 			return err
 		}
 		if job.Kind == "package-plan" {
+			if len(changes) == 0 {
+				job.Plan = nil
+				return nil
+			}
 			job.Plan.reviewed(changes, time.Now().UTC())
 			return nil
 		}
@@ -290,11 +420,41 @@ func (m *Engine) runUpdate(ctx context.Context, job *Report, cfg Settings) error
 		if err := m.checkStorageUpgrade(list); err != nil {
 			return err
 		}
-		job.Message = fmt.Sprintf("准备安装 %d 个软件包", len(list))
-		if e = m.report(*job); e != nil {
+		job.Packages = len(list)
+		job.Bytes, job.Total = 0, 0
+		if e = m.phase(job, "resolve", fmt.Sprintf("核对 %d 个软件包的归档大小", len(list))); e != nil {
 			return e
 		}
-		if _, e = m.apt(ctx, append([]string{"-y"}, action...)...); e != nil {
+		raw, e := m.apt(ctx, append([]string{"--print-uris", "--download-only", "--assume-yes"}, action...)...)
+		if e != nil {
+			return fmt.Errorf("计算下载清单失败：%w", e)
+		}
+		p.archives = plannedArchives(raw)
+		p.lastSample = time.Now()
+		p.lastBytes, job.Total = p.archives.count(m.path("/var/cache/apt/archives"))
+		if e = m.phase(job, "download", fmt.Sprintf("下载并校验安装文件 · %d 个软件包", len(list))); e != nil {
+			return e
+		}
+		if _, e = m.apt(ctx, append([]string{"--download-only", "--assume-yes"}, action...)...); e != nil {
+			return fmt.Errorf("下载安装文件失败：%w", e)
+		}
+		if e = m.phase(job, "verify", "复核下载后的安装计划"); e != nil {
+			return e
+		}
+		current, e := m.plan(ctx, action)
+		if e != nil {
+			return e
+		}
+		if !slices.Equal(list, current) {
+			return errChangedPlan
+		}
+		if e = m.checkStorageUpgrade(current); e != nil {
+			return e
+		}
+		if e = m.phase(job, "install", fmt.Sprintf("正在解包和配置 · %d 个软件包", len(list))); e != nil {
+			return e
+		}
+		if _, e = m.apt(ctx, append([]string{"-y", "--no-download"}, action...)...); e != nil {
 			return fmt.Errorf("安装返回错误，部分软件可能已更新。请查阅 APT 与 dpkg 日志。%w", e)
 		}
 		job.Changed += len(list)
@@ -303,6 +463,12 @@ func (m *Engine) runUpdate(ctx context.Context, job *Report, cfg Settings) error
 				job.Reboot = true
 			}
 		}
+		if err := m.activateZFS(ctx, job); err != nil {
+			return err
+		}
+	}
+	if err := m.phase(job, "finish", "检查剩余更新与重启要求"); err != nil {
+		return err
 	}
 	list, e := m.plan(ctx, upgrade)
 	if e != nil {
@@ -352,10 +518,19 @@ func (m *Engine) maintain(ctx context.Context, kind string) error {
 		return e
 	}
 	sameBoot := prev.BootID == bootID()
-	job := Report{Kind: kind, Started: now, BootID: bootID()}
+	job := Report{Progress: Progress{ID: secure.Random(16)}, Kind: kind, Started: now, BootID: bootID()}
 	if kind == "daily" {
-		if cfg.Mode == "off" || prev.Status == "queued" && sameBoot && now.Sub(prev.Started) < 3*time.Minute {
+		if cfg.Mode == "off" {
 			return nil
+		}
+		if prev.Status == "queued" || prev.Status == "running" {
+			prev, e = m.readReport(ctx, true)
+			if e != nil {
+				return e
+			}
+			if prev.Status == "queued" || prev.Status == "running" {
+				return nil
+			}
 		}
 		if !m.scheduleMatches(cfg.Schedule) {
 			return errors.New("维护时段与配置不符，已暂停自动维护")
@@ -371,6 +546,9 @@ func (m *Engine) maintain(ctx context.Context, kind string) error {
 			return os.ErrPermission
 		}
 		job.Kind, job.Driver, job.Plan = prev.Kind, prev.Driver, prev.Plan
+		if prev.ID != "" {
+			job.ID = prev.ID
+		}
 	} else {
 		return os.ErrPermission
 	}
@@ -385,8 +563,15 @@ func (m *Engine) maintain(ctx context.Context, kind string) error {
 	job.Finished = &finish
 	job.Message = fmt.Sprintf("本次安装 %d 项，仍有 %d 项可更新", job.Changed, job.Count)
 	job.Status = "ok"
+	if job.zfsNote != "" {
+		job.Message += "。" + job.zfsNote
+	}
 	if job.Kind == "package-plan" && e == nil {
-		job.Message = fmt.Sprintf("预计变更 %d 个软件包。请在 10 分钟内确认计划。", len(job.Plan.Changes))
+		if job.Plan == nil {
+			job.Message = "所选软件包已是最新版本，无需安装"
+		} else {
+			job.Message = fmt.Sprintf("预计变更 %d 个软件包。请在 10 分钟内确认计划。", len(job.Plan.Changes))
+		}
 	}
 	if job.Kind == "package-apply" || e != nil {
 		job.Plan = nil
@@ -395,8 +580,24 @@ func (m *Engine) maintain(ctx context.Context, kind string) error {
 		job.Message = e.Error()
 		job.Status = "error"
 	}
+	if errors.Is(e, errStopped) {
+		job.Status = "stopped"
+		job.Message = errStopped.Error()
+		if job.Phase == "install" || job.Phase == "finish" {
+			job.Message += "，部分变更可能已完成，请重新检查软件包状态"
+		}
+		e = nil
+	}
+	job.Stopping = false
+	job.Worker = ""
+	job.Latest = finish
+	job.Rate = 0
+	job.add(job.Message)
 	if saveErr := m.report(job); saveErr != nil {
 		return saveErr
+	}
+	if historyErr := m.archiveReport(job); historyErr != nil && e == nil {
+		return historyErr
 	}
 	return e
 }

@@ -1,3 +1,5 @@
+//go:build nasprototype
+
 package web
 
 import (

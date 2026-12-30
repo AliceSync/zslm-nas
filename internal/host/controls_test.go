@@ -49,6 +49,7 @@ func TestReadOnlyHostControls(t *testing.T) {
 		want    string
 		command []string
 	}{
+		{Request{Op: "logs", Name: "zfs-load-module.service"}, "recent\n", "recent\n", []string{journalctl, "--no-pager", "--quiet", "-n", "100", "--output=short-iso", "--unit", "zfs-load-module.service"}},
 		{Request{Op: "logs", Name: "cron.service"}, "recent\n", "recent\n", []string{journalctl, "--no-pager", "--quiet", "-n", "100", "--output=short-iso", "--unit", "cron.service"}},
 		{Request{Op: "plugin", Name: "dedup", Action: "status"}, "active\n", "active", []string{systemctl, "show", "--property=ActiveState", "--value", "zslm-nas-plugin@dedup.service"}},
 		{Request{Op: "plugin", Name: "verify", Action: "restart"}, "", "", []string{systemctl, "restart", "zslm-nas-plugin@verify.service"}},
@@ -137,7 +138,7 @@ func (r *domainRunner) run(_ context.Context, _ time.Duration, _ io.Reader, cmd 
 }
 
 func sampleGuest() VM {
-	return VM{Name: "testvm", CPUs: 2, Memory: 1024, Disk: 4, UUID: newID(), Engine: "qemu", ISO: true, SHA256: strings.Repeat("a", 64)}
+	return VM{Name: "testvm", CPUs: 2, Memory: 1024, Disks: []VMDisk{{Slot: 1, Size: 4, Bus: "virtio", Pool: "local", Format: "raw", Cache: "none"}}, Revision: 1, NIC: "virtio", CPUModel: "default", Video: "vga", ISOSize: 65536, UUID: newID(), Engine: "qemu", ISO: true, SHA256: strings.Repeat("a", 64)}
 }
 
 func TestDomainActionUsesRecordedUUID(t *testing.T) {
@@ -149,7 +150,7 @@ func TestDomainActionUsesRecordedUUID(t *testing.T) {
 	}
 	act := func(action, phrase string) error {
 		r.actions = nil
-		_, e := m.Do(t.Context(), Request{Op: "vm", Name: guest.Name, Action: action, Confirm: phrase})
+		_, e := m.Do(t.Context(), Request{Op: "vm", Name: guest.Name, Action: action, Confirm: phrase, Token: guest.UUID, Revision: guest.Revision})
 		return e
 	}
 	if e := act("destroy", ""); e == nil || !reflect.DeepEqual(r.actions, [][]string{{"domuuid", "zslmnas-testvm"}}) {
@@ -203,7 +204,7 @@ func TestDeleteImagesRequiresIntactManagedFiles(t *testing.T) {
 				t.Fatal(e)
 			}
 			iso := filepath.Join(dir, "boot.iso")
-			disk := filepath.Join(dir, "disk.raw")
+			disk := filepath.Join(dir, "disk-01.raw")
 			write := func(p string, size int64) {
 				t.Helper()
 				if e := os.WriteFile(p, nil, 0600); e != nil {
@@ -220,12 +221,12 @@ func TestDeleteImagesRequiresIntactManagedFiles(t *testing.T) {
 			case "symlink":
 				err = os.Symlink(iso, disk)
 			case "hardlink":
-				write(disk, int64(v.Disk)<<30)
+				write(disk, int64(v.Disks[0].Size)<<30)
 				err = os.Link(disk, filepath.Join(base, "other"))
 			case "short":
 				write(disk, 1<<30)
 			default:
-				write(disk, int64(v.Disk)<<30)
+				write(disk, int64(v.Disks[0].Size)<<30)
 				switch name {
 				case "unexpected":
 					write(filepath.Join(dir, "other"), 1)
@@ -242,7 +243,7 @@ func TestDeleteImagesRequiresIntactManagedFiles(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			root, e := openDeleteImages(dir, v)
+			root, e := checkImageDir(dir, guestFolders(v, dir, "")[dir], v.ISOSize)
 			if root != nil {
 				root.Close()
 			}
@@ -270,6 +271,7 @@ func TestGuestInstallIPCValidatesStream(t *testing.T) {
 	v := sampleGuest()
 	b := make([]byte, 65536)
 	copy(b[32769:], "CD001")
+	v.Disks[0].Slot = 0
 	v.ISOSize = int64(len(b))
 	if e = c.Install(t.Context(), v, bytes.NewReader(b)); e == nil {
 		t.Fatal("bad ISO hash accepted")

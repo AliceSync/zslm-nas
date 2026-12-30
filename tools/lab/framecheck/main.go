@@ -1,5 +1,5 @@
-// Command framecheck compares a local QMP PNG to a preview from this release.
-// It has no QEMU access. All VM actions and disk guards live in smoke-iso.py.
+// Command framecheck inspects QMP or Web VNC PNGs. It has no QEMU access.
+// VM actions and disk guards live in the isolated test harnesses.
 package main
 
 import (
@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 func load(file string) image.Image {
@@ -75,7 +76,62 @@ func focused(frame image.Image) bool {
 	return at(379, 245) == (rgb{255, 255, 255})
 }
 
+// Linux VGA and framebuffer consoles use monospace cells. Check occupancy,
+// including spaces, without storing a reference fingerprint or using OCR.
+func firstConsole(img image.Image) bool {
+	b := img.Bounds()
+	if b.Min != (image.Point{}) || b.Dx() < 640 || b.Dy() < 320 {
+		return false
+	}
+	for _, cw := range []int{8, 9} {
+		const ch = 16
+		matchesLine := func(row int, line string) bool {
+			if (row+1)*ch > b.Dy() || (len(line)+1)*cw > b.Dx() {
+				return false
+			}
+			for i, c := range line + " " {
+				ink := false
+				for y := row * ch; y < (row+1)*ch && !ink; y++ {
+					for x := i * cw; x < (i+1)*cw; x++ {
+						if p := sample(img, x, y); p[0] > 120 && p[1] > 120 && p[2] > 120 {
+							ink = true
+							break
+						}
+					}
+				}
+				if ink != (c != ' ') {
+					return false
+				}
+			}
+			return true
+		}
+		for start := 0; start+15 < b.Dy()/ch; start++ {
+			if !matchesLine(start, "   #######   ######  ##       ##     ##") ||
+				!matchesLine(start+1, "       ##   ##       ##       ###   ###") ||
+				!matchesLine(start+2, "      ##     #####   ##       ## # # ##") ||
+				!matchesLine(start+3, "     ##          ##  ##       ##  #  ##") ||
+				!matchesLine(start+4, "   #######  ######   #######  ##     ##") {
+				continue
+			}
+			for row := start + 10; row <= start+16; row++ {
+				if matchesLine(row, "   HTTPS certificate SHA-256") &&
+					matchesLine(row+1, "   "+strings.Repeat("F", 64)) &&
+					matchesLine(row+3, "   First setup: create the administrator on a trusted network now.") {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func check(frame image.Image, dir, stage string) string {
+	if stage == "console" {
+		if firstConsole(frame) {
+			return "ready"
+		}
+		return "wait"
+	}
 	title := image.Rect(335, 87, 660, 144)
 	switch stage {
 	case "welcome":

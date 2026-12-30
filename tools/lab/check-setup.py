@@ -32,7 +32,7 @@ def main():
     check_vm(args)
 
 
-def check_vm(args, lab_check=None):
+def check_vm(args, lab_check=None, *, existing_md=False):
     require(1024 <= args.port <= 65535 and (args.ssh_port is None or
             1024 <= args.ssh_port <= 65535 and args.ssh_port != args.port), "invalid local port")
     st = args.vm.stat()
@@ -83,7 +83,9 @@ def check_vm(args, lab_check=None):
         with ThreadPoolExecutor(max_workers=4) as workers:
             results = list(workers.map(register, range(4)))
         codes = sorted(result[0] for _, result in results)
-        require(codes == [200, 409, 409, 409], f"unexpected setup responses: {codes}")
+        if codes != [200, 409, 409, 409]:
+            errors = {str(body.get("error", ""))[:104] for _, (code, _, body) in results if code >= 400}
+            raise SystemExit(f"unexpected setup responses: {codes}, {sorted(errors)}")
         require(all((code == 200) == bool(cookie) for _, (code, cookie, _) in results), "wrong session count")
         user, (_, _, session) = next(item for item in results if item[1][0] == 200)
         require(session.get("role") == "admin" and not session.get("systemError"),
@@ -99,16 +101,21 @@ def check_vm(args, lab_check=None):
         require(code == 200 and system_disk.get("blocked") and "/" in system_disk.get("mounts", []),
                 "missing or unprotected virtual system disk")
         count = int((args.vm / "storage").read_text().split()[1])
-        require(0 <= count <= 10, "unexpected storage metadata")
+        require(0 <= count <= 10 and (not existing_md or count == 3), "unexpected storage metadata")
         for number in range(1, count+1):
             disk = disks.get(f"ZSLMNAS-DATA-{number}", {})
             image = args.vm / f"data{number}.img"
             length = image.lstat().st_size
             require(image.is_file() and not image.is_symlink() and 2*2**30 <= length <= 20*2**30 and
                     length % 2**30 == 0 and disk.get("size") == length and
-                    not disk.get("blocked") and disk.get("sequence"),
-                    "expected a blank, identifiable virtual data disk")
-        print("System disk protected, blank QEMU data disks:", count)
+                    disk.get("sequence") and not disk.get("mounts"),
+                    "expected an identifiable, unmounted virtual data disk")
+            if existing_md:
+                require(disk.get("blocked") and disk.get("fstype") == "linux_raid_member",
+                        "existing RAID5 member not protected")
+            else:
+                require(not disk.get("blocked"), "expected an empty data disk")
+        print("System disk protected, QEMU data disks:", count, "existing RAID5" if existing_md else "empty")
         if args.ssh_port:
             # Match the guest's public SSH key to the identity observed over
             # the pinned TLS session before sending a password to sudo.

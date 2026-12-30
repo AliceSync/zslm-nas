@@ -17,7 +17,6 @@ import (
 
 	"github.com/AliceSync/zslm-nas/internal/appliance"
 	"github.com/AliceSync/zslm-nas/internal/local"
-	"github.com/AliceSync/zslm-nas/internal/market"
 	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
@@ -26,7 +25,6 @@ type Machine struct {
 	driveResults        sync.Map
 	health              healthStore
 	poolStates          sync.Map
-	market              *market.Manager
 	appliance           *appliance.Engine
 	r                   runner
 	db, volumes, images string
@@ -36,34 +34,24 @@ type Machine struct {
 	storageOps          storageGate
 	pendingWrites       map[string]time.Time // MD UUID -> first write-pending observation, only during inspection
 	identityIssues      sync.Map             // volume name -> safe diagnostic from the last probe
-	vmMu                sync.Mutex
+	exportsMu           sync.Mutex
+	vmMu                sync.RWMutex
 	registry            local.Registry
 }
 
 func NewMachine(uid, gid int) *Machine {
 	m := &Machine{appliance: appliance.New(), r: commands{}, registry: local.Registry(local.RuntimeDir), uid: uid, gid: gid, db: "/var/lib/zslm-nas-agent", volumes: "/srv/zslm-nas", images: "/var/lib/libvirt/images/zslm-nas"}
-	m.market = market.New(market.AppRoot, false).WithVolumes(m.openAppVolume)
 	return m
 }
 
 func (m *Machine) Do(ctx context.Context, v Request) (Reply, error) {
 	switch v.Op {
+	case "exports":
+		return m.controlExports(ctx, v)
 	case "sftp":
 		return m.shareService(ctx, v)
 	case "power":
 		return Reply{}, m.power(ctx, v)
-	case "market":
-		if v.Market == nil || m.market == nil {
-			return Reply{}, os.ErrPermission
-		}
-		if v.Market.Action == "move-data" || v.Market.Action == "return-data" {
-			if err := m.storageOps.enter(ctx); err != nil {
-				return Reply{}, err
-			}
-			defer m.storageOps.leave()
-		}
-		st, e := m.market.Do(ctx, *v.Market)
-		return Reply{Market: &st}, e
 	case "appliance":
 		if v.System == nil || m.appliance == nil {
 			return Reply{}, os.ErrPermission
@@ -101,6 +89,7 @@ func (m *Machine) Do(ctx context.Context, v Request) (Reply, error) {
 		}
 		reply, err := inventoryReply(disks, readArrays(), vs, &f)
 		info := m.healthReport(true)
+		m.markReusable(reply.Disks)
 		for i, d := range reply.Disks {
 			if d.Blocked == "" && smartRisk(Volume{Disks: []Disk{d}}, info) != "" {
 				reply.Disks[i].Blocked = "SMART 故障待复查"
@@ -112,12 +101,26 @@ func (m *Machine) Do(ctx context.Context, v Request) (Reply, error) {
 			reply.Maintenance = m.maintenanceList(reply)
 		}
 		return reply, err
-	case "plan", "commit", "mount", "delete-plan", "delete":
+	case "plan", "commit", "mount", "unmount", "discover", "adopt", "delete-plan", "delete", "destroy-plan", "destroy":
 		if err := m.storageOps.enter(ctx); err != nil {
 			return Reply{}, err
 		}
 		defer m.storageOps.leave()
-		if v.Op == "delete-plan" || v.Op == "delete" {
+		if slices.Contains([]string{"delete-plan", "delete", "destroy-plan", "destroy", "unmount"}, v.Op) {
+			if !m.vmMu.TryLock() {
+				return Reply{}, errors.New("请等待虚拟机操作结束")
+			}
+			defer m.vmMu.Unlock()
+			if e := m.guestDependency(v.Name); e != nil {
+				return Reply{}, e
+			}
+		}
+		switch v.Op {
+		case "unmount":
+			return Reply{}, m.detach(ctx, v.Name)
+		case "discover", "adopt":
+			return m.discover(ctx, v)
+		case "delete-plan", "delete", "destroy-plan", "destroy":
 			return m.removeVolume(ctx, v)
 		}
 		return m.storage(ctx, v)
@@ -125,7 +128,7 @@ func (m *Machine) Do(ctx context.Context, v Request) (Reply, error) {
 		return smart(ctx, m.r, v.Name)
 	case "services", "logs", "service", "plugin":
 		return manage(ctx, m.r, v)
-	case "vms", "vm":
+	case "vms", "vm", "vm-network":
 		return m.vmAction(ctx, v)
 	default:
 		return Reply{}, errors.New("未知的主机操作")
@@ -228,6 +231,7 @@ func (m *Machine) storage(ctx context.Context, req Request) (Reply, error) {
 	if e = reserveRecorded(records, devices); e != nil {
 		return Reply{}, e
 	}
+	m.markReusable(devices)
 	var plan Plan
 	if req.Op == "plan" {
 		plan, e = m.plans.preview(req, devices, time.Now())
@@ -247,7 +251,7 @@ func (m *Machine) storage(ctx context.Context, req Request) (Reply, error) {
 		return Reply{}, e
 	}
 	for _, d := range plan.Disks {
-		if e = checkDrive(ctx, m.r, d); e != nil {
+		if e = m.checkDrive(ctx, d); e != nil {
 			return Reply{}, fmt.Errorf("%s 检查失败：%w", d.Name, e)
 		}
 	}
@@ -327,6 +331,9 @@ func (m *Machine) create(ctx context.Context, p Plan) error {
 		}
 	}
 	if isZFS(p.Level) {
+		if err := m.consumeReleases(p.Disks); err != nil {
+			return err
+		}
 		return m.createZFS(ctx, v)
 	}
 	if p.Level == "single" {
@@ -334,6 +341,9 @@ func (m *Machine) create(ctx context.Context, p Plan) error {
 			return errPlan
 		}
 		return m.formatExt4(ctx, v, "/dev/"+p.Disks[0].Name)
+	}
+	if err := m.consumeReleases(p.Disks); err != nil {
+		return err
 	}
 	log.Printf("creating RAID%s volume %s using %d disks", p.Level, p.Name, len(p.Disks))
 	if _, e := m.r.run(ctx, 2*time.Minute, nil, mdadm, arguments(p)...); e != nil {
@@ -365,7 +375,10 @@ func (m *Machine) formatExt4(ctx context.Context, v Volume, dev string) error {
 		if len(v.Disks) != 1 || dev != "/dev/"+v.Disks[0].Name || !generationUnchanged(v.Disks) {
 			return errPlan
 		}
-		if err := checkDrive(ctx, m.r, v.Disks[0]); err != nil {
+		if err := m.checkDrive(ctx, v.Disks[0]); err != nil {
+			return err
+		}
+		if err := m.consumeReleases(v.Disks); err != nil {
 			return err
 		}
 		// A single -F permits an unpartitioned whole disk. Never use -FF,
@@ -480,7 +493,7 @@ func (m *Machine) attach(ctx context.Context, v Volume) error {
 }
 
 func (m *Machine) attachVolume(ctx context.Context, v Volume) error {
-	if !volumeName.MatchString(v.Name) || v.Name == "local" || (v.Stage != "formatted" && v.Stage != "ready" && v.Stage != "syncing") || v.Stage == "syncing" && (v.Level == "single" || isZFS(v.Level)) {
+	if !volumeName.MatchString(v.Name) || v.Name == "local" || (v.Stage != "formatted" && v.Stage != "ready" && v.Stage != "syncing" && v.Stage != "offline" && v.Stage != "adopting") || v.Stage == "syncing" && (v.Level == "single" || isZFS(v.Level)) {
 		return errPlan
 	}
 	if isZFS(v.Level) {
@@ -596,6 +609,17 @@ func (m *Machine) publish(ctx context.Context, v Volume, dir string) error {
 	if e != nil || !fi.IsDir() || int(fi.Sys().(*syscall.Stat_t).Uid) != m.uid || fi.Mode().Perm() != 0700 {
 		return errors.New("卷数据目录身份或权限错误")
 	}
+	if v.Stage == "adopting" || v.Stage == "offline" {
+		root, err := os.Lstat(dir)
+		if err != nil || !root.IsDir() || root.Mode().Perm()&0022 != 0 || root.Sys().(*syscall.Stat_t).Uid != 0 ||
+			fi.Sys().(*syscall.Stat_t).Dev != root.Sys().(*syscall.Stat_t).Dev || int(fi.Sys().(*syscall.Stat_t).Gid) != m.gid {
+			return local.ErrVolume
+		}
+		v.Stage = "ready"
+		if err = secure.Save(m.recordFile(v.Name), v); err != nil {
+			return err
+		}
+	}
 	return m.registry.Publish(m.volumes, v.Name, m.uid, m.gid)
 }
 
@@ -627,6 +651,9 @@ func (m *Machine) Restore(ctx context.Context) {
 	for _, v := range list {
 		if v.Protection != "" {
 			_ = m.registry.Revoke(v.Name)
+			continue
+		}
+		if v.Stage == "offline" {
 			continue
 		}
 		if v.Stage == "syncing" {

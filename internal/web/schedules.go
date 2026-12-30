@@ -1,3 +1,5 @@
+//go:build nasprototype
+
 package web
 
 import (
@@ -77,7 +79,7 @@ func (j *appSchedules) record(id string, r scheduleStatus, d *model.State) error
 	return secure.Save(j.file, j.runs)
 }
 
-func (s *Server) scheduleLoop(ctx context.Context) {
+func (s *labComponent) scheduleLoop(ctx context.Context) {
 	defer s.schedules.wg.Done()
 	tick := time.NewTicker(30 * time.Second)
 	defer tick.Stop()
@@ -90,7 +92,7 @@ func (s *Server) scheduleLoop(ctx context.Context) {
 		}
 	}
 }
-func (s *Server) runDue(ctx context.Context, now time.Time) {
+func (s *labComponent) runDue(ctx context.Context, now time.Time) {
 	for id, g := range s.store.Snapshot().Apps {
 		if ctx.Err() != nil {
 			return
@@ -101,18 +103,18 @@ func (s *Server) runDue(ctx context.Context, now time.Time) {
 		if !s.writeGate.TryRLock() {
 			continue
 		}
-		if !s.stopping && s.marketMu.TryLock() {
+		if !s.stopping && s.volumeMu.TryLock() {
 			if s.store.Snapshot().Apps[id].Generation == g.Generation && !now.Before(s.schedules.status(id, g).Next) {
 				_ = s.runSchedule(ctx, id, g.Digest, now)
 			}
-			s.marketMu.Unlock()
+			s.volumeMu.Unlock()
 		}
 		s.writeGate.RUnlock()
 	}
 }
 
 // The caller holds the market write lock, including for manual test runs.
-func (s *Server) runSchedule(ctx context.Context, id, digest string, now time.Time) (err error) {
+func (s *labComponent) runSchedule(ctx context.Context, id, digest string, now time.Time) (err error) {
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	d := s.store.Snapshot()

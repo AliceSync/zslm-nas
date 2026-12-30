@@ -20,6 +20,8 @@ import (
 )
 
 type Event struct {
+	Tab      string    `json:"tab,omitempty"`
+	JobID    string    `json:"jobId,omitempty"`
 	ID       string    `json:"id"`
 	Time     time.Time `json:"time"`
 	Category string    `json:"category"`
@@ -349,7 +351,7 @@ func (c *Center) enqueue(ev Event) bool {
 		if ev.Time.Sub(old.Time) > 30*time.Second {
 			break
 		}
-		if old.User == ev.User && old.Title == ev.Title && old.Detail == ev.Detail && old.Category == ev.Category && old.Level == ev.Level {
+		if old.JobID == ev.JobID && old.User == ev.User && old.Title == ev.Title && old.Detail == ev.Detail && old.Category == ev.Category && old.Level == ev.Level {
 			return false
 		}
 	}
@@ -385,16 +387,21 @@ func (c *Center) wake() {
 
 // Alerts is fed a complete hardware/software snapshot. Remember transitions
 // across a service restart instead of pushing on every dashboard poll.
-func (c *Center) Alerts(rows []Event) {
+func (c *Center) Alerts(rows []Event) []Event {
+	var transitions []Event
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	next := map[string]string{}
 	changed := false
 	for _, ev := range rows {
 		k := ev.Category + "/" + ev.Title
+		if ev.JobID != "" {
+			k += "/" + ev.JobID
+		}
 		next[k] = ev.Level
 		if c.book.Alerts[k] != ev.Level {
 			changed = true
+			transitions = append(transitions, ev)
 			c.enqueue(ev)
 		}
 	}
@@ -402,6 +409,7 @@ func (c *Center) Alerts(rows []Event) {
 		c.book.Alerts = next
 		c.persist()
 	}
+	return transitions
 }
 
 func (c *Center) Run(ctx context.Context) {

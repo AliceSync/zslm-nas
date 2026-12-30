@@ -21,6 +21,7 @@ import (
 )
 
 type Account struct {
+	Quota       int64           `json:"quota,omitempty"`
 	EmailOTP    bool            `json:"emailOTP,omitempty"`
 	SeparateSSH bool            `json:"separateSSH,omitempty"`
 	PendingSSH  bool            `json:"pendingSSH,omitempty"`
@@ -31,10 +32,10 @@ type Account struct {
 	Revision    uint64          `json:"revision"`
 	Password    secure.Password `json:"password"`
 	SFTP        []SFTPDevice    `json:"sftp,omitempty"`
-	DAV         []DAVToken      `json:"dav,omitempty"`
-	MFA         string          `json:"mfa,omitempty"`
-	LastStep    int64           `json:"lastStep,omitempty"`
-	Recovery    []string        `json:"recovery,omitempty"`
+
+	MFA      string   `json:"mfa,omitempty"`
+	LastStep int64    `json:"lastStep,omitempty"`
+	Recovery []string `json:"recovery,omitempty"`
 }
 
 type Rule struct {
@@ -54,6 +55,9 @@ type Grant struct {
 }
 
 type State struct {
+	Shares      []Share             `json:"shares,omitempty"`
+	HomePool    string              `json:"homePool,omitempty"`
+	SystemName  string              `json:"systemName,omitempty"`
 	SFTPEnabled bool                `json:"sftpEnabled,omitempty"`
 	Media       *MediaGrant         `json:"media,omitempty"`
 	Apps        map[string]AppGrant `json:"apps,omitempty"`
@@ -220,7 +224,7 @@ func validAccount(u Account) bool {
 	if u.Downloads && u.Role != "member" {
 		return false
 	}
-	if u.Revision == 0 || !u.Password.Valid() || !validDevices(u.DAV) || !validSFTP(u.SFTP) {
+	if u.Revision == 0 || !u.Password.Valid() || !validSFTP(u.SFTP) {
 		return false
 	}
 	if u.EmailOTP && (u.MFA != "" || u.LastStep != 0) {
@@ -240,9 +244,38 @@ func validAccount(u Account) bool {
 	return true
 }
 
-// Validate checks the complete candidate policy without publishing it. Use
-// before an external side effect that cannot be rolled back by Store.Update.
+func (s *State) DeviceName() string {
+	if s != nil && s.SystemName != "" {
+		return s.SystemName
+	}
+	return "作死Nas"
+}
+func ValidSystemName(name string) bool {
+	if !utf8.ValidString(name) || strings.TrimSpace(name) != name || name == "" || utf8.RuneCountInString(name) > 24 || len(name) > 72 {
+		return false
+	}
+	hasName := false
+	for _, r := range name {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			hasName = true
+		} else if !strings.ContainsRune(" ._-", r) {
+			return false
+		}
+	}
+	return hasName
+}
+
+// Validate checks the complete candidate policy before it is published.
 func (s *State) Validate() error {
+	if e := ValidateShares(s.Shares); e != nil {
+		return e
+	}
+	if s.HomePool != "" && !Name(s.HomePool) {
+		return errors.New("默认存储池名称无效")
+	}
+	if s.SystemName != "" && !ValidSystemName(s.SystemName) {
+		return errors.New("系统名称可含 1 至 24 个文字、数字、空格、点、短横线或下划线，须包含文字或数字")
+	}
 	if s.Schema != 1 || s.Users == nil || s.Plugins == nil {
 		return errors.New("策略文件版本或结构错误")
 	}
@@ -264,6 +297,9 @@ func (s *State) Validate() error {
 				return errors.New("此公钥已登记，请先撤销旧授权")
 			}
 			keys[v.Hash] = true
+		}
+		if u.Quota < 0 || u.Quota > MaxQuota || u.Quota > 0 && s.HomePool == "" {
+			return errors.New("个人目录容量上限无效")
 		}
 		if !Name(k) || (u.Role != "admin" && u.Role != "member") || !validAccount(u) {
 			return fmt.Errorf("无效账户 %q", k)
@@ -329,6 +365,13 @@ func (s *State) resolve(who, p string, why *Decision) Access {
 	if !Clean(p) {
 		return 0
 	}
+	if id, shared := strings.CutPrefix(who, "export:"); shared {
+		return s.exportRights(id, p)
+	}
+	who, personal := strings.CutPrefix(who, "personal:")
+	if personal && !Name(who) {
+		return 0
+	}
 	u, ok := s.Users[who]
 	plugin := strings.HasPrefix(who, "plugin:")
 	var allow, deny Access
@@ -369,7 +412,7 @@ func (s *State) resolve(who, p string, why *Decision) Access {
 		if !ok || u.Disabled {
 			return 0
 		}
-		if u.Role == "admin" {
+		if u.Role == "admin" && !personal {
 			if why != nil {
 				why.Granted = All
 			}
@@ -378,8 +421,28 @@ func (s *State) resolve(who, p string, why *Decision) Access {
 		if p == "/" {
 			allow = Browse
 		}
+		if home := s.Home(who); home != "" {
+			if p == path.Dir(home) {
+				allow |= Browse
+			}
+			if Under(home, p) {
+				allow = All
+				if why != nil {
+					why.Scope = "home"
+				}
+			}
+		}
 	}
+	// A pool-wide allow must not make newly created personal folders
+	// public. Grant a group directly on a home or one of its descendants.
+	private := s.NamedFolder(p)
 	for _, r := range s.Rules {
+		if !plugin && private != "" && !Under(private, r.Path) {
+			r.Allow = 0
+			if r.Deny == 0 {
+				continue
+			}
+		}
 		if !Under(r.Path, p) {
 			continue
 		}
@@ -413,6 +476,13 @@ func (s *State) Can(who, p string, need Access) bool {
 		return false
 	}
 	root := "/"
+	if id, shared := strings.CutPrefix(who, "export:"); shared {
+		g, ok := s.Shared(id)
+		if !ok || !Under(g.Root, p) {
+			return false
+		}
+		root = g.Root
+	}
 	if strings.HasPrefix(who, "plugin:") {
 		g := s.Plugins[who[7:]]
 		root = g.Source
@@ -434,6 +504,12 @@ func (s *State) Can(who, p string, need Access) bool {
 
 // Block namespace changes that would strand rules or redirect a grant.
 func (s *State) Pinned(p string) bool {
+	if s.ShareUnder(p) {
+		return true
+	}
+	if s.HomePool != "" && (p == "/" || p == "/"+s.HomePool || s.Home(path.Base(p)) == p) {
+		return true
+	}
 	if s.Media != nil && Under(p, s.Media.Root) {
 		return true
 	}

@@ -64,6 +64,13 @@ if [[ -n ${ZSLMNAS_OVMF_DIR:-} ]]; then
 fi
 command -v qemu-system-x86_64 >/dev/null || fail 'install qemu-system-x86'
 regular() { [[ -s $1 && -f $1 && ! -L $1 && $(stat -c %h -- "$1") == 1 ]]; }
+check_ovmf() {
+    local file
+    for file in OVMF_CODE_4M.fd OVMF_VARS_4M.fd; do
+        [[ -f $ovmf/$file && -r $ovmf/$file && -s $ovmf/$file ]] ||
+            fail "missing $ovmf/$file, install ovmf or set ZSLMNAS_OVMF_DIR to a verified firmware directory"
+    done
+}
 case "$mode" in
     install|usb|raw)
         [[ $# == 3 && ! -e $dir && ! -L $dir && ! -L $3 ]] || fail "$usage"
@@ -81,6 +88,7 @@ case "$mode" in
         gib=${ZSLMNAS_VM_DATA_GIB:-20}
         [[ $gib =~ ^([2-9]|1[0-9]|20)$ ]] || fail 'ZSLMNAS_VM_DATA_GIB must be 2..20'
         [[ $bus =~ ^(virtio|scsi|sata|nvme)$ && $count =~ ^([0-9]|10)$ ]] || fail 'select virtio, scsi, sata or nvme and 0..10 data disks'
+        if [[ $firmware == uefi ]]; then check_ovmf; fi
         mkdir -m700 -- "$dir"
         cd "$dir"
         printf '%s\n' "$firmware" >firmware
@@ -125,6 +133,7 @@ flock -n 8 || fail 'this VM is running'
 [[ ! -L qmp.sock && ( ! -e qmp.sock || -S qmp.sock ) ]] || fail 'unexpected QMP path'
 case "$firmware" in
     uefi)
+        if [[ $mode == boot && ( ! -s $ovmf/OVMF_CODE_4M.fd || ! -f $ovmf/OVMF_CODE_4M.fd ) ]]; then fail "missing $ovmf/OVMF_CODE_4M.fd, check ZSLMNAS_OVMF_DIR"; fi
         regular vars.fd || fail 'invalid EFI variables'
         args+=(-drive "if=pflash,format=raw,readonly=on,file=$ovmf/OVMF_CODE_4M.fd"
                -drive if=pflash,format=raw,file=vars.fd)

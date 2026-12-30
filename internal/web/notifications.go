@@ -28,7 +28,7 @@ func (s *Server) networkProfile(ctx context.Context) (netcfg.Profile, error) {
 }
 func (s *Server) initInbox(sender notify.Transport) error {
 	if sender == nil {
-		sender = notify.Sender{Network: s.networkProfile}
+		sender = notify.Sender{Network: s.networkProfile, Name: func() string { return s.store.Snapshot().DeviceName() }}
 	}
 	var err error
 	s.inbox, err = notify.OpenForWeb(s.dir, func() map[string]bool {
@@ -172,10 +172,21 @@ func (s *Server) event(v Event) {
 		case "更新文件":
 			ev.Detail = "文件的新版本已保存。"
 		default:
+			ev.User, ev.App, ev.Tab = "", "shares", "webdav"
 			ev.Title, ev.Detail = "WebDAV 文件变更", "设备已通过 WebDAV 写入或整理文件。"
 		}
 	case "设置 DLNA", "停用 DLNA":
-		ev.User, ev.Category, ev.App, ev.Title = "", "service", "shares", name
+		ev.User, ev.Category, ev.App, ev.Tab, ev.Title = "", "service", "shares", "dlna", name
+	case "共享协议":
+		protocol, _, _ := strings.Cut(v.Target, " ")
+		label := map[string]string{"ftp": "FTPS", "smb": "SMB", "nfs": "NFS", "webdav": "WebDAV"}[protocol]
+		change := map[string]string{"add": "添加目录授权", "rotate": "重置共享密码", "update": "修改授权", "disable": "停用共享", "enable": "启用共享", "delete": "撤销共享", "retry": "重新启动"}[op]
+		if label == "" || change == "" {
+			return
+		}
+		ev.User, ev.Category, ev.App, ev.Tab, ev.Title = "", "service", "shares", protocol, label+" · "+change
+	case "SFTP 授权":
+		ev.Category, ev.App, ev.Tab, ev.Title = "service", "shares", "sftp", "SFTP 授权变更"
 	case "应用商店", "插件扫描", "插件", "定时应用":
 		ev.Category, ev.App, ev.Title = "app", "market", name
 		if name == "插件" || name == "插件扫描" {
@@ -192,16 +203,24 @@ func (s *Server) event(v Event) {
 		switch op {
 		case "network", "network-keep", "network-restore":
 			ev.Category, ev.Title = "network", "网络设置变更"
-		case "check", "upgrade", "driver", "package-plan", "package-apply":
+		case "check", "upgrade", "driver", "package-plan", "package-apply", "stop-maintenance":
 			ev.Category, ev.Title = "update", "系统维护任务"
-			ev.Detail = "任务已提交。可在系统管理中查看进度和结果。"
+			ev.Detail = "任务已提交。可在系统设置中查看进度和结果。"
+			if v.OK && v.JobID != "" {
+				ev.JobID = v.JobID
+				ev.App = "events"
+				ev.Detail = "任务已提交。点击查看对应的维护记录。"
+			}
+			if op == "stop-maintenance" {
+				ev.Detail = "已请求停止任务。可在日志中心查看结果。"
+			}
 		case "settings":
 			ev.Category, ev.Title = "update", "维护设置变更"
 		case "作死Nas 版本检查":
 			ev.Category, ev.Title = "update", op
 			ev.Detail = "查看当前版本、最新版本和上次成功检查时间。"
 		case "activate", "public-key":
-			ev.Category, ev.Title = "security", "管理员 SSH 设置变更"
+			ev.Category, ev.Title, ev.Tab = "security", "管理员 SSH 设置变更", "ssh"
 		case "poweroff":
 			ev.Title = "系统即将关机"
 		case "reboot":
@@ -210,13 +229,15 @@ func (s *Server) event(v Event) {
 	case "安装虚拟机", "主机":
 		ev.User = ""
 		ev.Category, ev.App, ev.Title = "service", "services", "服务或虚拟机变更"
-		if op == "plan" || op == "delete-plan" {
+		if op == "plan" || op == "delete-plan" || op == "destroy-plan" || op == "discover" {
 			return
 		}
-		if name == "安装虚拟机" || op == "vm" {
+		if op == "vm-network" {
+			ev.Category, ev.App, ev.Title = "network", "vm", "虚拟网络变更"
+		} else if name == "安装虚拟机" || op == "vm" {
 			ev.App, ev.Title = "vm", "虚拟机变更"
 		}
-		if title := (map[string]string{"commit": "创建存储池", "mount": "核验并挂载存储池", "delete": "删除空存储池", "smart-scan": "扫描磁盘健康", "smart-settings": "调整磁盘健康计划"})[op]; title != "" {
+		if title := (map[string]string{"commit": "创建存储池", "mount": "核验并挂载存储池", "delete": "删除空存储池", "destroy": "销毁存储池及文件", "adopt": "接管已有存储池", "unmount": "卸载存储池", "smart-scan": "扫描磁盘健康", "smart-settings": "调整磁盘健康计划", "disk-settings": "调整磁盘休眠", "disk-test": "磁盘自检", "pool-maintenance": "存储池一致性检查与修复"})[op]; title != "" {
 			ev.Category, ev.App, ev.Title = "storage", "storage", title
 			if op == "commit" || op == "smart-scan" {
 				ev.Detail = "请求已受理。请在存储管理中查看最新状态。"
@@ -224,30 +245,36 @@ func (s *Server) event(v Event) {
 		}
 	case "远程访问", "网页端口":
 		ev.User = ""
-		ev.Category, ev.App, ev.Title = "network", "settings", name+"变更"
+		ev.Category, ev.App, ev.Title = "network", "system", name+"变更"
 		if name == "远程访问" {
 			ev.App = "remote"
+		} else {
+			ev.Tab = "access"
 		}
 	default:
 		return
 	}
 	if ev.Detail == "" {
-		ev.Detail = "已完成。详情见活动日志。"
+		ev.Detail = "已完成。详情见日志中心。"
 	}
 	if !v.OK {
-		if name == "上传文件" || name == "完成分块上传" {
-			ev.Title = "上传失败"
+		ev.App, ev.Tab = "events", "user"
+		if ev.User == "" {
+			ev.Tab = "system"
 		}
-		ev.Detail = "操作未完成，请查看活动日志。"
+		switch {
+		case strings.HasPrefix(name, "WebDAV "):
+			ev.Title = "WebDAV 文件操作失败"
+		case name == "上传文件" || name == "完成分块上传":
+			ev.Title = "上传失败"
+		case name == "系统" && op == "reboot":
+			ev.Title = "重启请求未执行"
+		case name == "系统" && op == "poweroff":
+			ev.Title = "关机请求未执行"
+		}
+		ev.Detail = "操作未完成，请查看日志中心。"
 	}
 	s.inbox.Publish(ev)
-}
-
-func (s *Server) appNotification(user, id string) {
-	if s.inbox == nil || !s.auth.allow("app-notify:"+user+":"+id, 10) {
-		return
-	}
-	s.inbox.Publish(notify.Event{User: user, Category: "app", App: "market", Level: "blue", Title: "应用任务已完成", Detail: "应用 " + id + " 已报告完成，请在应用中查看结果。"})
 }
 
 func (s *Server) watchAlerts(ctx context.Context) {
@@ -269,13 +296,15 @@ func (s *Server) watchAlerts(ctx context.Context) {
 			}
 			var rows []notify.Event
 			for _, a := range s.notices(ctx, volumes) {
-				cat := map[string]string{"storage": "storage", "files": "storage", "system": "update", "settings": "security", "plugins": "app", "market": "app", "shares": "service"}[a.App]
+				cat := map[string]string{"storage": "storage", "files": "storage", "system": "update", "events": "update", "settings": "security", "plugins": "app", "market": "app", "shares": "service"}[a.App]
 				if cat == "" {
 					cat = "system"
 				}
-				rows = append(rows, notify.Event{Category: cat, App: a.App, Level: a.Level, Title: a.Title, Detail: a.Detail})
+				rows = append(rows, notify.Event{JobID: a.JobID, Tab: a.Tab, Category: cat, App: a.App, Level: a.Level, Title: a.Title, Detail: a.Detail})
 			}
-			s.inbox.Alerts(rows)
+			for _, ev := range s.inbox.Alerts(rows) {
+				s.audit.system(ev.App, ev.Title, ev.Detail, ev.JobID, ev.Level == "blue")
+			}
 			break
 		}
 	}

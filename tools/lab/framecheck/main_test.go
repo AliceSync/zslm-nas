@@ -34,3 +34,31 @@ func TestReferenceAndUnselectedDrive(t *testing.T) {
 		t.Fatal("accepted unrelated or small frame")
 	}
 }
+
+func TestFirstConsole(t *testing.T) {
+	frame := load("../../../docs/images/console-login.png")
+	if check(frame, "", "console") != "ready" {
+		t.Fatal("missed the real first setup console")
+	}
+	// The logo can be present even if Web identity is unavailable.
+	crop := frame.(interface {
+		SubImage(image.Rectangle) image.Image
+	}).SubImage(image.Rect(0, 0, 640, 320))
+	copy := image.NewRGBA(crop.Bounds())
+	for y := 0; y < crop.Bounds().Dy(); y++ {
+		for x := 0; x < crop.Bounds().Dx(); x++ {
+			copy.Set(x, y, crop.At(x, y))
+		}
+	}
+	if !firstConsole(copy) {
+		t.Fatal("cropped first setup console")
+	}
+	for x := 0; x < 640; x++ {
+		for y := 272; y < 288; y++ {
+			copy.Set(x, y, color.Black)
+		}
+	}
+	if firstConsole(copy) {
+		t.Fatal("missing fingerprint accepted")
+	}
+}

@@ -3,6 +3,7 @@ package host
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -17,7 +18,7 @@ import (
 // caller supplies neither a device path nor a filesystem or array UUID.
 type removal struct {
 	Plan
-	UUID, FSID, Source string
+	UUID, FSID, Source, Action string
 }
 type removals map[string]removal
 
@@ -25,7 +26,8 @@ func (t *removals) authorize(now time.Time, r Request, v Volume, disks []Disk, s
 	if r.Owner == "" || v.Name != r.Name || !volumeName.MatchString(v.Name) || v.Name == "local" || !v.Mounted || v.Stage != "ready" || v.Protection != "" || len(disks) == 0 {
 		return nil, errPlan
 	}
-	if r.Op == "delete-plan" {
+	if r.Op == "delete-plan" || r.Op == "destroy-plan" {
+		verb := strings.TrimSuffix(r.Op, "-plan")
 		if *t == nil {
 			*t = removals{}
 		}
@@ -37,13 +39,13 @@ func (t *removals) authorize(now time.Time, r Request, v Volume, disks []Disk, s
 		if len(*t) >= 64 {
 			return nil, errPlan
 		}
-		p := Plan{Name: r.Name, Level: v.Level, Disks: slices.Clone(disks), Token: secure.Random(32), Phrase: "DELETE " + v.Name + " " + strings.ToUpper(secure.Random(3)), Expires: now.Add(2 * time.Minute), owner: r.Owner}
-		(*t)[p.Token] = removal{p, v.UUID, v.FSID, source}
+		p := Plan{Name: r.Name, Level: v.Level, Disks: slices.Clone(disks), Token: secure.Random(32), Phrase: strings.ToUpper(verb) + " " + v.Name + " " + strings.ToUpper(secure.Random(3)), Expires: now.Add(2 * time.Minute), owner: r.Owner}
+		(*t)[p.Token] = removal{p, v.UUID, v.FSID, source, verb}
 		return &p, nil
 	}
 	prev, ok := (*t)[r.Token]
 	delete(*t, r.Token)
-	if r.Op != "delete" || !ok || prev.owner != r.Owner || prev.Name != v.Name || prev.Phrase != r.Confirm || !now.Before(prev.Expires) || prev.Level != v.Level || prev.UUID != v.UUID || prev.FSID != v.FSID || prev.Source != source || !reflect.DeepEqual(prev.Disks, disks) {
+	if (r.Op != "delete" && r.Op != "destroy") || prev.Action != r.Op || !ok || prev.owner != r.Owner || prev.Name != v.Name || prev.Phrase != r.Confirm || !now.Before(prev.Expires) || prev.Level != v.Level || prev.UUID != v.UUID || prev.FSID != v.FSID || prev.Source != source || !reflect.DeepEqual(prev.Disks, disks) {
 		return nil, errPlan
 	}
 	return nil, nil
@@ -67,6 +69,10 @@ func emptyContents(dir string) error {
 		p := filepath.Join(dir, d.Name())
 		switch d.Name() {
 		case "data":
+		case "vm-images":
+			if !empty(p) {
+				return errors.New("存储池仍有虚拟机镜像，请先检查归属")
+			}
 		case "app-data":
 			if !emptyAppTree(p, 3) {
 				return errors.New("请核对并转移该卷上遗留的应用数据")
@@ -105,22 +111,44 @@ func emptyAppTree(dir string, depth int) bool {
 	}
 	return true
 }
-func (m *Machine) removable(ctx context.Context, v Volume) ([]Disk, string, error) {
+
+// MD can briefly report write-pending while persisting the last directory
+// update. Re-read that transition, never treat it as permission to remove.
+func retirementArray(ctx context.Context, v Volume, read func() []Array) (Array, error) {
+	for attempt := 0; ; attempt++ {
+		a, e := findArray(v, read())
+		if e != nil {
+			return Array{}, errors.New("阵列身份缺失或冲突，无法移除")
+		}
+		if a.State == "write-pending" && a.Sync == "idle" && a.Degraded == 0 && attempt < 12 {
+			select {
+			case <-ctx.Done():
+				return Array{}, ctx.Err()
+			case <-time.After(100 * time.Millisecond):
+				continue
+			}
+		}
+		if mountCandidate(v, a) != nil || a.Sync != "idle" || a.Degraded != 0 {
+			return Array{}, fmt.Errorf("阵列未就绪（状态 %s，同步 %s，降级 %d），请核对成员和同步进度后重试", a.State, a.Sync, a.Degraded)
+		}
+		return a, nil
+	}
+}
+func (m *Machine) removable(ctx context.Context, v Volume, operation string) ([]Disk, string, error) {
 	if v.Stage != "ready" || !v.Mounted || v.Protection != "" || v.IdentityIssue != "" || v.Name == "local" {
 		return nil, "", errors.New("只能移除健康、已挂载且无依赖的受管存储池")
 	}
-	if m.market == nil {
-		return nil, "", errIdentity
-	}
-	if used, err := m.market.UsesVolume(v.Name); err != nil || used {
-		return nil, "", errors.New("请先迁出此卷上的应用数据")
+	if err := exportDependency(v.Name); err != nil {
+		return nil, "", err
 	}
 	if smartRisk(v, m.healthReport(false)) != "" {
 		return nil, "", errIdentity
 	}
 	dir := filepath.Join(m.volumes, v.Name)
-	if err := emptyContents(dir); err != nil {
-		return nil, "", err
+	if operation == "delete" || operation == "delete-plan" {
+		if err := emptyContents(dir); err != nil {
+			return nil, "", err
+		}
 	}
 	disks, err := m.resolve(ctx, v)
 	if err != nil {
@@ -137,7 +165,7 @@ func (m *Machine) removable(ctx context.Context, v Volume) ([]Disk, string, erro
 	switch {
 	case isZFS(v.Level):
 		fs, source = "zfs", poolName(v.Name)
-		if err = m.zfsCanRetire(ctx, v, disks); err != nil {
+		if err = m.zfsIdle(ctx, v, disks, operation == "unmount"); err != nil {
 			return nil, "", err
 		}
 	case v.Level == "single":
@@ -146,9 +174,12 @@ func (m *Machine) removable(ctx context.Context, v Volume) ([]Disk, string, erro
 		}
 		source = "/dev/" + disks[0].Name
 	default:
-		a, e := findArray(v, readArrays())
-		if e != nil || mountCandidate(v, a) != nil || a.Sync != "idle" || a.Degraded != 0 || !empty("/sys/class/block/"+a.Device+"/holders") {
-			return nil, "", errors.New("请等待阵列健康且完成同步")
+		a, e := retirementArray(ctx, v, readArrays)
+		if e != nil {
+			return nil, "", e
+		}
+		if !empty("/sys/class/block/" + a.Device + "/holders") {
+			return nil, "", errors.New("阵列仍由其他块设备使用，无法移除")
 		}
 		if _, err = identify(v.Disks, a.Disks, disks); err != nil {
 			return nil, "", err
@@ -170,6 +201,12 @@ func (m *Machine) removable(ctx context.Context, v Volume) ([]Disk, string, erro
 // A snapshot, child dataset or maintenance job may have appeared since the
 // preview. Check here and once more after unmount, immediately before destroy.
 func (m *Machine) zfsCanRetire(ctx context.Context, v Volume, disks []Disk) error {
+	return m.zfsIdle(ctx, v, disks, false)
+}
+
+// Offline preserves the whole pool, including snapshots. A child volume
+// could still be in use and must block both export and destruction.
+func (m *Machine) zfsIdle(ctx context.Context, v Volume, disks []Disk, exportOnly bool) error {
 	if _, err := m.zfsCheck(ctx, v, disks); err != nil {
 		return err
 	}
@@ -179,8 +216,15 @@ func (m *Machine) zfsCanRetire(ctx context.Context, v Volume, disks []Disk) erro
 	if _, ok := zfsStatus(raw, v, disks); err != nil || !ok || strings.Contains(raw, "in progress") || strings.Contains(raw, " paused") {
 		return errors.New("ZFS 正在维护或无法确认空闲")
 	}
-	list, err := m.r.run(ctx, 15*time.Second, nil, zfs, "list", "-H", "-r", "-t", "all", "-o", "name", name)
+	kinds := "all"
+	if exportOnly {
+		kinds = "filesystem,volume"
+	}
+	list, err := m.r.run(ctx, 15*time.Second, nil, zfs, "list", "-H", "-r", "-t", kinds, "-o", "name", name)
 	if err != nil || strings.TrimSpace(string(list)) != name {
+		if exportOnly {
+			return errors.New("存在 ZFS 子数据集、卷或无法核实使用状态，已停止卸载")
+		}
 		return errors.New("请先核对 ZFS 子数据集和快照")
 	}
 	return nil
@@ -199,9 +243,16 @@ func (m *Machine) removeVolume(ctx context.Context, r Request) (Reply, error) {
 		return Reply{}, errPlan
 	}
 	v := records[i]
-	disks, source, err := m.removable(ctx, v)
+	disks, source, err := m.removable(ctx, v, r.Op)
 	if err != nil {
 		return Reply{}, err
+	}
+	if isZFS(v.Level) {
+		for _, d := range disks {
+			if !wholeZFS(d) {
+				return Reply{}, errors.New("ZFS 不是系统创建的整盘分区布局，拒绝销毁")
+			}
+		}
 	}
 	plan, err := m.removals.authorize(time.Now(), r, v, disks, source)
 	if err != nil || plan != nil {
@@ -212,15 +263,22 @@ func (m *Machine) removeVolume(ctx context.Context, r Request) (Reply, error) {
 	}
 	op, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	return Reply{}, m.retire(op, v, disks, source)
+	return Reply{}, m.retire(op, v, disks, source, r.Op == "delete")
 }
-func (m *Machine) retire(ctx context.Context, v Volume, disks []Disk, src string) error {
+func (m *Machine) retire(ctx context.Context, v Volume, disks []Disk, src string, requireEmpty bool) error {
 	dir := filepath.Join(m.volumes, v.Name)
 	if err := m.registry.Revoke(v.Name); err != nil {
 		return err
 	}
-	if err := emptyContents(dir); err != nil {
-		return err
+	defer func() {
+		if v.Stage == "ready" {
+			_ = m.attach(ctx, v)
+		}
+	}()
+	if requireEmpty {
+		if err := emptyContents(dir); err != nil {
+			return err
+		}
 	}
 	if !generationUnchanged(disks) {
 		return errIdentity
@@ -229,12 +287,14 @@ func (m *Machine) retire(ctx context.Context, v Volume, disks []Disk, src string
 	v.Mounted = false
 	record := m.recordFile(v.Name)
 	if err := secure.Save(record, v); err != nil {
+		v.Stage = "ready"
 		return err
 	}
 	if _, err := m.r.run(ctx, time.Minute, nil, umount, "-i", dir); err != nil {
 		v.Stage = "ready"
-		if secure.Save(record, v) == nil {
-			_ = m.attach(ctx, v)
+		if e := secure.Save(record, v); e != nil {
+			v.Stage = "retiring"
+			return e
 		}
 		return errors.New("卸载失败，请先关闭所有使用该卷的文件、共享和任务")
 	}
@@ -248,8 +308,18 @@ func (m *Machine) retire(ctx context.Context, v Volume, disks []Disk, src string
 		if !generationUnchanged(disks) {
 			return errIdentity
 		}
+		for _, d := range disks {
+			if !wholeZFS(d) {
+				return errIdentity
+			}
+		}
 		if _, err := m.r.run(ctx, time.Minute, nil, zpool, "destroy", poolName(v.Name)); err != nil {
 			return err
+		}
+		for _, d := range disks {
+			if err := m.clearZFS(ctx, d); err != nil {
+				return err
+			}
 		}
 	} else {
 		id, err := m.ext4ID(ctx, src)
@@ -270,7 +340,10 @@ func (m *Machine) retire(ctx context.Context, v Volume, disks []Disk, src string
 		}
 		// Removing a signature is not a secure erase. No forced, lazy or
 		// recursive unmount and no signature removal outside this exact target.
-		if _, err = m.r.run(ctx, time.Minute, nil, wipefs, "--lock=nonblock", "--all", "--types", "ext4", src); err != nil {
+		if _, err = m.r.run(ctx, time.Minute, nil, wipefs, "--lock=yes", "--all", "--types", "ext4", src); err != nil {
+			return err
+		}
+		if err := noSignatures(ctx, m.r, src); err != nil {
 			return err
 		}
 		if v.Level != "single" {
@@ -294,6 +367,9 @@ func (m *Machine) retire(ctx context.Context, v Volume, disks []Disk, src string
 				}
 			}
 		}
+	}
+	if err := m.releaseMembers(ctx, disks); err != nil {
+		return err
 	}
 	if err := os.Remove(dir); err != nil {
 		return err

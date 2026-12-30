@@ -153,6 +153,9 @@ def main():
     p.add_argument("--builder", action="store_true", help="also cache Debian image building tools")
     p.add_argument("--seed", type=Path, help="extract a verified Debian root for the QEMU builder")
     p.add_argument("--zfs-lab", action="store_true", help="include Debian contrib and OpenZFS/DKMS for an isolated storage lab only")
+    p.add_argument("--sharing-lab", action="store_true", help="include the signed Debian SMB, NFS and FTPS daemons and test clients")
+    p.add_argument("--browser-lab", action="store_true", help="cache Chromium, driver, fonts, OVMF and ISO tools for UI tests only")
+    p.add_argument("--browser-tools", type=Path, metavar="NEW_DIR", help="extract only the verified browser lab dependencies into a private Debian 13 directory")
     p.add_argument("--wifi-lab", action="store_true", help="include hostapd for isolated virtual wireless tests")
     p.add_argument("--verify-only", action="store_true", help="never use the network")
     p.add_argument("--use-indexes", action="store_true", help="reuse signed unexpired local indexes")
@@ -211,6 +214,8 @@ def main():
         wanted += re.search(r"(?m)common\).*?install (firmware-.+?) ;;", script)[1].split()
     if args.wifi_lab and not builder:
         wanted.append("hostapd")
+    if args.sharing_lab:
+        wanted += ["samba", "samba-common-bin", "smbclient", "nfs-kernel-server", "nfs-common", "vsftpd", "openssl", "python3"]
     if args.zfs_lab:
         wanted += ["zfs-dkms", "zfsutils-linux", "linux-headers-amd64"]
     def resolve(selection):
@@ -223,6 +228,7 @@ def main():
         return resolved
     resolve(wanted)
     seed = resolve(sorted(builder)) if builder else []
+    browser = resolve(["chromium", "chromium-driver", "fonts-noto-cjk", "xorriso", "ovmf"]) if args.browser_lab or args.browser_tools else []
     print(len(files), "packages,", sum(x[2] for x in files.values())//1048576, "MiB", flush=True)
     if args.plan:
         return
@@ -235,15 +241,19 @@ def main():
         for i, _ in enumerate(pool.map(acquire, files.values()), 1):
             if i % 30 == 0:
                 print("verified", i, flush=True)
-    if args.seed:
-        dest = args.seed.absolute()
+    for directory, selected in ((args.seed, seed), (args.browser_tools, browser)):
+        if not directory:
+            continue
+        dest = directory.absolute()
         dest.mkdir(mode=0o700)
         # Extract, never install: no postinst or untrusted hook runs on the
         # developer's machine. Only files from this verified plan are used.
-        for _, path, length, digest in sorted(seed, key=lambda x: "/base-files_" not in x[1]):
+        for _, path, length, digest in sorted(selected, key=lambda x: "/base-files_" not in x[1]):
             require(valid(root / path, length, digest), "changed package " + path)
             subprocess.run(["dpkg-deb", "--extract", root / path, dest], check=True)
-        print("Builder packages", len(seed), flush=True)
+        # dpkg-deb can restore the archive root's 0755 permissions.
+        dest.chmod(0o700)
+        print("Extracted", len(selected), "packages into", dest, flush=True)
     if args.checksums:
         # Include only this build's closure, even in a shared cache with older
         # package versions or extra firmware for a separate lab.

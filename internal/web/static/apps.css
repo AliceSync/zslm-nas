@@ -307,3 +307,22 @@ textarea.term-input{position:absolute;opacity:.001;pointer-events:none;bottom:12
 .file-pages{display:flex;align-items:center;gap:6px;white-space:nowrap}
 .file-pages .tool{height:26px;width:26px}
 @container (max-width:590px){.file-pages+.page-tip{display:none}}
+
+.vm-editor .vm-locations,.vm-editor .vm-resources{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.vm-editor .vm-devices{padding:10px 13px;border:1px solid var(--line);border-radius:13px}
+.vm-editor summary{cursor:pointer;font-weight:600}
+.vm-editor .vm-devices>div{margin-top:12px}
+.vm-editor .space-between,.vm-editor .toolbar{flex-wrap:wrap}
+.vm-editor .vm-disk small{overflow-wrap:anywhere}
+.vm-editor .vm-disk .check{font-size:12px}
+@media(max-width:540px){
+ .vm-editor .vm-locations,.vm-editor .vm-resources{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .vm-editor .vm-locations>:last-child,.vm-editor .vm-resources>:last-child{grid-column:1/-1}
+ .vm-editor .vm-disk{padding:12px}
+}
+
+.protocol-tabs{display:flex;align-items:stretch;flex-wrap:wrap;gap:5px;flex-shrink:0}
+.protocol-tabs button{flex:1 0 auto;min-width:64px}
+.shared-dir .mono-note{min-width:0;overflow-wrap:anywhere}
+.shared-dir .kv{row-gap:6px}
+@media(max-width:550px){.protocol-tabs button{flex-basis:27%}}

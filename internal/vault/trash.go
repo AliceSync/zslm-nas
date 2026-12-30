@@ -89,7 +89,7 @@ func (fs *FS) TrashIf(who, p, tag string) (Trashed, error) {
 		return out, e
 	}
 	defer t.Close()
-	out = Trashed{vol + ":" + id, who, p, fi.Size, fi.Dir, time.Now().UTC()}
+	out = Trashed{vol + ":" + id, strings.TrimPrefix(who, "personal:"), p, fi.Size, fi.Dir, time.Now().UTC()}
 	m, e := openAt(t, "info.json", syscall.O_WRONLY|syscall.O_CREAT|syscall.O_EXCL, 0600)
 	if e != nil {
 		return out, e
@@ -143,7 +143,7 @@ func (fs *FS) lookup(who, vol, id string, bin *os.File) (Trashed, error) {
 		return t, ErrPath
 	}
 	s := fs.store.Snapshot()
-	if !s.Can(who, t.Path, model.Browse|model.Delete) || (t.User != who && s.Users[who].Role != "admin") {
+	if !s.Can(who, t.Path, model.Browse|model.Delete) || (t.User != strings.TrimPrefix(who, "personal:") && s.Users[who].Role != "admin") {
 		return t, os.ErrPermission
 	}
 	f, e := openAt(d, "data", syscall.O_RDONLY, 0)
@@ -304,6 +304,9 @@ func (fs *FS) Restore(who, token string, permanent bool) error {
 	} else {
 		// Keep metadata until the payload is gone. If a recursive delete fails,
 		// the remaining payload can still be located and deletion retried.
+		home, _ := fs.store.Snapshot().Capacity(t.Path)
+		delete(fs.quotas, home)
+		fs.invalidate(t.Path)
 		if e = fs.purgePayload(from, token); e != nil {
 			return e
 		}

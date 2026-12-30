@@ -1,4 +1,4 @@
-"""Offline signed app checks for smoke-storage.py --signed-app only."""
+"""Development fixture retained for the experimental GNApp code. No entry point in the core system."""
 
 import copy
 import hashlib

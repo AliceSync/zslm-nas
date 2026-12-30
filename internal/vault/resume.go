@@ -39,6 +39,7 @@ type Progress struct {
 }
 
 type pendingUpload struct {
+	budget *charge
 	Progress
 	owner, who, tmp     string
 	parent, stage, file *os.File
@@ -60,10 +61,20 @@ func (u *Uploads) Begin(owner, who, p string, size int64) (Progress, error) {
 	if size <= 0 || size > MaxFile {
 		return Progress{}, ErrLimit
 	}
+	if !canCreate(u.fs.store.Snapshot(), who, p) {
+		return Progress{}, os.ErrPermission
+	}
+	budget, err := u.fs.capacity(context.Background(), p, false)
+	if err != nil {
+		return Progress{}, err
+	}
 	// When both locks are needed, acquire the vault before the table. No
 	// body read or client write occurs under either lock.
 	u.fs.mu.RLock()
 	defer u.fs.mu.RUnlock()
+	if err = u.fs.checkCharge(p, budget); err != nil {
+		return Progress{}, err
+	}
 	parent, e := u.fs.target(who, p, "")
 	if e != nil {
 		return Progress{}, e
@@ -71,6 +82,7 @@ func (u *Uploads) Begin(owner, who, p string, size int64) (Progress, error) {
 	keep := false
 	defer func() {
 		if !keep {
+			budget.cancel()
 			parent.Close()
 		}
 	}()
@@ -102,6 +114,9 @@ func (u *Uploads) Begin(owner, who, p string, size int64) (Progress, error) {
 	if active >= maxUnfinished || owned >= 2 {
 		return Progress{}, ErrBusy
 	}
+	if e = budget.add(size); e != nil {
+		return Progress{}, e
+	}
 	_, free, e := available(parent)
 	if e != nil {
 		return Progress{}, e
@@ -122,7 +137,7 @@ func (u *Uploads) Begin(owner, who, p string, size int64) (Progress, error) {
 	keep = true
 	zero := [32]byte{}
 	st := Progress{ID: secure.Random(24), Path: p, Size: size, Chunk: ChunkSize, Prefix: hex.EncodeToString(zero[:]), Updated: time.Now().UTC()}
-	u.items[st.ID] = &pendingUpload{Progress: st, owner: owner, who: who, tmp: tmp, parent: parent, stage: stage, file: file, sum: sha256.New()}
+	u.items[st.ID] = &pendingUpload{budget: budget, Progress: st, owner: owner, who: who, tmp: tmp, parent: parent, stage: stage, file: file, sum: sha256.New()}
 	return st, nil
 }
 
@@ -130,6 +145,7 @@ func (j *pendingUpload) close() {
 	if j.file == nil {
 		return
 	}
+	j.budget.cancel()
 	j.file.Close()
 	remove(j.stage, j.tmp, false)
 	j.parent.Close()
@@ -313,9 +329,14 @@ func (u *Uploads) Append(ctx context.Context, owner, id string, offset, length i
 	if !u.visible(j, owner) || !authorized() {
 		return Progress{}, os.ErrPermission
 	}
+	if err = u.fs.checkCharge(j.Path, j.budget); err != nil {
+		j.cancelled = true
+		return Progress{}, err
+	}
 	if final {
 		u.fs.invalidate(j.Path)
-		if err = rename(j.stage, j.tmp, cur, path.Base(j.Path), false); err != nil {
+		if err = u.fs.published(j.budget, rename(j.stage, j.tmp, cur, path.Base(j.Path), false)); err != nil {
+			j.cancelled = true
 			return Progress{}, err
 		}
 	}

@@ -41,7 +41,7 @@ func esc(v string) string { var b strings.Builder; xml.EscapeText(&b, []byte(v))
 func (s *server) device() string {
 	return header + `<root xmlns="urn:schemas-upnp-org:device-1-0" xmlns:dlna="urn:schemas-dlna-org:device-1-0">
  <specVersion><major>1</major><minor>0</minor></specVersion><URLBase>` + location(s.share) + `/</URLBase>
- <device><deviceType>` + deviceURN + `</deviceType><friendlyName>作死Nas Media</friendlyName>
+ <device><deviceType>` + deviceURN + `</deviceType><friendlyName>` + esc(s.data.Snapshot().DeviceName()) + ` Media</friendlyName>
  <manufacturer>作死联萌</manufacturer><modelName>作死Nas</modelName><modelNumber>1</modelNumber>
  <UDN>` + uuid(s.share) + `</UDN><dlna:X_DLNADOC>DMS-1.50</dlna:X_DLNADOC>
  <serviceList>
@@ -198,7 +198,7 @@ func (s *server) item(v vault.Entry) string {
 	if id != "0" {
 		parent = s.id(path.Dir(v.Path))
 	} else {
-		title = "作死Nas Media"
+		title = s.data.Snapshot().DeviceName() + " Media"
 	}
 	head := ` id="` + id + `" parentID="` + parent + `" restricted="1"><dc:title>` + esc(title) + `</dc:title>`
 	if v.Dir {

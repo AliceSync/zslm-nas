@@ -163,7 +163,7 @@ func (m *Engine) configure(next Settings, trial bool) error {
 			return errors.New("解析路径已变更，请核对代理并重新输入代理密码")
 		}
 	}
-	change := !reflect.DeepEqual(old.NetworkProfile(), cfg.NetworkProfile()) || old.Download() != cfg.Download()
+	change := !reflect.DeepEqual(old.NetworkProfile(), cfg.NetworkProfile())
 	if !change {
 		return m.saveSettings(old, cfg)
 	}
@@ -305,8 +305,6 @@ func (m *Engine) ResetNetwork() error {
 		return e
 	}
 	current.Proxy = ""
-	current.DownloadProxy = ""
-	current.UseSystem = true
 	current.Network = netcfg.Profile{}
 	return m.changeSettings(current)
 }

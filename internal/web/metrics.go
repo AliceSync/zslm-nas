@@ -12,6 +12,7 @@ import (
 )
 
 type sample struct {
+	Load   float64 `json:"load"`
 	Time   int64   `json:"time"`
 	CPU    float64 `json:"cpu"`
 	RAM    uint64  `json:"ram"`
@@ -66,6 +67,7 @@ func (m *metrics) tick(now time.Time) {
 		f := secs / 4
 		v.Uptime = uint64(691920 + secs)
 		v.CPU = math.Round(18 + 5*math.Sin(f) + 7*math.Cos(f/3) + 2*math.Sin(f*5))
+		v.Load = math.Round(100*(0.62+0.12*math.Cos(f))) / 100
 		v.RAM = 16 << 30
 		v.Used = uint64(6.2*math.Pow(2, 30) + math.Cos(f)*1e8)
 		v.Rx = uint64((20 + 6*math.Sin(f) + 8*math.Cos(f/2) + 5*math.Cos(f*2)) * 1048576)
@@ -114,6 +116,10 @@ func (m *metrics) tick(now time.Time) {
 			if f[0] == "MemAvailable:" && number(f[1])<<10 <= v.RAM {
 				v.Used = v.RAM - (number(f[1]) << 10)
 			}
+		}
+		load, _, _ := strings.Cut(proc("/proc/loadavg"), " ")
+		if value, e := strconv.ParseFloat(load, 64); e == nil && value >= 0 && !math.IsInf(value, 0) {
+			v.Load = value
 		}
 		secs, _, _ := strings.Cut(proc("/proc/uptime"), ".")
 		v.Uptime = number(secs)

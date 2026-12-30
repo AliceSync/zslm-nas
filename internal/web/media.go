@@ -8,7 +8,7 @@ import (
 )
 
 func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, a session) (any, error) {
-	if !a.Admin {
+	if !a.Admin || a.Scope != "" || remoteLease(r) != nil {
 		return nil, os.ErrPermission
 	}
 	if r.Method == "GET" {
@@ -30,6 +30,6 @@ func (s *Server) mediaAPI(w http.ResponseWriter, r *http.Request, a session) (an
 		target = in.Share.Root
 	}
 	e := s.media.Configure(in.Share, in.Revision)
-	s.audit.record(a.User, ip(r), op, target, e == nil)
+	s.audit.result(a.User, ip(r), op, target, e)
 	return s.media.Status(), e
 }

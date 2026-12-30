@@ -72,15 +72,15 @@ console=/etc/systemd/system/getty@.service.d/zslm-nas.conf
 grep -Fq "squashfs-root$console -> /usr/lib/zslm-nas/getty.conf" root.list
 from_disk "stat $console" >getty
 grep -Fq 'Fast link dest: "/usr/lib/zslm-nas/getty.conf"' getty
-for path in usr/bin/zslm-nas usr/bin/gnapp usr/share/doc/zslm-nas/DEBIAN-{PACKAGES,SOURCES} \
-            usr/lib/systemd/system/zslm-nas{,-net,-agent,-link,-display,-sftp,-fetch}.service \
+for path in usr/bin/zslm-nas usr/share/doc/zslm-nas/{README.Debian,DEBIAN-PACKAGES,DEBIAN-SOURCES} \
+            usr/lib/systemd/system/zslm-nas{,-net,-agent,-link,-display,-sftp,-smb,-nfs,-ftp}.service \
             etc/systemd/system/{zfs-import-cache,zfs-import-scan,zfs-mount,zfs-mount@,zfs-share}.service.d/90-zslm-nas.conf \
             usr/lib/zslm-nas/{getty,sftp}.conf etc/apt/sources.list.d/zslm-nas.sources etc/ssh/sshd_config etc/fstab "$kernel" "$initrd"; do
     unsquashfs -cat system.squashfs "$path" >copy
     test -s copy
     from_disk "cat /$path" | cmp - copy
     case "$path" in
-        usr/bin/*|usr/lib/zslm-nas/getty.conf|usr/lib/zslm-nas/sftp.conf|usr/lib/systemd/system/*) tar -xOf package.tar "./$path" | cmp - copy ;;
+        usr/bin/*|usr/share/doc/zslm-nas/README.Debian|usr/lib/zslm-nas/getty.conf|usr/lib/zslm-nas/sftp.conf|usr/lib/systemd/system/*) tar -xOf package.tar "./$path" | cmp - copy ;;
         usr/share/doc/*) cmp "${path##*/}" copy ;;
         etc/ssh/sshd_config) grep -Fxq 'PermitRootLogin no' copy; grep -Fxq 'PrintMotd no' copy ;;
         etc/systemd/*) printf '[Unit]\nConditionPathExists=!/etc/zslm-nas/appliance\n' | cmp - copy ;;
@@ -89,6 +89,18 @@ for path in usr/bin/zslm-nas usr/bin/gnapp usr/share/doc/zslm-nas/DEBIAN-{PACKAG
             grep -Fxq 'URIs: https://security.debian.org/debian-security' copy ;;
     esac
 done
+# A retired service must not be present in any delivery format.
+tar -tf package.tar >kit.files
+if grep -Fq '/usr/share/doc/zslm-nas/docs/images/' kit.files; then
+    echo 'duplicate screenshot payload in Debian package' >&2
+    exit 1
+fi
+from_disk 'ls -p /usr/lib/systemd/system' >units
+from_disk 'ls -p /usr/bin' >>units
+if grep -E '/(gnapp|zslm-nas-fetch\.service|zslm-nas-app@\.(service|socket)|zslmnasapps\.slice)(/|$)' kit.files root.list units; then
+    echo 'unexpected retired executable or service unit' >&2
+    exit 1
+fi
 from_disk "cat /etc/machine-id" >id
 test ! -s id
 unsquashfs -cat system.squashfs etc/machine-id | cmp - id

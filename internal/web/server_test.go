@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
@@ -33,9 +34,9 @@ func TestAgentDuringRestart(t *testing.T) {
 }
 
 type browser struct {
-	t               *testing.T
-	client          *http.Client
-	base, csrf, dav string
+	t                         *testing.T
+	client                    *http.Client
+	base, csrf, dav, davLogin string
 }
 
 func makeBrowser(t *testing.T, ts *httptest.Server) *browser {
@@ -64,7 +65,7 @@ func (b *browser) call(code int, method, path string, in any, h ...string) []byt
 	req.Header.Set("X-ZSLM-NAS", "1")
 	req.Header.Set("X-CSRF-Token", b.csrf)
 	if strings.HasPrefix(path, "/dav") && b.dav != "" {
-		req.SetBasicAuth("tester", b.dav)
+		req.SetBasicAuth(b.davLogin, b.dav)
 	}
 	for i := 0; i < len(h); i += 2 {
 		req.Header.Set(h[i], h[i+1])
@@ -100,6 +101,9 @@ const testPW = "random test passphrase with spaces"
 func fixture(t *testing.T, setup bool) (*Server, *httptest.Server, *browser) {
 	return fixtureNotify(t, setup, nil)
 }
+
+var fixtureComponent func(context.Context, *Server) component
+
 func fixtureNotify(t *testing.T, setup bool, sender notify.Transport) (*Server, *httptest.Server, *browser) {
 	t.Helper()
 	dir := t.TempDir()
@@ -107,7 +111,7 @@ func fixtureNotify(t *testing.T, setup bool, sender notify.Transport) (*Server, 
 	if e := os.MkdirAll(filepath.Join(volumes, "local/data"), 0700); e != nil {
 		t.Fatal(e)
 	}
-	s, e := New(Config{Notifications: sender, Dir: dir, Volumes: volumes, Host: host.NewDemo(volumes)})
+	s, e := New(Config{testComponent: fixtureComponent, Notifications: sender, Dir: dir, Volumes: volumes, Host: host.NewDemo(volumes)})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -178,21 +182,21 @@ func TestWebFileManagementAndDAV(t *testing.T) {
 		t.Error("HTML rendered inline")
 	}
 	b.call(401, "PROPFIND", "/dav/", nil, "Depth", "1")
-	out := parse(t, b.call(200, "POST", "/api/account", map[string]string{"action": "dav", "mode": "inherit"}))
-	b.dav = out["token"].(string)
-	raw := b.call(207, "PROPFIND", "/dav/local/sub/", nil, "Depth", "1")
-	if !strings.Contains(string(raw), "/dav/local/sub/file.txt") {
+	key, id := addDAV(t, b, "sub", "/local/sub", "write")
+	b.davLogin, b.dav = "zs_sub", key
+	raw := b.call(207, "PROPFIND", "/dav/sub/", nil, "Depth", "1")
+	if !strings.Contains(string(raw), "/dav/sub/file.txt") {
 		t.Fatal(string(raw))
 	}
-	b.call(403, "PROPFIND", "/dav/", nil, "Depth", "infinity")
-	b.call(201, "PUT", "/dav/local/sub/dav.txt", "sync")
-	b.call(412, "PUT", "/dav/local/sub/dav.txt", "bad", "If-None-Match", "*")
-	b.call(412, "DELETE", "/dav/local/sub/dav.txt", nil, "If-Match", "stale")
-	b.call(400, "MOVE", "/dav/local/sub/dav.txt", nil, "Destination", "https://foreign.example/dav/local/away")
-	b.call(201, "COPY", "/dav/local/sub/dav.txt", nil, "Destination", b.base+"/dav/local/another.txt")
-	b.call(204, "DELETE", "/dav/local/sub/dav.txt", nil)
-	b.call(200, "POST", "/api/account", map[string]string{"action": "revokeDAV"})
-	b.call(401, "GET", "/dav/local/another.txt", nil)
+	b.call(403, "PROPFIND", "/dav/sub/", nil, "Depth", "infinity")
+	b.call(201, "PUT", "/dav/sub/dav.txt", "sync")
+	b.call(412, "PUT", "/dav/sub/dav.txt", "bad", "If-None-Match", "*")
+	b.call(412, "DELETE", "/dav/sub/dav.txt", nil, "If-Match", "stale")
+	b.call(400, "MOVE", "/dav/sub/dav.txt", nil, "Destination", "https://foreign.example/dav/local/away")
+	b.call(201, "COPY", "/dav/sub/dav.txt", nil, "Destination", b.base+"/dav/sub/another.txt")
+	b.call(204, "DELETE", "/dav/sub/dav.txt", nil)
+	editDAV(t, b, "delete", id)
+	b.call(401, "GET", "/dav/sub/another.txt", nil)
 	for _, file := range []string{"policy.json", "audit.jsonl"} {
 		data, e := os.ReadFile(filepath.Join(s.dir, file))
 		if e != nil || bytes.Contains(data, []byte(testPW)) || bytes.Contains(data, []byte(b.dav)) {
@@ -216,8 +220,13 @@ func TestPolicyAndRevocation(t *testing.T) {
 	change(map[string]any{"action": "addUser", "name": "reader", "role": "member", "newPassword": testPW})
 	got := parse(t, member.call(200, "POST", "/api/login", credential{User: "reader", Password: testPW}))
 	member.csrf = got["csrf"].(string)
-	member.call(403, "GET", "/api/files?path=/local", nil)
+	if home := parse(t, member.call(200, "GET", "/api/files?path=/local", nil)); len(home["items"].([]any)) != 1 {
+		t.Error("default home isolation", home)
+	}
+	member.call(403, "GET", "/api/files?path=/local/tester", nil)
 	member.call(403, "GET", "/api/host?op=inventory", nil)
+	member.call(403, "GET", "/api/host?op=vm-network", nil)
+	member.call(403, "POST", "/api/host", map[string]any{"request": map[string]string{"op": "vm-network", "name": "default", "action": "start"}})
 	if _, ok := parse(t, member.call(200, "GET", "/api/overview", nil))["alerts"]; ok {
 		t.Fatal("storage alerts exposed")
 	}
@@ -232,16 +241,18 @@ func TestPolicyAndRevocation(t *testing.T) {
 	change(map[string]any{"action": "rule", "rule": model.Rule{Path: "/local", Subject: "user:reader", Allow: model.Read | model.Browse}})
 	member.call(200, "GET", "/api/files?path=/local", nil)
 	member.call(403, "PUT", "/api/files?path=/local/x", "file")
-	change(map[string]any{"action": "updateUser", "name": "reader", "role": "member", "downloads": true})
-	member.call(401, "GET", "/api/downloads", nil)
-	granted := parse(t, member.call(200, "POST", "/api/login", credential{User: "reader", Password: testPW}))
-	if granted["downloads"] != true {
-		t.Fatal("grant not reflected")
+	if s.extra != nil {
+		change(map[string]any{"action": "updateUser", "name": "reader", "role": "member", "downloads": true})
+		member.call(401, "GET", "/api/downloads", nil)
+		granted := parse(t, member.call(200, "POST", "/api/login", credential{User: "reader", Password: testPW}))
+		if granted["downloads"] != true {
+			t.Fatal("grant not reflected")
+		}
+		member.csrf = granted["csrf"].(string)
+		member.call(200, "GET", "/api/downloads", nil)
+		member.call(403, "POST", "/api/downloads", map[string]any{"action": "add", "direct": true})
+		member.call(403, "POST", "/api/downloads", map[string]any{"action": "add", "url": "https://example.com/file", "sha256": secure.Digest("content"), "path": "/local/file"})
 	}
-	member.csrf = granted["csrf"].(string)
-	member.call(200, "GET", "/api/downloads", nil)
-	member.call(403, "POST", "/api/downloads", map[string]any{"action": "add", "direct": true})
-	member.call(403, "POST", "/api/downloads", map[string]any{"action": "add", "url": "https://example.com/file", "sha256": secure.Digest("content"), "path": "/local/file"})
 	change(map[string]any{"action": "updateUser", "name": "reader", "role": "member", "disabled": true})
 	member.call(401, "GET", "/api/files?path=/local", nil)
 	admin.call(200, "POST", "/api/host", map[string]any{"request": host.Request{Op: "service", Name: "ssh.service", Action: "stop"}})
@@ -295,7 +306,7 @@ func TestHealthOfStaticDemo(t *testing.T) {
 
 func TestStaleWebAndDAVConditions(t *testing.T) {
 	_, _, b := fixture(t, true)
-	const p = "/local/doc.txt"
+	const p = "/local/tester/doc.txt"
 	b.call(200, "PUT", "/api/files?path="+p, "old")
 	meta := parse(t, b.call(200, "GET", "/api/stat?path="+p, nil))
 	tag := meta["etag"].(string)
@@ -304,16 +315,18 @@ func TestStaleWebAndDAVConditions(t *testing.T) {
 	for _, op := range []string{"move", "trash", "copy", "sha256"} {
 		b.call(409, "POST", "/api/files", map[string]string{"action": op, "path": p, "to": "/local/new", "etag": tag})
 	}
-	b.dav = parse(t, b.call(200, "POST", "/api/account", map[string]string{"action": "dav", "mode": "inherit"}))["token"].(string)
+	b.dav, _ = addDAV(t, b, "tester", "/local/tester", "write")
+	b.davLogin = "zs_tester"
+	const dp = "/dav/tester/doc.txt"
 	newTag := parse(t, b.call(200, "GET", "/api/stat?path="+p, nil))["etag"].(string)
-	b.call(412, "PUT", "/dav"+p, "bad", "If-None-Match", `W/"`+newTag+`"`)
-	b.call(412, "PUT", "/dav"+p, "bad", "If-Match", `W/"`+newTag+`"`)
-	b.call(412, "DELETE", "/dav"+p, nil, "If-None-Match", `"`+newTag+`"`)
-	b.call(412, "MOVE", "/dav"+p, nil, "If-Match", `"`+tag+`"`, "Destination", "/dav/local/old")
-	if data := string(b.call(200, "GET", "/dav"+p, nil)); data != "new contents" {
+	b.call(412, "PUT", dp, "bad", "If-None-Match", `W/"`+newTag+`"`)
+	b.call(412, "PUT", dp, "bad", "If-Match", `W/"`+newTag+`"`)
+	b.call(412, "DELETE", dp, nil, "If-None-Match", `"`+newTag+`"`)
+	b.call(412, "MOVE", dp, nil, "If-Match", `"`+tag+`"`, "Destination", "/dav/tester/old")
+	if data := string(b.call(200, "GET", dp, nil)); data != "new contents" {
 		t.Fatal(data)
 	}
-	b.call(201, "MOVE", "/dav"+p, nil, "If-Match", `"other", "`+newTag+`"`, "Destination", "/dav/local/new")
+	b.call(201, "MOVE", dp, nil, "If-Match", `"other", "`+newTag+`"`, "Destination", "/dav/tester/new")
 }
 
 func TestPurgeRequiresConfirmation(t *testing.T) {

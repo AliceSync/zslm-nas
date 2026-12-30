@@ -8,7 +8,7 @@
   <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
   <link rel="stylesheet" href="site.css">
   <script defer src="site.js"></script>
-  <meta name="description" content="作死Nas 是非盈利组织作死联萌基于 Debian 13 的开源 NAS 系统。通过浏览器管理磁盘阵列、文件共享、应用、虚拟机和自建远程访问，支持图形化安装。">
+  <meta name="description" content="作死Nas 是非盈利组织作死联萌基于 Debian 13 的开源 NAS 系统。通过浏览器管理磁盘阵列、文件共享、用户权限、虚拟机和自建远程访问，支持图形化安装。">
   <title>作死Nas · 开源的家庭存储系统</title>
 </head>
 <body class="home">
@@ -21,7 +21,7 @@
         <span class="eyebrow"><span class="sun"></span> 作死联萌 <span class="slash">/</span> 开源 NAS 系统</span>
         <h1 id="title">作死<span>Nas</span></h1>
         <p class="tagline">家里的文件，随手可及。</p>
-        <p class="lead">把一台电脑变成家庭存储服务器。打开浏览器，就能整理照片、共享文件，管理磁盘和应用。</p>
+        <p class="lead">把一台电脑变成家庭存储服务器。打开浏览器，就能整理照片、共享文件，查看存储池和系统状态。</p>
         <div class="actions">
           <a class="button" href="install.html#download">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>下载 作死Nas
@@ -39,13 +39,13 @@
     </div><h2>磁盘与阵列</h2><p>先选磁盘，再比较 RAID 或 ZFS 的容量和容错能力。定期采样 SMART，发现降级时限制写入并预警。</p></article>
     <article><div class="symbol">
       <svg viewBox="0 0 28 28" aria-hidden="true"><path d="M3 10V7a2 2 0 0 1 2-2h6l3 3h8a2 2 0 0 1 2 2v3M5 23a2 2 0 0 1-2-2V10h9l2 2h10a1.5 1.5 0 0 1 1.5 2l-2 7a3 3 0 0 1-3 2H5Z"/></svg>
-    </div><h2>文件与共享</h2><p>按用户和目录分配权限。用 WebDAV 令牌或 SFTP 公钥授权设备，通过 DLNA 向电视共享媒体。</p></article>
+    </div><h2>文件与共享</h2><p>通过 WebDAV、SMB、NFS、FTPS 或 SFTP 共享目录。电视可用 DLNA 播放指定媒体。</p></article>
     <article><div class="symbol">
       <svg viewBox="0 0 28 28" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="2"/><rect x="16" y="16" width="8" height="8" rx="2"/><rect x="4" y="16" width="8" height="8" rx="2"/><path d="M20 4v8m-4-4h8"/></svg>
-    </div><h2>应用与下载</h2><p>给应用分配目录和权限。独立下载服务支持分段、代理和校验，完成后推送到手机或邮箱。</p></article>
+    </div><h2>用户与权限</h2><p>每人都有自己的目录。可设置容量上限，按用户和组共享家庭相册或工作文件。</p></article>
     <article><div class="symbol">
       <svg viewBox="0 0 28 28" aria-hidden="true"><rect x="3.5" y="4" width="21" height="16" rx="3"/><path d="m9 10 2.5 2.5L9 15m5 0h4m-8 9h8m-4-4v4"/></svg>
-    </div><h2>系统与虚拟机</h2><p>安排 Debian 维护时间，检查作死Nas 新版本。管理员可直接打开自己的 SSH 终端。</p></article>
+    </div><h2>系统与虚拟机</h2><p>安排 Debian 更新，在日志中心查看执行详情。为虚拟机选择磁盘、网卡和驱动，在浏览器中完成安装。</p></article>
   </div>
 
   <section class="showcase" id="desktop" aria-labelledby="preview-title" data-gallery>
@@ -53,20 +53,24 @@
       <p class="section-label">浏览器桌面</p>
       <h2 id="preview-title">一张桌面，管理整台 NAS</h2>
       <div class="choices" aria-label="切换产品截图">
-        <button type="button" aria-pressed="true" data-img="desktop" data-alt="作死Nas 桌面和系统概览">系统桌面</button>
+        <button type="button" aria-pressed="true" data-img="desktop" data-alt="作死Nas 桌面、负载和存储池小组件">系统桌面</button>
         <button type="button" aria-pressed="false" data-img="storage" data-alt="存储池容量、卷状态和成员盘温度">存储管理</button>
         <button type="button" aria-pressed="false" data-img="health" data-alt="SMART 定时采样、健康历史和磁盘自检">磁盘健康</button>
         <button type="button" aria-pressed="false" data-img="protection" data-alt="四类图形验证码、失败计数、封禁期限和 IP 规则">登录防护</button>
         <button type="button" aria-pressed="false" data-img="appearance" data-alt="主题预览、个人壁纸、主色和导入导出">桌面外观</button>
         <button type="button" aria-pressed="false" data-img="profile" data-alt="设置个人头像、共用密码与二步验证">账户安全</button>
         <button type="button" aria-pressed="false" data-img="notifications" data-alt="从桌面右上角打开通知中心">系统通知</button>
-        <button type="button" aria-pressed="false" data-img="system" data-alt="系统概览、电源控制和维护分类">系统管理</button>
-        <button type="button" aria-pressed="false" data-img="store" data-alt="应用商店与安装权限">应用商店</button>
-        <button type="button" aria-pressed="false" data-img="linux-guest" data-alt="嵌套虚拟机的图形引导控制台">虚拟机</button>
+        <button type="button" aria-pressed="false" data-img="system" data-alt="系统概览、电源控制和维护分类">系统设置</button>
+        <button type="button" aria-pressed="false" data-img="progress" data-alt="通过系统代理安装 OpenZFS，显示安装进度、编译状态、累计 CPU 用时和操作详情">维护进度</button>
+        <button type="button" aria-pressed="false" data-img="sharing" data-alt="按协议、目录和设备分配访问权限">共享协议</button>
+        <button type="button" aria-pressed="false" data-img="homes" data-alt="用户个人目录与容量上限">个人目录</button>
+        <button type="button" aria-pressed="false" data-img="events" data-alt="按结果、账户和操作筛选日志">日志中心</button>
+        <button type="button" aria-pressed="false" data-img="hardware" data-alt="设置虚拟机磁盘、存储池、总线与硬件驱动">虚拟硬件</button>
+        <button type="button" aria-pressed="false" data-img="linux-guest" data-alt="通过网页图形控制台完成虚拟机安装">图形控制台</button>
         <button type="button" aria-pressed="false" data-img="cloud-remote" data-alt="NAS 设备地址、证书与远程功能设置">远程访问</button>
-        <button type="button" aria-pressed="false" data-img="cloud-network" data-alt="系统代理、DoH 与域名映射">代理与 DNS</button>
+        <button type="button" aria-pressed="false" data-img="cloud-network" data-alt="系统代理、DoH 与域名映射">网络设置</button>
       </div>
-      <figure class="product"><img src="assets/desktop.png" loading="lazy" alt="作死Nas 桌面和系统概览"></figure>
+      <figure class="product"><img src="assets/desktop.png" loading="lazy" alt="作死Nas 桌面、负载和存储池小组件"></figure>
     </div>
   </section>
   <section class="wrap start relay-intro">

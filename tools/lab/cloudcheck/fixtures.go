@@ -31,9 +31,9 @@ const (
 
 type fixture struct {
 	alerts
-	password                         string
-	sample                           string
-	doh, links, answers, apt, ranges atomic.Int64
+	password                 string
+	sample                   string
+	doh, links, answers, apt atomic.Int64
 }
 
 func (f *fixture) connect(w http.ResponseWriter, r *http.Request) {
@@ -147,14 +147,6 @@ func (f *fixture) files(w http.ResponseWriter, r *http.Request) {
 		f.apt.Add(1)
 		w.Header().Set("Content-Type", "application/octet-stream")
 		io.WriteString(w, aptContent)
-	case "/sample.bin":
-		if !strings.HasPrefix(r.Header.Get("Range"), "bytes=") {
-			w.WriteHeader(400)
-			return
-		}
-		f.ranges.Add(1)
-		w.Header().Set("ETag", `"nas-content-v1"`)
-		http.ServeContent(w, r, "sample.bin", time.Time{}, strings.NewReader(f.sample))
 	default:
 		w.WriteHeader(404)
 	}

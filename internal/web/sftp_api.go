@@ -139,7 +139,7 @@ func (s *Server) shareAPI(w http.ResponseWriter, r *http.Request, a session) (an
 	default:
 		return nil, os.ErrInvalid
 	}
-	s.audit.record(a.User, ip(r), "SFTP 授权", in.Action, err == nil)
+	s.audit.result(a.User, ip(r), "SFTP 授权", in.Action, err)
 	if err != nil {
 		return nil, err
 	}

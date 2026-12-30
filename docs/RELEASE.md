@@ -6,7 +6,7 @@
 
 1. 将完整源码推送到 GitHub 默认分支，保留 `.github/workflows`、脚本的可执行位和所有静态资源。fork 需要在自己的仓库启用 Actions。
 2. 在 **Settings → Actions → General** 核对组织策略，允许仓库内的工作流运行所列 GitHub 官方 Action，允许发行任务获得 `contents: write`。使用 GitHub 托管的 Ubuntu 24.04 runner。无需保存 PAT、SSH 私钥或服务器凭据。
-3. 在 `internal/version/version.go` 设置三段数字版本，提交并合并到默认分支。例如 `0.6.0` 对应 `v0.6.0`。不要预建同名标签。
+3. 在 `internal/version/version.go` 设置三段数字版本，提交并合并到默认分支。例如 `0.7.0` 对应 `v0.7.0`。不要预建同名标签。
 
 ## 发行 NAS 系统
 
@@ -63,7 +63,7 @@ sha256sum --ignore-missing -c SHA256SUMS
 从可信工作树运行 `scripts/verify-download.sh`。支持安装包、ISO、整盘、源码、中继及官网压缩包，保持下载文件原名。以下两种方式任选一种。使用 `--sha256` 时，`TRUSTED_SHA256` 应来自独立可信渠道。使用 `--signers` 时，先独立核对签名公钥，在附件同目录保存 `SHA256SUMS` 和 `SHA256SUMS.sig`，按上面的格式准备受信任的 `allowed_signers`。
 
 ```sh
-iso=zslm-nas-0.6.0-install-amd64.iso
+iso=zslm-nas-0.7.0-install-amd64.iso
 ./scripts/verify-download.sh --sha256 "$TRUSTED_SHA256" "$iso"
 ./scripts/verify-download.sh --signers ./allowed_signers "$iso"
 ```

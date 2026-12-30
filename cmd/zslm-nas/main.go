@@ -19,7 +19,6 @@ import (
 
 	"github.com/AliceSync/zslm-nas/cloud/link"
 	"github.com/AliceSync/zslm-nas/internal/appliance"
-	"github.com/AliceSync/zslm-nas/internal/appsvc"
 	"github.com/AliceSync/zslm-nas/internal/host"
 	"github.com/AliceSync/zslm-nas/internal/local"
 	"github.com/AliceSync/zslm-nas/internal/netcfg"
@@ -27,7 +26,6 @@ import (
 	"github.com/AliceSync/zslm-nas/internal/ports"
 	"github.com/AliceSync/zslm-nas/internal/secure"
 	"github.com/AliceSync/zslm-nas/internal/sftp"
-	"github.com/AliceSync/zslm-nas/internal/transfer"
 	"github.com/AliceSync/zslm-nas/internal/web"
 )
 
@@ -41,11 +39,6 @@ func main() {
 	}
 }
 func run(args []string) error {
-	// The sandbox listener owns SIGTERM. Keep the default disposition so
-	// systemd can retire idle instances without waiting for a web shutdown.
-	if len(args) == 1 && args[0] == "app" {
-		return appsvc.Run()
-	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if len(args) == 3 && args[0] == "sftp-key" || len(args) == 2 && args[0] == "-c" && args[1] == "zslm-sftp" {
@@ -64,7 +57,7 @@ func run(args []string) error {
 		return sftp.Session(ctx, webID)
 	}
 	usage := func() error {
-		return errors.New("用法: zslm-nas demo [-listen 127.0.0.1:9080] | serve | agent | display | link | fetch | net-service | network-reset | worker ID | maintain {daily|manual} | version")
+		return errors.New("用法: zslm-nas demo [-listen 127.0.0.1:9080] | serve | agent | display | link | net-service | network-reset | worker ID | maintain {daily|manual} | version")
 	}
 	if len(args) == 0 {
 		return usage()
@@ -81,19 +74,14 @@ func run(args []string) error {
 			return usage()
 		}
 		return appliance.New().Maintain(ctx, args[1])
-	case "fetch":
-		uid, _, e := ids(transfer.Account)
-		webID, _, we := ids("zslm-nas")
-		if e != nil || we != nil || webID == uid || uid != os.Geteuid() {
-			return os.ErrPermission
-		}
-		return transfer.RunWorker(ctx, webID)
 	case "net-service":
 		uid, _, e := ids("zslm-nas-net")
 		if e != nil || uid != os.Geteuid() {
 			return os.ErrPermission
 		}
 		return netcfg.ServeLocal(ctx)
+	case "exports-clean":
+		return host.ReleaseExportRoots(ctx)
 	case "network-reset":
 		return appliance.New().ResetNetwork()
 	case "link":
@@ -271,7 +259,7 @@ func frontend(ctx context.Context, demo bool, args []string) error {
 		defer cfg.Ports.Close()
 		log.Printf("HTTPS 管理端 :%d", cfg.Ports.Status().Port)
 		if cfg.Managed {
-			go publishLogin(ctx, cfg.TLS, func() int { return cfg.Ports.Status().Port }, cfg.Ports.Changed())
+			go publishLogin(ctx, cfg.TLS, func() int { return cfg.Ports.Status().Port }, app.ConsoleName, cfg.Ports.Changed())
 		}
 		select {
 		case <-ctx.Done():
@@ -295,7 +283,7 @@ func frontend(ctx context.Context, demo bool, args []string) error {
 			log.Printf("HTTPS 固定监听 %s", l.Addr())
 			go func() { errch <- server.ServeTLS(l, "", "") }()
 			if cfg.Managed {
-				go publishLogin(ctx, cfg.TLS, func() int { return l.Addr().(*net.TCPAddr).Port }, nil)
+				go publishLogin(ctx, cfg.TLS, func() int { return l.Addr().(*net.TCPAddr).Port }, app.ConsoleName, nil)
 			}
 		}
 		select {

@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"net"
@@ -8,10 +9,12 @@ import (
 	"net/netip"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/AliceSync/zslm-nas/internal/appliance"
+	"github.com/AliceSync/zslm-nas/internal/host"
 	"github.com/AliceSync/zslm-nas/internal/loginguard"
 	"github.com/AliceSync/zslm-nas/internal/model"
 	"github.com/AliceSync/zslm-nas/internal/otpqr"
@@ -189,7 +192,7 @@ func (s *Server) sweep() {
 	live := func(id string) bool { _, ok := s.valid(id, false); return ok }
 	s.hub.Sweep(live)
 	if s.uploads != nil {
-		s.uploads.Sweep(live)
+		s.uploads.Sweep(func(id string) bool { return live(strings.TrimSuffix(id, ".personal")) })
 	}
 }
 func (s *Server) logout(w http.ResponseWriter, a session) {
@@ -201,13 +204,15 @@ func (s *Server) logout(w http.ResponseWriter, a session) {
 }
 
 func (s *Server) identity(r *http.Request, a session) map[string]any {
-	data := map[string]any{"demo": s.demo, "setup": len(s.store.Snapshot().Users) == 0, "version": Version, "managed": s.managed, "remote": a.Scope != ""}
+	data := map[string]any{"systemName": s.store.Snapshot().DeviceName(), "demo": s.demo, "setup": len(s.store.Snapshot().Users) == 0, "version": Version, "managed": s.managed, "remote": a.Scope != ""}
 	if a.ID == "" {
 		data["captcha"] = s.guard.Captcha()
 	}
 	if a.ID != "" {
 		u := s.store.Snapshot().Users[a.User]
 		data["user"] = a.User
+		data["home"] = s.store.Snapshot().Home(a.User)
+		data["quota"] = u.Quota
 		if r.TLS != nil {
 			data["transport"] = tls.VersionName(r.TLS.Version) + " · " + r.TLS.CurveID.String() + " · " + r.Proto
 		}
@@ -218,18 +223,13 @@ func (s *Server) identity(r *http.Request, a session) map[string]any {
 		}
 		data["role"] = a.Role
 		data["ports"] = s.ports != nil && a.Admin && a.Scope == ""
-		data["downloads"] = u.CanDownload()
+		if s.extra != nil {
+			data["downloads"] = u.CanDownload()
+		}
 		data["csrf"] = a.CSRF
 		data["mfa"] = u.MFA != "" || u.EmailOTP
 		data["emailOTP"] = u.EmailOTP
 		data["avatar"] = s.hasAvatar(a.User)
-		now := time.Now()
-		data["dav"] = u.HasDAV(now)
-		devices := []map[string]any{}
-		for _, t := range u.DAV {
-			devices = append(devices, map[string]any{"id": t.ID, "label": t.Label, "root": t.Root, "mode": t.Mode, "created": t.Created, "expires": t.Expires, "active": t.Active(now)})
-		}
-		data["devices"] = devices
 	}
 	return data
 }
@@ -257,8 +257,30 @@ func (s *Server) checkAccount(r *http.Request, name string, promotion bool) erro
 	if promotion {
 		op = "check-promotion"
 	}
-	_, err := s.osCall(r.Context(), op, name)
-	return err
+	// HTTPS can be ready before udev and the agent. Only the read-only
+	// name check can be retried. Never replay setup or password changes.
+	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	defer cancel()
+	for delay := 200 * time.Millisecond; ; delay = min(2*delay, 2*time.Second) {
+		_, err := s.osCall(ctx, op, name)
+		if r.Context().Err() != nil {
+			return r.Context().Err()
+		}
+		if ctx.Err() != nil {
+			return host.ErrUnavailable
+		}
+		if !errors.Is(err, host.ErrUnavailable) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			if r.Context().Err() != nil {
+				return r.Context().Err()
+			}
+			return host.ErrUnavailable
+		case <-time.After(delay):
+		}
+	}
 }
 
 func (s *Server) setup(r *http.Request, in credential) error {
@@ -287,7 +309,8 @@ func (s *Server) setup(r *http.Request, in credential) error {
 	if e != nil {
 		return e
 	}
-	return s.store.Update(func(d *model.State) error {
+	return s.files.Policy(nil, false, func(d *model.State) error {
+		d.HomePool = "local"
 		if len(d.Users) > 0 {
 			return model.ErrClaimed
 		}
@@ -484,11 +507,6 @@ func (s *Server) confirm(a session, password string) error {
 func (s *Server) account(w http.ResponseWriter, r *http.Request, a session) (any, error) {
 	var in struct {
 		Challenge   string `json:"challenge"`
-		Device      string `json:"device"`
-		Label       string `json:"label"`
-		Root        string `json:"root"`
-		Mode        string `json:"mode"`
-		Days        int    `json:"days"`
 		Action      string `json:"action"`
 		Shared      bool   `json:"shared"`
 		NewPassword string `json:"newPassword"`
@@ -500,7 +518,7 @@ func (s *Server) account(w http.ResponseWriter, r *http.Request, a session) (any
 	if e := s.alive(a); e != nil {
 		return nil, e
 	}
-	if s.demo && a.User == demoUser && in.Action != "dav" && in.Action != "revokeDAV" {
+	if s.demo && a.User == demoUser {
 		return nil, errors.New("演示主账户不支持更改登录凭据，可创建测试账户体验")
 	}
 	if in.Action == "prepareMFA" {
@@ -520,7 +538,9 @@ func (s *Server) account(w http.ResponseWriter, r *http.Request, a session) (any
 		s.auth.active[a.ID] = current
 		s.auth.mu.Unlock()
 		label := a.User + s.otpTag
-		return map[string]any{"secret": a.PendingMFA, "label": label, "qr": otpqr.NAS(label, a.PendingMFA)}, nil
+		issuer := s.store.Snapshot().DeviceName()
+		qr, side := otpqr.Named(issuer, label, a.PendingMFA)
+		return map[string]any{"secret": a.PendingMFA, "issuer": issuer, "label": label, "qr": qr, "qrSide": side}, nil
 	}
 	if in.Action == "enableMail" || in.Action == "disableMFA" || in.Action == "enableMFA" {
 		s.systemMu.Lock()
@@ -556,50 +576,12 @@ func (s *Server) account(w http.ResponseWriter, r *http.Request, a session) (any
 		}
 		nextPW = pw
 	}
-	var validate []string
-	if in.Action == "dav" {
-		if in.Root == "" {
-			in.Root = "/"
-		}
-		if !s.store.Snapshot().Can(a.User, in.Root, model.Browse) {
-			return nil, os.ErrPermission
-		}
-		if in.Root != "/" {
-			validate = []string{in.Root}
-		}
-	}
-	update := s.store.Update
-	if in.Action == "dav" || in.Action == "revokeDAV" {
-		update = func(fn func(*model.State) error) error { return s.files.Policy(validate, true, fn) }
-	}
-	e := update(func(d *model.State) error {
+	e := s.store.Update(func(d *model.State) error {
 		u := d.Users[a.User]
 		if u.Revision != a.Revision || u.Disabled {
 			return errExpired
 		}
 		switch in.Action {
-		case "dav":
-			if !d.Can(a.User, in.Root, model.Browse) {
-				return os.ErrPermission
-			}
-			if in.Mode == "submit" && !d.Can(a.User, in.Root, model.Browse|model.Create) {
-				return os.ErrPermission
-			}
-			token, err := u.IssueDAV(in.Label, in.Root, in.Mode, in.Days, time.Now())
-			if err != nil {
-				return err
-			}
-			result["token"] = token
-		case "revokeDAV":
-			if in.Device == "" {
-				u.DAV = nil
-			} else {
-				index := slices.IndexFunc(u.DAV, func(t model.DAVToken) bool { return t.ID == in.Device })
-				if index < 0 {
-					return os.ErrNotExist
-				}
-				u.DAV = slices.Delete(u.DAV, index, index+1)
-			}
 		case "password":
 			if shared {
 				// Invalidate the old OS password before committing a new web
@@ -611,7 +593,7 @@ func (s *Server) account(w http.ResponseWriter, r *http.Request, a session) (any
 				u.PendingSSH = true
 			}
 			u.Password = nextPW
-			u.DAV = nil
+
 			u.SFTP = nil
 			rotate = true
 		case "enableMail":
@@ -619,7 +601,7 @@ func (s *Server) account(w http.ResponseWriter, r *http.Request, a session) (any
 				return errors.New("邮箱验证码不正确或已失效")
 			}
 			u.EmailOTP = true
-			u.DAV = nil
+
 			u.SFTP = nil
 			codes, hashes := recoveryCodes()
 			u.Recovery = hashes
@@ -636,7 +618,7 @@ func (s *Server) account(w http.ResponseWriter, r *http.Request, a session) (any
 			if !ok {
 				return errAuth
 			}
-			u.DAV = nil
+
 			u.SFTP = nil
 			u.MFA = a.PendingMFA
 			u.LastStep = step
@@ -652,7 +634,7 @@ func (s *Server) account(w http.ResponseWriter, r *http.Request, a session) (any
 			if !ok && !slices.Contains(u.Recovery, secure.Digest(in.OTP)) {
 				return errAuth
 			}
-			u.DAV = nil
+
 			u.SFTP = nil
 			u.MFA = ""
 			u.EmailOTP = false

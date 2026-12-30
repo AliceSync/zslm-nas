@@ -156,7 +156,8 @@ pre code {background:none;color:inherit;padding:0}
   .brand {font-size:1.35rem;gap:8px}
   .brand img {width:33px}
   .nav nav {gap:19px}
-  .desktop-link {display:none}
+  .showcase .choices {grid-template-columns:repeat(4,minmax(0,1fr))}
+ .desktop-link {display:none}
   .hero .wrap {padding:68px 0 104px;min-height:560px}
   .hero-copy {width:61%}
   .hero h1 {font-size:4.55rem}
@@ -232,6 +233,8 @@ pre code {background:none;color:inherit;padding:0}
 }
 
 .choices {max-width:100%;flex-wrap:wrap;justify-content:center}
+.showcase .choices {display:grid;grid-template-columns:repeat(8,minmax(0,1fr));max-width:1050px;margin-inline:auto}
+.showcase .choices button {padding-inline:4px}
 .relay-intro {grid-template-columns:1.15fr 1fr;border-bottom:1px solid var(--line)}
 .relay-intro>a {display:block;min-width:0}
 .relay-intro img {display:block}
@@ -263,4 +266,5 @@ pre code {background:none;color:inherit;padding:0}
  .nav .brand img {width:27px}
  .repo-link svg {width:21px;height:21px}
  .choices button {font-size:.79rem}
+ .showcase .choices button {padding-inline:1px}
 }

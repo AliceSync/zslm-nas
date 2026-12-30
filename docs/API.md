@@ -11,7 +11,7 @@
 
 | 方法和路径 | 输入及行为 |
 | --- | --- |
-| `GET /api/session` | 返回 `demo, setup, version, managed` 和登录时是否需要 `captcha`，已登录时还包含 `user, role, csrf, mfa, dav, devices` |
+| `GET /api/session` | 返回 `systemName, demo, setup, version, managed` 和登录时是否需要 `captcha`，已登录时还包含 `user, role, csrf, mfa, home, quota` |
 | `POST /api/setup` | 首次配置时提交 `user, password`，无需访问码或来源 IP 校验。首次有效提交成功后其余注册返回 409。专用安装默认同一密码，可选 `publicKey`（单条 OpenSSH Ed25519 公钥）。系统用户名等于 `user`，保留名称、NSS 重名、已有主目录均拒绝。若返回 `systemError`，网页账户已创建，请在系统设置中重试激活 |
 | `GET /api/login-challenge` | 图形验证启用后取一次性 `id, kind, prompt, image, lifetime`。Base64 PNG 为 320 × 104，提交原图坐标，有效期 120 秒 |
 | `POST /api/login` | `user, password`。按需附 `captcha`，滑块传 `{id,x}`，点击传 `{id,x,y}`，识别和计算传 `{id,text}`。收到 `needOTP` 后重交用户名、密码、`otp` 和返回的 `challenge`（邮箱）。有 `continuation` 时用其值作新 `captcha.id`。失败后刷新题目。`demo:true` 仅用于本机演示 |
@@ -21,7 +21,7 @@
 | `POST /api/theme/preview` | 校验导入主题和壁纸，返回规范化结果，不写盘 |
 | `GET /api/sftp`、`POST /api/sftp` | 专用安装的本地会话。读取服务、主机指纹及本人设备。管理员 `action=enable, disable`。本人 `action=add` 传 `label, root, publicKey, mode, days`，模式为 `read` 或 `add`。撤销 `action=revoke` 传 `id` |
 | `GET /api/ping`、`POST /api/logout` | 检查会话、注销当前设备 |
-| `POST /api/account` | `action` 加操作字段。支持 `password`（newPassword，可选 shared）、`prepareMFA`、`enableMFA`（otp）、`enableMail`（challenge, otp）、`disableMFA`（otp，邮箱模式另传 challenge）、`signoutOthers`、`dav`（label, root, mode, days）、`revokeDAV`（可选 device） |
+| `POST /api/account` | `action` 加操作字段。支持 `password`（newPassword，可选 shared）、`prepareMFA`、`enableMFA`（otp）、`enableMail`（challenge, otp）、`disableMFA`（otp，邮箱模式另传 challenge）、`signoutOthers` |
 | `GET /api/overview` | 授权卷、主机名及近期事件。管理员另有告警和主机指标 |
 | `GET /api/events` | 最近活动。管理员查看全局，其他账户查看自身 |
 
@@ -31,9 +31,11 @@
 | `GET /api/notifications` | 当前账户的脱敏配置和投递状态 |
 | `POST /api/notifications` | `action=code` 传 `purpose=verify` 和 `mail`，取得 `challenge` 后以 `action=verify` 提交 `challenge, code`。二步验证用途有 `enable, disable, relay`。另有 `remove-mail`、`save`（channel）、`test, delete, read`（id） |
 
-`prepareMFA` 返回账户标签 `label`、临时 `secret` 和 `qr`。`qr` 是本机生成的二维码 SVG 路径数据，在白底 `viewBox="0 0 53 53"` 内以黑色绘制。仅将该值作为路径属性使用。两项都包含绑定密钥，禁止记录、缓存、传给第三方或用于其他账户。身份验证器采用 [Key URI Format](https://github.com/google/google-authenticator/wiki/Key-Uri-Format) 的 TOTP 默认参数。
+`prepareMFA` 返回签发者 `issuer`、账户标签 `label`、临时 `secret`、`qr` 和 `qrSide`。`qr` 是本机生成的二维码 SVG 路径数据，在白色正方形内以黑色绘制，`viewBox` 的宽和高均使用返回的 `qrSide`。仅将该值作为路径属性使用。两项都包含绑定密钥，禁止记录、缓存、传给第三方或用于其他账户。身份验证器采用 [Key URI Format](https://github.com/google/google-authenticator/wiki/Key-Uri-Format) 的 TOTP 默认参数。
 
 ## 文件接口
+
+文件、回收站、内容与续传路由使用查询参数 `view=personal` 选择个人视图，管理员在该视图也按个人授权检查。`view=admin` 仅限管理员。省略时按当前会话身份检查。路径不包含系统真实挂载前缀。分块续传始终绑定原账户、会话和视图。
 
 | 方法及路径 | 主要参数或行为 |
 | --- | --- |
@@ -57,46 +59,44 @@
 3. 重新选择文件须重新计算已确认的本地前缀，一致后才从 offset 续传。服务端在完成时另返回整个文件的 `sha256`。客户端错过响应时先用 `GET /api/uploads?id=…` 询问进度或回执，再决定是否重试。确认回执不能代替本地源文件的独立摘要。
 4. `GET /api/uploads` 列出此会话的未完成任务。`POST /api/uploads` 发送 `{"action":"cancel","id":"任务编号"}` 仅丢弃未发布的暂存内容。登出、过期、服务重启或失去有效权限后不能继续原任务。
 
-## 应用和远程下载
+## 日志与个人用量
 
 | 路由 | 行为 |
 | --- | --- |
-| `GET /api/store` | 本机目录、可用授权和 `revision`。普通账户仅看到可用的已安装应用和本人能使用的目录 |
-| `POST /api/apps` | `id, digest, action`，可选 `item, input, source, selected, output`。`open` 打开，`export` 需指定输出目录下的新 `.txt`。`tick` 和 `ping` 由系统保留。响应为声明式页面，可有服务端校验的 `tracks` |
-| `GET /api/app-data` | 本人的应用状态摘要 `entries`，含 `id, bytes, modified, revision`。不接受用户选择 |
-| `POST /api/app-data` | 使用 `id, revision`。`action=exportData` 返回 Base64 数据和 SHA-256。`action=clearData` 还需要 `confirm="ERASE 应用ID"` |
-| `GET /api/downloads` | 管理员看到全部任务。已开通的成员只能查看自己的任务 |
-| `POST /api/downloads` | `action=add` 提交 `url, path, sha256, threads`，并发 1 至 8，默认 4。`direct=true` 仅管理员可用。`action=cancel` 提供任务 `id` |
+| `GET /api/logs?view=user` | 当前账户操作，管理员可看全部用户。包含时间、主体、来源、操作、目标、结果和可用的诊断描述 |
+| `GET /api/logs?view=system` | 管理员查看系统事件、错误、服务和维护记录的关联编号 |
+| `GET /api/logs?view=sources` | 管理员获得可查的服务清单。通过 `GET /api/host?op=logs&name=…` 读取，来源必须在清单中 |
+| `GET /api/quota` | `home, used, reserved, quota`，容量单位为字节。管理员可以用 `user` 指定其他账户 |
 
-`POST /api/store` 只允许管理员。安装与启用无需再次验密。
-
-- `inspect` 使用 `path` 查看包的清单、发行者指纹与整体摘要。可传 `digest` 预先核对整包 SHA-256。`trust, untrust, suspend, restore` 传 `key` 和大写操作名加空格与完整公钥指纹作为 `confirm`。`import` 传 `path, digest`。`suspend` 将该公钥签发的所有应用隔离并停用，`restore` 解除隔离后仍需逐个启用。管理员可在 `GET /api/store` 的 `suspended` 查看已隔离的指纹。
-- `install, start, stop, uninstall, forget` 传 `id, digest`。卸载与移出商店另需 `confirm`，分别为 `REMOVE` 和 `FORGET` 加空格和 ID。安装取候选摘要，启停和卸载取当前安装摘要。
-- 管理员的 `GET /api/store` 在 `retained` 中列出已卸载应用留在数据盘上的目录。`return-data` 传 `revision, id, location: {generation}`，仅能迁回系统盘，拒绝旧代次、仍安装的应用或自定义目标。
-- `grant` 传 `revision, id, digest, grant`。`grant.private` 为 `none, read, write`，安装时也可传。停用后 `move-data` 传 `revision, id, digest, location`（volume, folder, generation）。授权中的 `users, groups, source, read, output` 控制使用者、列表目录、单文件读取及导出目录。可选 `runAs, every` 指定单独授权的普通用户与间隔分钟数（15、60、360、1440）。`tick` 按上述身份和授权执行一次已设置的任务。完整边界详见[应用指南](APPLICATIONS.md)。
+当前版本未开放 `/api/apps`、`/api/store`、`/api/app-data` 和 `/api/downloads`。
 
 ## 管理员接口
 
-操作要求已认证会话。仅创建或删除存储池须在 JSON 顶层传入当前管理员 `password`。生产主机的破坏性操作应从网页逐项复核后执行。不要自动确认或重试格式化、强制关机或删除。
+操作要求已认证会话。仅创建、删除空池或销毁存储池须在 JSON 顶层传入当前管理员 `password`。生产主机的破坏性操作应从网页逐项复核后执行。不要自动确认或重试格式化、强制关机或删除。
 
 | 接口 | 功能 |
 | --- | --- |
-| `GET /api/policy` | 返回安全过滤后的用户、组、规则和 `revision` |
-| `POST /api/policy` | 使用上次读取的 `revision`、`action` 和对应字段。支持 `addGroup, removeGroup, addUser, updateUser, resetPassword, clearMFA, revokeApps, rule, removeRule`。新建或修改普通用户时 `downloads` 控制远程下载权限 |
-| `GET /api/access` | `user` 为用户名或 `plugin:ID`，`path` 为虚拟路径。返回 `effective, granted, denied, matches, pinned` 及可能的 `missingBrowse` 等解释 |
-| `GET /api/host` | `op=inventory, monitor, services, smart, logs, vms` 之一，单项查询增加 `name`。后台轮询使用 `monitor` 与 `X-Background: 1`，从 udev 获取设备属性，避免唤醒休眠磁盘。`features` 的 `zfsTools, zfsModule` 分别标识工具和内核模块，`zfsBlocked` 为真表示专用导入保护异常，仅在 `zfs` 为真时提供 ZFS 布局 |
-| `POST /api/host` | `request.op` 为 `plan, commit, delete-plan, delete, mount, smart-settings, smart-scan, disk-settings, disk-test, pool-maintenance, service, vm`。预览使用 `name, level, disks`，提交绑定同一会话与未过期的 `token, confirm`。`commit, delete` 需额外验密。`level` 为 `single, 1, 5, 6, 10, zfs, zfs-mirror, zfs-raidz1, zfs-raidz2` 之一。扫描策略传 `health`（interval, temperature, wake） |
+| `POST /api/device` | `name` 为 1 至 24 字的系统名称，成功返回 `name` |
+| `GET /api/policy` | 返回用户及其 `home, quota`、组、规则、`homePool` 和 `revision` |
+| `POST /api/policy` | 使用上次读取的 `revision`、`action` 和对应字段。支持 `addGroup, removeGroup, addUser, updateUser, resetPassword, clearMFA, revokeApps, rule, removeRule, homePool, quota`。`homePool` 用 `name` 指定新池，`quota` 传 `name, quota` 调整用户容量。`addUser` 可同时设配额。`revokeApps` 撤销全部 SFTP 公钥 |
+| `GET /api/access` | `user` 可填用户名、管理员的 `personal:用户名` 或存储工具 `plugin:ID`。直接填管理员用户名查询文件管理视图。`path` 为虚拟路径。返回 `effective, granted, denied, matches, pinned` 及可能的 `missingBrowse` 等解释 |
+| `GET /api/host` | `op=inventory, monitor, services, smart, logs, vms, vm-network` 之一，单项查询增加 `name`。后台轮询使用 `monitor` 与 `X-Background: 1`，从 udev 获取设备属性，避免唤醒休眠磁盘。`features` 的 `zfsTools, zfsModule` 分别标识工具和内核模块，`zfsBlocked` 为真表示专用导入保护异常，仅在 `zfs` 为真时提供 ZFS 布局 |
+| `POST /api/host` | `request.op` 为 `plan, commit, delete-plan, delete, destroy-plan, destroy, discover, adopt, mount, unmount, smart-settings, smart-scan, disk-settings, disk-test, pool-maintenance, service, vm, vm-network`。预览使用 `name, level, disks`，提交绑定同一会话与未过期的 `token, confirm`。`commit, delete, destroy` 需额外验密。`level` 为 `single, 1, 5, 6, 10, zfs, zfs-mirror, zfs-raidz1, zfs-raidz2` 之一。扫描策略传 `health`（interval, temperature, wake） |
 | `GET /api/plugins`、`GET /api/report?id=…` | 插件运行状态及授权信息、当前代次的详细结果 |
 | `POST /api/plugins` | `id` 为 `index, dedup, verify`，`action` 为 `save, start, stop, remove, run`，另有 verify 专用 `accept`。保存传 `grant`，包含 `source, output, enabled, interval`。接受基线必须传当前报告 `scan` |
-| `POST /api/install` | 传 `path, vm`。vm 包含 `name, cpus, memory, disk, network, sha256`。内存单位 MiB，磁盘单位 GiB |
+| `POST /api/install` | 传 `path, vm`。vm 包含 `name, cpus, memory, disks, network, nic, video, cpuModel, rng, tablet, balloon, iso` 和可选 `sha256`。内存单位 MiB，单盘使用 `pool, size, format, bus, cache`，`size` 单位 GiB |
 | `POST /api/console` | `kind=ssh` 使用 `cols, rows`，只能连接当前管理员在专用系统中激活的账户，`name` 可省略，`kind=vnc` 使用受管客户机名称。返回会话专属 `id` |
 | `GET /api/stream`、`POST /api/input`、`POST /api/disconnect` | 查询参数 `id`。前者为唯一输出流，输入按顺序发送最多 64 KiB 的原始字节。终端尺寸通过 `size=列数x行数` 调整 |
+
+`discover` 返回 `found[]`，`adopt` 带回选中项的 `name, token`。`unmount` 暂停挂载并保留记录。`delete-plan` 仅针对空池。`destroy-plan` 与 `destroy` 允许销毁包含数据的池，两种预览不能混用。
 
 管理员查询 `op=inventory` 时，`layouts` 按盘数列出支持的布局，提交仍需预检实际磁盘。磁盘操作使用 `diskControls[name].token` 绑定本次设备身份。给 `disk-settings` 传 `name, token, standby:{minutes,timeout}`，分钟为 0 时关闭，超时单位为秒。`disk-test` 传 `name, token, action`（`short` 或 `long`）。`pool-maintenance` 传 `name, token`（卷 UUID）、`action`（`check, scrub, repair`）。仅允许对检查结果有效且有不一致的受管 RAID 5/6 修复，另需 `confirm=REPAIR 卷名`。
 
 `volumes[].disks` 记录建卷时的成员，`members` 以卷名为键，按同一顺序返回本次核验结果。只有 `state=matched` 才会带 `current` 设备名。其余状态包括 `missing`、`ambiguous`、`changed` 和 `unknown`。硬件在场不代表 MD 已正确组装，挂载操作仍需重新检查。不要把历史设备名当作当前设备名。
 
-路径权限的 `rule` 包含 `subject, path, allow, deny, selfOnly`。允许与拒绝使用位掩码，浏览 1，读取 2，新建 4，修改 8，删除 16。详见[权限算法](ARCHITECTURE.md)。系统服务 action 为 `start, stop, restart, enable, disable`。虚拟机支持 `start, shutdown, reboot, destroy, eject, delete`。
+路径权限的 `rule` 包含 `subject, path, allow, deny, selfOnly`。允许与拒绝使用位掩码，浏览 1，读取 2，新建 4，修改 8，删除 16。详见[权限算法](ARCHITECTURE.md)。系统服务 action 为 `start, stop, restart, enable, disable`。虚拟机操作 `op=vm` 使用 `start, shutdown, reboot, destroy, eject, delete, configure, delete-disk`。一般操作提交 `name, token=uuid, revision`，删除磁盘另需 `slot, confirm`，删除虚拟机需 `confirm`。关机后 `configure` 提交 `name, hardware`，`hardware` 使用最新的 `uuid, revision` 及整套设备参数，原盘保留 `slot`，用 `detached` 标记断开。
+
+管理员查询 `GET /api/host?op=vm-network` 返回 `vmNetwork`，包含 `uuid, bridge, subnet, active, autostart, ports, token`。变更时向 `POST /api/host` 传 `request`，其中 `op=vm-network`、`name=default`，使用本次读取的 `token`。操作 `action=start, stop` 切换当前状态，`enable, disable` 修改开机启动。启动网络后才能开启开机启动，有活动网卡时拒绝停止。请求成功后返回复核后的 `vmNetwork`。令牌绑定网络状态和配置，发生冲突时重新读取并确认。
 
 ### 专用主机和文件共享
 
@@ -106,7 +106,9 @@
 | `POST /api/system` | `action=activate` 传 `systemPassword, publicKey`。`public-key` 仅更换公钥。`settings` 处理 `settings.mode`（auto、notify 或 off）、`settings.schedule`（at, days, releases）和 `settings.drivers`。网络配置单独提交。`check` 检查更新。`upgrade` 需 `confirm=UPDATE`。`driver` 需白名单包名 `driver` 和 `confirm=INSTALL`。`package-plan` 传 `selection`（names, upgrade），`package-apply` 传 `planId` |
 | `POST /api/power` | `action=reboot` 或 `poweroff`，对应操作的大写 `confirm`。若任务冲突或状态不明会拒绝。成功表示请求已提交。重启时可带 `watch`（客户端随机 24 字节的 48 位小写十六进制） |
 | `GET /api/reboot-status` | 仅带 `X-ZSLM-Reboot` 票据，不依赖会话。匹配且系统已重新启动时返回 `rebooted:true`。单独重启网页进程不满足条件，未知票据返回 404 |
-| `GET /api/media` | DLNA 局域网接口、共享状态和策略版本，独立软件包安装也支持 |
+| `GET /api/shares?protocol=…` | 仅本地管理员。`webdav, smb, nfs, ftp` 四选一。返回 `revision, shares, engine, interfaces`，不含密码或验证摘要 |
+| `POST /api/shares` | `protocol, revision, action`，编辑已有授权需 `id`。支持 `add, update, enable, disable, rotate, delete` 和原生服务的 `retry`。新增或编辑传 `name, root, mode, guest, clients`，原生服务另传 `host`，WebDAV 可选 `days`。保存密码授权时当次返回 `login, password`。变更后刷新列表，旧 ID 失效。`engine.warning` 表示配置已保存但服务未就绪 |
+| `GET /api/media` | 本地管理员读取 DLNA 局域网接口、共享状态和策略版本，独立软件包安装也支持 |
 | `POST /api/media` | `revision, share`。`share` 含 `host, clients, root, user`。传 `null` 停用。只能选择非管理员身份 |
 
 | 管理入口 | 请求 |
@@ -114,7 +116,7 @@
 | `GET /api/entrance` | 本地管理员读取当前 `port, from443, http, trial, trialId, deadline, reached`。`POST` 试用 `action=try` 携带 `port, from443`。传入本轮 `trialId` 从新端口 `confirm`，或从任一管理入口 `cancel`。旧页面不能确认或取消后续试用 |
 | `GET /api/release` | `latest` 为最新正式版，`installer` 为同时列出安装包和清单的最新版本。`url` 为正式版说明，`installerURL` 仅在发现更新的安装包时返回发行页。`POST` 发送 `{}` 请求检查 |
 
-更新和驱动任务交给独立的 systemd 服务。接口返回时安装可能尚未开始，应再次查询状态。网页不接受 shell 命令、软件包路径或任意主机代理请求。
+更新和驱动任务交给独立的 systemd 服务。`GET /api/system?view=progress` 返回当前报告，包括 `id, status, phase, activity, current, route, details, stopping` 及可用的 `bytes, total, rate, percent, cpuMillis, worker`。`cpuMillis` 是维护服务的累计 CPU 时间，`worker` 仅报告识别出的 `dpkg, build, dkms, initramfs`。`percent` 缺失时显示未定进度。`view=history` 返回最近 32 项和可能尚未归档的当前任务。历史不含可提交的计划。`POST /api/system` 用 `action=stop-maintenance, jobId, confirm=STOP` 请求停止该编号的当前任务。等状态到达终态再开始下一次。网页不接受 shell 命令、软件包路径或任意主机代理请求。
 
 ### 代理和名称解析
 
@@ -122,7 +124,7 @@
 
 | 动作 | 数据与约束 |
 | --- | --- |
-| `network` | `settings.proxy, downloadProxy, useSystem, network`。`network` 含 `user, password, dns, resolvers, hosts, required, bypass, dohProxy, aptDirect, cloudDirect, cloudProxyDNS`。DNS 为空、manual 或 doh。hosts 为域名到 IP 字符串数组的映射，resolvers 与 bypass 为字符串数组 |
+| `network` | `settings.proxy, settings.network`。`network` 含 `user, password, dns, resolvers, hosts, required, bypass, dohProxy, aptDirect, cloudDirect, cloudProxyDNS`。DNS 为空、manual 或 doh。hosts 为域名到 IP 字符串数组的映射，resolvers 与 bypass 为字符串数组 |
 | `network-keep`、`network-restore` | `trialId` 必须对应当前试用。确认过期时强制回滚 |
 | `network-test` | 固定检测 Debian HTTPS 端点，返回解析来源、结果数、代理状态、连接与 TLS 结果 |
 
@@ -154,6 +156,6 @@
 
 ## WebDAV
 
-入口 `/dav/` 使用 Basic 认证，填写 NAS 用户名和每设备单独的应用令牌。正式部署只通过验证过的 TLS 使用。根目录映射到该设备的 `root`，`read`、`submit`、`inherit` 与账户 ACL 共同限制方法和文件范围。
+入口 `/dav/共享名/` 使用 TLS 和 HTTP Basic。密码授权的用户名为 `zs_共享名`。不要提交网页账户凭据。客户端 IP 必须符合当前授权，访客还要求直连和内网设备名单。授权根映射到 `root`。`read` 只读，`submit` 可列名称并新建，`write` 允许读写。权限独立于网页 ACL，仍需通过目录范围、卷身份和配额检查。
 
 支持 OPTIONS、有限深度 PROPFIND（0 或 1）、GET、HEAD、PUT、MKCOL、COPY、MOVE、DELETE。COPY 和 MOVE 的 Destination 限同一授权根，不覆盖已存在的目标。DELETE 进回收站。客户端宜用 `If-Match` 或 `If-None-Match` 保护写入。此为保守的文件操作子集，不实现 LOCK/UNLOCK、自定义属性、无限深度遍历或完整协同编辑协议。

@@ -1,6 +1,6 @@
 [Unit]
 Description=ZSLM NAS management desktop and file service
-Wants=zslm-nas-agent.service zslm-nas-fetch.service
+Wants=zslm-nas-agent.service
 After=network.target
 
 [Service]

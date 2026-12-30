@@ -32,7 +32,7 @@ export function memberInfo(volume,arrays=[],reports={}){
  else if(direct)warning=directReady?'':'存储池身份或登记的成员数量异常。'
  else if(!array)warning='尚未识别到对应的 MD 阵列。请先检查介质与备份。'
  else if(!assembled)warning='当前阵列与登记的成员或级别不符，请先暂停写入。'
- const canMount=!!(directReady&&['formatted','ready'].includes(volume.stage)||assembled&&(volume.stage==='ready'||['formatted','syncing'].includes(volume.stage)&&array.sync==='idle')&&
+ const canMount=!!(directReady&&['formatted','ready','offline'].includes(volume.stage)||assembled&&(volume.stage==='ready'||['formatted','syncing','offline'].includes(volume.stage)&&array.sync==='idle')&&
   array.degraded===0&&array.size>0&&['active','active-idle','clean','read-auto'].includes(array.state))
  return {array,rows,summary,warning,canMount}
 }

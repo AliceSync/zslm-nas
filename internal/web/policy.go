@@ -7,7 +7,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/AliceSync/zslm-nas/internal/appliance"
 	"github.com/AliceSync/zslm-nas/internal/model"
@@ -15,13 +14,14 @@ import (
 )
 
 type publicUser struct {
-	Downloads bool     `json:"downloads"`
+	Home      string   `json:"home"`
+	Quota     int64    `json:"quota"`
+	Downloads bool     `json:"downloads,omitempty"`
 	Name      string   `json:"name"`
 	Role      string   `json:"role"`
 	Groups    []string `json:"groups"`
 	Disabled  bool     `json:"disabled"`
 	MFA       bool     `json:"mfa"`
-	DAV       bool     `json:"dav"`
 	SFTP      bool     `json:"sftp"`
 }
 
@@ -29,16 +29,17 @@ func (s *Server) policyInfo() any {
 	data := s.store.Snapshot()
 	list := []publicUser{}
 	for k, u := range data.Users {
-		list = append(list, publicUser{u.Downloads, k, u.Role, u.Groups, u.Disabled, u.MFA != "" || u.EmailOTP, u.HasDAV(time.Now()), len(u.SFTP) > 0})
+		list = append(list, publicUser{data.Home(k), u.Quota, s.extra != nil && u.Downloads, k, u.Role, u.Groups, u.Disabled, u.MFA != "" || u.EmailOTP, len(u.SFTP) > 0})
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
-	return map[string]any{"users": list, "groups": data.Groups, "rules": data.Rules, "revision": data.Revision}
+	return map[string]any{"users": list, "homePool": data.HomePool, "groups": data.Groups, "rules": data.Rules, "revision": data.Revision}
 }
 func (s *Server) policy(w http.ResponseWriter, r *http.Request, a session) (any, error) {
 	if r.Method == http.MethodGet {
 		return s.policyInfo(), nil
 	}
 	var in struct {
+		Quota       int64      `json:"quota"`
 		Downloads   bool       `json:"downloads"`
 		Action      string     `json:"action"`
 		Name        string     `json:"name"`
@@ -54,6 +55,9 @@ func (s *Server) policy(w http.ResponseWriter, r *http.Request, a session) (any,
 	}
 	if e := s.alive(a); e != nil {
 		return nil, e
+	}
+	if in.Downloads && s.extra == nil {
+		return nil, os.ErrPermission
 	}
 	var paths []string
 	if in.Action == "rule" {
@@ -80,6 +84,18 @@ func (s *Server) policy(w http.ResponseWriter, r *http.Request, a session) (any,
 			return errors.New("名称须为小写字母开头的 1 至 31 位字母、数字、下划线或短横线")
 		}
 		switch in.Action {
+		case "homePool":
+			if d.HomePool == in.Name {
+				return errors.New("已是当前默认存储池")
+			}
+			d.HomePool = in.Name
+		case "quota":
+			u, ok := d.Users[in.Name]
+			if !ok {
+				return os.ErrNotExist
+			}
+			u.Quota = in.Quota
+			d.Users[in.Name] = u
 		case "addGroup":
 			d.Groups = append(d.Groups, in.Name)
 		case "removeGroup":
@@ -96,13 +112,13 @@ func (s *Server) policy(w http.ResponseWriter, r *http.Request, a session) (any,
 			if _, ok := d.Users[in.Name]; ok {
 				return os.ErrExist
 			}
-			d.Users[in.Name] = model.Account{Role: in.Role, PendingSSH: s.managed && in.Role == "admin" && !in.Disabled, Downloads: in.Downloads && in.Role == "member", Disabled: in.Disabled, Groups: in.Groups, Password: pw, Revision: 1}
+			d.Users[in.Name] = model.Account{Quota: in.Quota, Role: in.Role, PendingSSH: s.managed && in.Role == "admin" && !in.Disabled, Downloads: s.extra != nil && in.Downloads && in.Role == "member", Disabled: in.Disabled, Groups: in.Groups, Password: pw, Revision: 1}
 		case "revokeApps":
 			u, ok := d.Users[in.Name]
 			if !ok {
 				return os.ErrNotExist
 			}
-			u.DAV = nil
+
 			u.SFTP = nil
 			d.Users[in.Name] = u
 		case "updateUser", "resetPassword", "clearMFA":
@@ -150,7 +166,7 @@ func (s *Server) policy(w http.ResponseWriter, r *http.Request, a session) (any,
 					u.SeparateSSH = false
 				}
 				u.Role = in.Role
-				u.Downloads = in.Downloads && in.Role == "member"
+				u.Downloads = s.extra != nil && in.Downloads && in.Role == "member"
 				u.Disabled = in.Disabled
 			} else if in.Action == "clearMFA" {
 				u.MFA = ""
@@ -162,7 +178,7 @@ func (s *Server) policy(w http.ResponseWriter, r *http.Request, a session) (any,
 				u.SeparateSSH = false
 				u.PendingSSH = s.managed && u.Role == "admin" && !u.Disabled
 			}
-			u.DAV = nil
+
 			u.SFTP = nil
 			u.Revision++
 			d.Users[in.Name] = u
@@ -190,12 +206,14 @@ func (s *Server) policy(w http.ResponseWriter, r *http.Request, a session) (any,
 	if in.Rule.Path != "" {
 		target = in.Rule.Subject + " " + in.Rule.Path
 	}
-	s.audit.record(a.User, ip(r), "权限 · "+in.Action, target, e == nil)
+	s.audit.result(a.User, ip(r), "权限 · "+in.Action, target, e)
 	if e != nil {
 		return nil, e
 	}
 	if in.Action == "updateUser" || in.Action == "resetPassword" || in.Action == "clearMFA" {
-		s.downloads.Revoke(in.Name)
+		if s.extra != nil {
+			s.extra.revoke(in.Name)
+		}
 	}
 	s.pruneShares()
 	s.sweep()
@@ -206,9 +224,13 @@ func (s *Server) access(r *http.Request) (any, error) {
 	p := r.URL.Query().Get("path")
 	who := r.URL.Query().Get("user")
 	d := s.store.Snapshot()
-	_, account := d.Users[who]
+	name, personal := strings.CutPrefix(who, "personal:")
+	account, exists := d.Users[name]
+	if personal && (!exists || account.Role != "admin") {
+		return nil, os.ErrNotExist
+	}
 	id, plugin := strings.CutPrefix(who, "plugin:")
-	if !model.Clean(p) || !account && (!plugin || !model.Plugin(id)) {
+	if !model.Clean(p) || !exists && (!plugin || !model.Plugin(id)) {
 		return nil, os.ErrNotExist
 	}
 	decision := d.Explain(who, p)

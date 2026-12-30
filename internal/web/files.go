@@ -42,15 +42,39 @@ func (s *Server) content(w http.ResponseWriter, r *http.Request, who, p string, 
 	w.Header().Set("Content-Disposition", mime.FormatMediaType(mode, map[string]string{"filename": v.Name}))
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	w.Header().Set("ETag", `"`+v.ETag+`"`)
-	if r.Header.Get("Range") == "" {
-		s.audit.record(who, ip(r), "读取文件", p, true)
+	if r.URL.Path == "/api/content" && r.Header.Get("Range") == "" {
+		s.audit.record(strings.TrimPrefix(who, "personal:"), ip(r), "读取文件", p, true)
 	}
 	writer := downloadBody(w, r, func() bool { return authorize() && s.store.Snapshot().Can(who, p, model.Browse|model.Read) })
 	http.ServeContent(&responseStream{w, writer}, r, v.Name, v.Modified, f)
 	return nil
 }
 
+// Personal mode evaluates ordinary folder grants even for administrators.
+// Administrative clients (including system file pickers) retain their own
+// identity. The browser cannot select a different account or elevate a user.
+func filePrincipal(r *http.Request, a session) (string, error) {
+	switch r.URL.Query().Get("view") {
+	case "admin":
+		if a.Admin {
+			return a.User, nil
+		}
+	case "personal":
+		if a.Admin {
+			return "personal:" + a.User, nil
+		}
+		return a.User, nil
+	case "":
+		return a.User, nil
+	}
+	return "", os.ErrPermission
+}
+
 func (s *Server) fileAPI(w http.ResponseWriter, r *http.Request, a session) (any, error) {
+	who, err := filePrincipal(r, a)
+	if err != nil {
+		return nil, err
+	}
 	q := r.URL.Query()
 	p := q.Get("path")
 	if p == "" {
@@ -61,16 +85,16 @@ func (s *Server) fileAPI(w http.ResponseWriter, r *http.Request, a session) (any
 	}
 	switch r.URL.Path {
 	case "/api/stat":
-		return s.files.Stat(a.User, p)
+		return s.files.Stat(who, p)
 	case "/api/trash":
 		if q.Get("paged") == "1" {
-			return s.files.BinPage(r.Context(), a.User, q.Get("cursor"), 300)
+			return s.files.BinPage(r.Context(), who, q.Get("cursor"), 300)
 		}
-		return s.files.Bin(a.User)
+		return s.files.Bin(who)
 	case "/api/content":
-		return nil, s.content(w, r, a.User, p, q.Get("inline") == "1", s.sessionFlow(a))
+		return nil, s.content(w, r, who, p, q.Get("inline") == "1", s.sessionFlow(a))
 	case "/api/archive":
-		v, e := s.files.Stat(a.User, p)
+		v, e := s.files.Stat(who, p)
 		if e != nil {
 			return nil, e
 		}
@@ -83,8 +107,8 @@ func (s *Server) fileAPI(w http.ResponseWriter, r *http.Request, a session) (any
 		w.Header().Set("Content-Type", "application/zip")
 		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": v.Name + ".zip"}))
 		dst := downloadBody(w, r, s.sessionFlow(a))
-		e = s.files.Zip(r.Context(), a.User, p, dst)
-		s.audit.record(a.User, ip(r), "打包下载", p, e == nil)
+		e = s.files.Zip(r.Context(), who, p, dst)
+		s.audit.result(a.User, ip(r), "打包下载", p, e)
 		if e != nil {
 			if dst.started {
 				panic(http.ErrAbortHandler)
@@ -99,7 +123,7 @@ func (s *Server) fileAPI(w http.ResponseWriter, r *http.Request, a session) (any
 			return nil, errors.New("请输入有效的文件名片段")
 		}
 		out := []vault.Entry{}
-		e := s.files.Walk(r.Context(), a.User, p, 50000, func(v vault.Entry) error {
+		e := s.files.Walk(r.Context(), who, p, 50000, func(v vault.Entry) error {
 			if strings.Contains(strings.ToLower(v.Name), word) {
 				if len(out) >= 500 {
 					return vault.ErrLimit
@@ -116,13 +140,13 @@ func (s *Server) fileAPI(w http.ResponseWriter, r *http.Request, a session) (any
 	switch r.Method {
 	case "GET":
 		if q.Get("paged") == "1" {
-			return s.files.Page(r.Context(), a.User, p, q.Get("cursor"), 600)
+			return s.files.Page(r.Context(), who, p, q.Get("cursor"), 600)
 		}
-		current, e := s.files.Stat(a.User, p)
+		current, e := s.files.Stat(who, p)
 		if e != nil {
 			return nil, e
 		}
-		items, e := s.files.List(a.User, p)
+		items, e := s.files.List(who, p)
 		return map[string]any{"current": current, "items": items}, e
 	case "PUT":
 		if r.ContentLength > vault.MaxFile {
@@ -131,12 +155,12 @@ func (s *Server) fileAPI(w http.ResponseWriter, r *http.Request, a session) (any
 		authorize := s.sessionFlow(a)
 		tag := q.Get("etag")
 		opts := vault.WriteOptions{ETag: tag, SHA256: q.Get("sha256"), Authorize: authorize}
-		n, e := s.files.Put(r.Context(), a.User, p, uploadBody(w, r, authorize), opts)
+		n, e := s.files.Put(r.Context(), who, p, uploadBody(w, r, authorize), opts)
 		action := "上传文件"
 		if tag != "" {
 			action = "更新文件"
 		}
-		s.audit.record(a.User, ip(r), action, p, e == nil)
+		s.audit.result(a.User, ip(r), action, p, e)
 		return map[string]int64{"bytes": n}, e
 	}
 	var in struct {
@@ -155,15 +179,15 @@ func (s *Server) fileAPI(w http.ResponseWriter, r *http.Request, a session) (any
 	target := in.Path
 	switch in.Action {
 	case "mkdir":
-		e = s.files.Mkdir(a.User, in.Path)
+		e = s.files.Mkdir(who, in.Path)
 	case "move":
-		e = s.files.MoveIf(a.User, in.Path, in.To, in.ETag)
+		e = s.files.MoveIf(who, in.Path, in.To, in.ETag)
 		target += " → " + in.To
 	case "copy":
-		e = s.files.CopyIf(r.Context(), a.User, in.Path, in.To, in.ETag, s.sessionFlow(a))
+		e = s.files.CopyIf(r.Context(), who, in.Path, in.To, in.ETag, s.sessionFlow(a))
 		target += " → " + in.To
 	case "trash":
-		out, e = s.files.TrashIf(a.User, in.Path, in.ETag)
+		out, e = s.files.TrashIf(who, in.Path, in.ETag)
 	case "purge", "restore":
 		if in.Action == "purge" {
 			if in.Confirm != "PURGE" {
@@ -174,14 +198,14 @@ func (s *Server) fileAPI(w http.ResponseWriter, r *http.Request, a session) (any
 			}
 		}
 		target = in.ID
-		e = s.files.Restore(a.User, in.ID, in.Action == "purge")
+		e = s.files.Restore(who, in.ID, in.Action == "purge")
 	case "sha256":
 		var sum string
-		sum, e = s.files.ChecksumIf(r.Context(), a.User, in.Path, in.ETag)
+		sum, e = s.files.ChecksumIf(r.Context(), who, in.Path, in.ETag)
 		out = map[string]string{"sha256": sum}
 	default:
 		return nil, errors.New("无效文件操作")
 	}
-	s.audit.record(a.User, ip(r), "文件 · "+in.Action, target, e == nil)
+	s.audit.result(a.User, ip(r), "文件 · "+in.Action, target, e)
 	return out, e
 }

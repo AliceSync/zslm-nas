@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 if [ "$1" = purge ] && command -v deb-systemd-helper >/dev/null 2>&1; then
-    deb-systemd-helper purge zslm-nas-sftp.service zslm-nas-net.service zslm-nas-link.service zslm-nas-fetch.service zslm-nas.service zslm-nas-agent.service
+    deb-systemd-helper purge zslm-nas-sftp.service zslm-nas-net.service zslm-nas-link.service zslm-nas.service zslm-nas-agent.service
 fi
 if [ -d /run/systemd/system ] && [ "$1" = remove ]; then
     systemctl daemon-reload

@@ -44,6 +44,8 @@ func (c *healthCache) snapshot(ctx context.Context, api host.API) (host.Reply, b
 }
 
 type alert struct {
+	Tab    string `json:"tab,omitempty"`
+	JobID  string `json:"jobId,omitempty"`
 	Level  string `json:"level"`
 	Title  string `json:"title"`
 	Detail string `json:"detail"`
@@ -61,45 +63,43 @@ func (s *Server) notices(ctx context.Context, visible []vault.Entry) []alert {
 	}
 	rows := assess(h, offline, visible, s.pluginStatus(), time.Now(), until, s.demo)
 	rows = append(rows, s.componentAlerts()...)
-	if s.offline.fetchDown.Load() {
-		rows = append(rows, alert{"orange", "下载进程离线", "请检查 zslm-nas-fetch 服务，恢复后可重新提交下载。", "downloads"})
-	}
 	if warning != "" {
-		rows = append(rows, alert{"orange", "HTTPS 证书需要确认", warning, "settings"})
+		rows = append(rows, alert{Level: "orange", Title: "HTTPS 证书需要确认", Detail: warning, App: "system", Tab: "access"})
 	}
 	if s.ports != nil {
 		if warn := s.ports.Status().Warning; warn != "" {
-			rows = append(rows, alert{"orange", "管理入口已调整", warn, "settings"})
+			rows = append(rows, alert{Level: "orange", Title: "管理入口已调整", Detail: warn, App: "system", Tab: "access"})
 		}
 	}
 	if s.managed {
 		rows = s.maintenance.appendTo(rows)
+		rows = s.shareAlerts.appendTo(rows)
 	}
 	if update := s.releases.view(); update.Available {
-		detail := "请在系统管理中查看发行说明。暂未找到包含安装包和校验清单的新版本。"
+		detail := "请在系统设置中查看发行说明。暂未找到包含安装包和校验清单的新版本。"
 		if update.InstallerURL != "" {
-			detail = "可查看 v" + update.Installer + " 的安装包。请在系统管理中查看发行说明，独立核验后再升级。"
+			detail = "可查看 v" + update.Installer + " 的安装包。请在系统设置中查看发行说明，独立核验后再升级。"
 		}
-		rows = append(rows, alert{"blue", "作死Nas " + update.Latest + " 已发布", detail, "system"})
+		rows = append(rows, alert{Level: "blue", Title: "作死Nas " + update.Latest + " 已发布", Detail: detail, App: "system"})
 	} else if update.Problem != "" {
-		rows = append(rows, alert{"orange", "作死Nas 版本检查未完成", update.Problem, "system"})
+		rows = append(rows, alert{Level: "orange", Title: "作死Nas 版本检查未完成", Detail: update.Problem, App: "system"})
 	}
 	if share := s.store.Snapshot().Media; share != nil && !s.demo {
 		if m := s.media.Status(); m.Share != nil && (!m.Running || !m.Discovery || m.Warning != "") {
-			rows = append(rows, alert{"orange", "DLNA 服务异常", "请在文件共享中检查监听地址、发现服务和授权目录。", "shares"})
+			rows = append(rows, alert{Level: "orange", Title: "DLNA 服务异常", Detail: "请在系统设置的共享协议中检查监听地址、发现服务和授权目录。", App: "shares", Tab: "dlna"})
 		}
 	}
-	for id, g := range s.store.Snapshot().Apps {
-		if g.Every > 0 && s.schedules.status(id, g).Result == "error" {
-			rows = append(rows, alert{"orange", "应用 " + id + " 的计划未完成", "请在商店中检查运行成员、权限和最近一次结果。", "market"})
-		}
+	if s.extra != nil {
+		rows = append(rows, s.extra.alerts()...)
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].Level == "red" && rows[j].Level != "red" })
 	return rows
 }
 func assess(h host.Reply, offline bool, visible []vault.Entry, plugins []plugin.Status, now, expiry time.Time, demo bool) []alert {
 	out := []alert{}
-	add := func(level, title, detail, app string) { out = append(out, alert{level, title, detail, app}) }
+	add := func(level, title, detail, app string) {
+		out = append(out, alert{Level: level, Title: title, Detail: detail, App: app})
+	}
 	online := map[string]bool{}
 	for _, v := range visible {
 		online[v.Name] = true
@@ -145,6 +145,8 @@ func assess(h host.Reply, offline bool, visible []vault.Entry, plugins []plugin.
 			switch {
 			case v.Protection != "":
 				add("red", title+" 已进入保护", v.Protection+"。文件服务已暂停，请核对硬件和备份后手动恢复。", "storage")
+			case v.Stage == "offline":
+				continue
 			case v.Stage == "retiring" || v.Stage == "retired":
 				add("red", title+" 正在移除", "若长时间未完成，请核对主机代理日志和残留签名。", "storage")
 			case !md && v.PoolState != "" && v.PoolState != "ONLINE":
@@ -187,7 +189,8 @@ func assess(h host.Reply, offline bool, visible []vault.Entry, plugins []plugin.
 		if !expiry.After(now) {
 			level = "red"
 		}
-		add(level, "检查 HTTPS 证书", "证书有效期至 "+expiry.UTC().Format("2006-01-02 15:04 UTC")+"。请按安装文档更新并重新核对指纹。", "settings")
+		add(level, "检查 HTTPS 证书", "证书有效期至 "+expiry.UTC().Format("2006-01-02 15:04 UTC")+"。请在系统设置核对证书状态和指纹。", "system")
+		out[len(out)-1].Tab = "access"
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Level == "red" && out[j].Level != "red" })
 	return out

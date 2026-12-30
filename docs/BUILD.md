@@ -18,6 +18,8 @@ go version
 
 只编译程序和 Debian 包时使用 Go、dpkg、GNU 基础工具即可。生成源码包不需要 Go。制镜默认启动一台 5 GiB、2 核的临时 QEMU 虚拟机，建议宿主具备 8 GiB 以上可用内存、15 GiB 以上空闲空间和支持稀疏文件的本地文件系统。可读写 `/dev/kvm` 时使用 KVM，否则使用 TCG。
 
+系统盘保留许可证与[终端排障说明](CONSOLE.md)，可用 `cat /usr/share/doc/zslm-nas/README.Debian` 阅读。完整图文手册随安装包的 `help/` 一起提供。
+
 ## 独立构建中继
 
 ```sh
@@ -50,7 +52,7 @@ go version
 
 | 入口 | 产物 |
 | --- | --- |
-| `build.sh` | `zslm-nas`、`gnapp`、Debian 包、安装与检查脚本 |
+| `build.sh` | `zslm-nas`、Debian 包、安装与检查脚本 |
 | `dist.sh installer` | 面向 Debian 13 的离线安装包，含程序、安装脚本、说明和许可证。安装时可能从 Debian 补齐依赖 |
 | `dist.sh full` | 安装包、可启动的图形 ISO 和压缩整盘镜像 |
 | `dist.sh source` | 不含 Git 元数据、构建缓存、测试盘或密钥的项目源码，含工作流和全部构建脚本 |

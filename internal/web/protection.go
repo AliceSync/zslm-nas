@@ -32,7 +32,7 @@ func (s *Server) loginProtection(w http.ResponseWriter, r *http.Request, a sessi
 	switch in.Action {
 	case "configure":
 		state, err := s.guard.Configure(src, in.Policy, in.Revision)
-		s.audit.record(a.User, src, "修改登录防护", "", err == nil)
+		s.audit.result(a.User, src, "修改登录防护", "", err)
 		return state, err
 	case "unblock":
 		state, err := s.guard.Unblock(src, in.Source)
@@ -40,7 +40,7 @@ func (s *Server) loginProtection(w http.ResponseWriter, r *http.Request, a sessi
 			s.auth.reset("login:" + in.Source)
 			s.auth.reset("challenge:" + in.Source)
 		}
-		s.audit.record(a.User, src, "解除登录封禁", in.Source, err == nil)
+		s.audit.result(a.User, src, "解除登录封禁", in.Source, err)
 		return state, err
 	}
 	return nil, os.ErrInvalid

@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/AliceSync/zslm-nas/internal/appliance"
-	"github.com/AliceSync/zslm-nas/internal/market"
+	"github.com/AliceSync/zslm-nas/internal/model"
 )
 
 type API interface {
@@ -18,28 +18,39 @@ type API interface {
 	Console(context.Context, string) (net.Conn, error)
 }
 
+type ExportStatus struct {
+	Installed   bool   `json:"installed"`
+	Running     bool   `json:"running"`
+	Warning     string `json:"warning,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
+}
 type Request struct {
-	Standby *StandbyPolicy     `json:"standby,omitempty"`
-	Health  *HealthPolicy      `json:"health,omitempty"`
-	Market  *market.Request    `json:"market,omitempty"`
-	System  *appliance.Request `json:"system,omitempty"`
-	Op      string             `json:"op"`
-	Name    string             `json:"name,omitempty"`
-	Action  string             `json:"action,omitempty"`
-	Level   string             `json:"level,omitempty"`
-	Disks   []string           `json:"disks,omitempty"`
-	Token   string             `json:"token,omitempty"`
-	Confirm string             `json:"confirm,omitempty"`
-	Owner   string             `json:"owner,omitempty"`
+	Exports  []model.Share      `json:"exports,omitempty"`
+	Hardware *VM                `json:"hardware,omitempty"`
+	Slot     int                `json:"slot,omitempty"`
+	Revision uint64             `json:"revision,omitempty"`
+	Standby  *StandbyPolicy     `json:"standby,omitempty"`
+	Health   *HealthPolicy      `json:"health,omitempty"`
+	System   *appliance.Request `json:"system,omitempty"`
+	Op       string             `json:"op"`
+	Name     string             `json:"name,omitempty"`
+	Action   string             `json:"action,omitempty"`
+	Level    string             `json:"level,omitempty"`
+	Disks    []string           `json:"disks,omitempty"`
+	Token    string             `json:"token,omitempty"`
+	Confirm  string             `json:"confirm,omitempty"`
+	Owner    string             `json:"owner,omitempty"`
 }
 
 type Reply struct {
+	VMNetwork    *VMNetwork                `json:"vmNetwork,omitempty"`
+	Export       *ExportStatus             `json:"export,omitempty"`
+	Found        []FoundPool               `json:"found,omitempty"`
 	SFTP         *SFTPStatus               `json:"sftp,omitempty"`
 	Layouts      map[int][]Layout          `json:"layouts,omitempty"`
 	Maintenance  map[string]Maintenance    `json:"maintenance,omitempty"`
 	DiskControls map[string]DiskControl    `json:"diskControls,omitempty"`
 	Health       *HealthReport             `json:"health,omitempty"`
-	Market       *market.Reply             `json:"market,omitempty"`
 	System       *appliance.Status         `json:"system,omitempty"`
 	Disks        []Disk                    `json:"disks,omitempty"`
 	Arrays       []Array                   `json:"arrays,omitempty"`
@@ -53,6 +64,8 @@ type Reply struct {
 }
 
 type Disk struct {
+	candidate  string   // derived from lsblk in the agent only
+	Reusable   bool     `json:"reusable,omitempty"`
 	ATA        bool     `json:"ata,omitempty"`
 	Rotational bool     `json:"rotational,omitempty"`
 	Name       string   `json:"name"`
@@ -115,18 +128,35 @@ type Service struct {
 	Load        string `json:"load"`
 }
 
+type VMDisk struct {
+	Slot     int    `json:"slot"`
+	Pool     string `json:"pool"`
+	FSID     string `json:"fsid,omitempty"`
+	Size     int    `json:"size"` // GiB
+	Format   string `json:"format"`
+	Bus      string `json:"bus"`
+	Cache    string `json:"cache"`
+	Detached bool   `json:"detached"`
+}
 type VM struct {
-	Name    string `json:"name"`
-	CPUs    int    `json:"cpus"`
-	Memory  int    `json:"memory"` // MiB
-	Disk    int    `json:"disk"`   // GiB
-	SHA256  string `json:"sha256"`
-	Network bool   `json:"network"`
-	UUID    string `json:"uuid,omitempty"`
-	State   string `json:"state,omitempty"`
-	ISO     bool   `json:"iso"`
-	ISOSize int64  `json:"isoSize,omitempty"`
-	Engine  string `json:"engine,omitempty"`
+	Name     string   `json:"name"`
+	CPUs     int      `json:"cpus"`
+	Memory   int      `json:"memory"` // MiB
+	Disks    []VMDisk `json:"disks"`
+	SHA256   string   `json:"sha256"`
+	Network  bool     `json:"network"`
+	NIC      string   `json:"nic"`
+	Video    string   `json:"video"`
+	CPUModel string   `json:"cpuModel"`
+	Tablet   bool     `json:"tablet"`
+	Balloon  bool     `json:"balloon"`
+	RNG      bool     `json:"rng"`
+	UUID     string   `json:"uuid,omitempty"`
+	Revision uint64   `json:"revision"`
+	State    string   `json:"state,omitempty"`
+	ISO      bool     `json:"iso"`
+	ISOSize  int64    `json:"isoSize,omitempty"`
+	Engine   string   `json:"engine,omitempty"`
 }
 type Features struct {
 	Single     bool `json:"single"`

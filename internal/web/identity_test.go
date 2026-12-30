@@ -62,12 +62,15 @@ func TestEnrollmentRecoveryAndRevocation(t *testing.T) {
 	if len(s.store.Snapshot().Users["tester"].Recovery) != 7 {
 		t.Fatal("recovery code not consumed")
 	}
-	tok := account("dav", "")["token"].(string)
+	tok, id := addDAV(t, b, "photo", "/local/tester", "read")
+	b.davLogin = "zs_photo"
 	b.dav = tok
-	b.call(207, "PROPFIND", "/dav/", nil, "Depth", "0")
+	b.call(207, "PROPFIND", "/dav/photo/", nil, "Depth", "0")
 	changed := parse(t, b.call(200, "POST", "/api/account", map[string]string{"action": "password", "newPassword": testPW + " updated"}))
 	b.csrf = changed["session"].(map[string]any)["csrf"].(string)
-	b.call(401, "PROPFIND", "/dav/", nil, "Depth", "0")
+	b.call(207, "PROPFIND", "/dav/photo/", nil, "Depth", "0") // independent credentials
+	editDAV(t, b, "delete", id)
+	b.call(401, "PROPFIND", "/dav/photo/", nil, "Depth", "0")
 	other.call(401, "GET", "/api/overview", nil)
 	b.call(200, "GET", "/api/ping", nil)
 	events := string(b.call(200, "GET", "/api/events", nil))

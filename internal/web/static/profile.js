@@ -2,7 +2,7 @@ import {$,api,admin,demo,state,action,tool,icon,hint,esc,pill,badge,field,select
 import {avatar,setAvatar} from './icons.js'
 
 const kinds={mail:'邮件',bark:'Bark',ntfy:'ntfy',gotify:'Gotify'}
-const labels={security:'登录与安全',app:'应用任务',download:'远程下载',file:'文件变更',storage:'存储与磁盘',update:'更新维护',service:'服务和虚拟机',network:'网络与中继',system:'系统事件'}
+const labels={security:'登录与安全',app:'存储工具',file:'文件变更',storage:'存储与磁盘',update:'更新维护',service:'服务和虚拟机',network:'网络与中继',system:'系统事件'}
 const call=(action,data={})=>api('notifications',{action,...data})
 const codeField=()=>field('邮件验证码','code','','text','required inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="6 位数字"')
 export const sendCode=(purpose,mail)=>call('code',{purpose,mail})
@@ -93,8 +93,8 @@ async function mailbox(m){
 }
 
 async function editChannel(c={},hasMail=false){
- const kind=c.kind||(hasMail?'mail':'bark'),events=c.events||(admin()?['storage','security','update']:['app','download'])
- const options=Object.entries(labels).filter(([e])=>admin()||['security','app','download','file'].includes(e))
+ const kind=c.kind||(hasMail?'mail':'bark'),events=c.events||(admin()?['storage','security','update']:['security','file'])
+ const options=Object.entries(labels).filter(([e])=>admin()||['security','file'].includes(e))
  const body=`<div class="form-grid">${select('渠道类型','kind',kinds,kind,c.id?'disabled':'')}${field('名称','label',c.label||'','text','required maxlength="32" placeholder="我的手机"')}</div>
   <div class="push-service stack"></div>
   <strong>订阅事件</strong>

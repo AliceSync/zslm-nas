@@ -68,3 +68,17 @@ func TestConsoleDuringOutageAndLateNetwork(t *testing.T) {
 		t.Fatal("getty cannot read the banner")
 	}
 }
+
+func TestConsoleLabelCannotChangePrompt(t *testing.T) {
+	v := ConsoleInfo{Name: "海岸 NAS-04", Port: 443, Fingerprint: strings.Repeat("FA", 32)}
+	if !strings.Contains(renderConsole(v, true, nil), v.Name) {
+		t.Fatal("missing device label")
+	}
+	for _, bad := range []string{"foo\\n", "bad\rname", "bad\nname", "bad\u202e", "bad\x1b[31m", "bad%a"} {
+		v.Name = bad
+		got := renderConsole(v, true, nil)
+		if strings.Contains(got, "Device:") || strings.Contains(got, bad) || !strings.Contains(got, v.Fingerprint) {
+			t.Fatal("untrusted label changed prompt")
+		}
+	}
+}

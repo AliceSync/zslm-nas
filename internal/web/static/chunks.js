@@ -12,12 +12,12 @@ const advance=(prefix,sum)=>{
 }
 const mismatch=()=>Error('已上传的部分与所选文件不一致。请选回原文件，或先丢弃暂存内容。')
 
-export async function sendChunks(file,path,progress,setAbort,phase){
+export async function sendChunks(file,path,progress,setAbort,phase,request=api){
  if(!globalThis.crypto?.subtle)throw Error('分块上传需要受信任的 HTTPS 或本机浏览器环境')
  const control=new AbortController()
  const signal=control.signal
  setAbort(()=>control.abort())
- const current=await api('uploads',{action:'begin',path,size:file.size},{signal})
+ const current=await request('uploads',{action:'begin',path,size:file.size},{signal})
  const {id,chunk,size}=current
  if(size!==file.size||current.path!==path||chunk<1||chunk>16*1024*1024||current.offset>size)throw Error('服务端分块参数异常')
  let prefix=new Uint8Array(32),offset=0
@@ -48,7 +48,7 @@ export async function sendChunks(file,path,progress,setAbort,phase){
    check()
    phase('分块校验 · 第 '+(1+offset/chunk)+' / '+Math.ceil(size/chunk)+' 块')
    try{
-    reply=await api(target+'&offset='+offset,block,{method:'PUT',headers,raw:true,signal})
+    reply=await request(target+'&offset='+offset,block,{method:'PUT',headers,raw:true,signal})
     break
    }catch(err){
     check()
@@ -59,7 +59,7 @@ export async function sendChunks(file,path,progress,setAbort,phase){
     await new Promise(resolve=>setTimeout(resolve,500*2**attempt))
     check()
     try{
-     const saved=await api(target,undefined,{signal})
+     const saved=await request(target,undefined,{signal})
      if(saved.offset===offset+block.byteLength){reply=saved;break}
      if(saved.offset!==offset||saved.prefix!==hex(prefix))throw mismatch()
     }catch(problem){

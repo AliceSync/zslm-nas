@@ -1,13 +1,14 @@
-import {$,$$,state,demo,api,icon,tile,esc,action,tool,badge,pill,hint,field,select,check,dialog,view,pre,date,openApp,notice,localDownload} from './core.js'
+import {$,$$,state,demo,api,serverNow,icon,tile,esc,action,tool,badge,pill,hint,field,select,check,dialog,view,date,bytes,openApp,notice,localDownload} from './core.js'
 
+import {sharePane} from './shares.js'
 import {configurePort} from './ports.js'
 import {requestPower} from './reboot.js'
 import {networkPage,networkAction} from './network.js'
 
 const modes={auto:'定时检查并安装更新',notify:'定时检查，由管理员安装',off:'仅手动检查'}
-const tabs={overview:'概览与电源',patch:'系统更新',software:'软件包',drivers:'驱动与固件',proxy:'代理与 DNS',access:'管理入口',ssh:'管理员 SSH'}
-const glyphs={overview:'system',patch:'refresh',software:'list',drivers:'disk',proxy:'wifi',access:'network',ssh:'terminal'}
-const stages={queued:'等待执行',running:'正在处理',ok:'已完成',error:'未完成'}
+const tabs={overview:'概览与电源',patch:'系统更新',software:'软件包',drivers:'驱动与固件',shares:'共享协议',proxy:'代理与 DNS',access:'管理入口',ssh:'管理员 SSH',about:'关于系统'}
+const glyphs={overview:'system',patch:'refresh',software:'list',drivers:'disk',shares:'shares',proxy:'wifi',access:'network',ssh:'terminal',about:'info'}
+const stages={queued:'等待执行',running:'正在处理',ok:'已完成',error:'未完成',stopped:'已停止'}
 const isBusy=d=>['running','queued'].includes(d.report.status)
 const inputKey=value=>field('Ed25519 公钥（可选）','publicKey',value,'text','maxlength="512" placeholder="ssh-ed25519 …" autocomplete="off"')
 const title=(text,right='')=>`<div class="space-between wrap"><h2>${esc(text)}</h2><div class="toolbar">${right}</div></div>`
@@ -40,11 +41,40 @@ function overview(d){
  <div class="line wrap">${action('重启系统','reboot','restart','compact',isBusy(d)?'disabled':'')}${action('关闭系统','poweroff','power','compact',isBusy(d)?'disabled':'')}</div>
  </div>`
 }
+const phaseLabel={index:'签名索引',plan:'依赖计划',resolve:'文件清单',download:'下载',verify:'校验',install:'安装与配置',finish:'检查结果'}
+const jobLabel={daily:'自动维护',driver:'驱动与固件',check:'检查更新',upgrade:'系统更新','package-plan':'软件包预览','package-apply':'软件包安装'}
+function liveReport(r,canStop=true){
+ const active=['queued','running'].includes(r.status)
+ const pc=Number.isFinite(r.percent)?Math.min(100,Math.max(0,r.percent)):null
+ const worker=active?{dpkg:'dpkg 解包与配置',build:'编译与链接',dkms:'DKMS 内核模块',initramfs:'生成启动文件'}[r.worker]:''
+ const cpu=r.cpuMillis>0?'维护服务累计 CPU 用时 '+(r.cpuMillis/1000).toFixed(1)+' 秒':''
+ if(!active&&!cpu&&!r.phase&&!r.details?.length)return ''
+ const activity=r.activity||r.started
+ const gap=Math.max(0,Math.round((serverNow()-Date.parse(activity))/1000))
+ const progress=pc==null?'<progress aria-label="等待软件包管理器报告进度"></progress>':`<div class="line"><progress value="${pc}" max="100" aria-label="当前阶段进度"></progress><b>${pc.toFixed(1)}%</b></div>`
+ const transfer=r.total>0?`${bytes(r.bytes)} / ${bytes(r.total)}`:''
+ const rate=r.phase==='download'&&active?`${bytes(r.rate||0)}/s`:''
+ return `<div class="job-info stack">
+ ${active?progress:''}
+ ${r.phase?`<div class="line wrap">${badge(phaseLabel[r.phase]||r.phase,'gray')}<small>${esc(r.route||'')} ${esc(transfer)} ${esc(rate)}</small></div>`:''}
+ ${worker||cpu?`<div class="line wrap">${worker?badge(worker,'blue'):''}<small>${esc(cpu)}</small></div>`:''}
+ ${active&&r.current&&r.current!==r.message?`<p class="selectable mono">${esc(r.current)}</p>`:''}
+ ${active&&gap>25?hint(`最近 ${gap} 秒未检测到新活动。可能在等待锁、网络或外部程序。请展开执行详情核对。`,'warning'):''}
+ ${canStop&&active&&r.id?action(r.stopping?'正在安全停止…':'强制停止','stopMaintenance','stop','compact danger',r.stopping?'disabled':''):''}
+ </div>
+ ${r.details?.length?`<details class="job-trace"><summary>执行详情 · UTC</summary><pre class="output" tabindex="0" aria-label="维护任务输出">${esc(r.details.join('\n'))}</pre></details>`:''}`
+}
+async function stopMaintenance(id){
+ return dialog('停止维护任务',hint('立即中止下载或检查。若已在安装，将通知 APT 停止并等待 dpkg 安全结束。已安装的内容会保留。请勿关闭电源。','warning'),
+  {ok:'停止此任务',danger:true,submit:()=>api('system',{action:'stop-maintenance',jobId:id,confirm:'STOP'})})
+}
+export {liveReport,stages,jobLabel}
 function packageReport(d){
  const report=d.report,p=report.plan,locked=(!d.trustedSources||isBusy(d)||d.trialId)?'disabled':''
  return `<div class="line wrap">${report.status?badge(stages[report.status]||report.status,report.status==='error'?'red':'blue'):badge('尚未检查','gray')}<small>${date(report.finished||report.started)}</small></div>
  <p class="selectable">${esc(report.message||'从 Debian 发行版、常规更新和安全更新源获取已签名的软件包索引。')}</p>
- ${isBusy(d)?'<progress></progress>':''}
+ ${liveReport(report)}
+ <div>${action('维护记录','jobHistory','log','compact')}</div>
  ${p?`<div class="line wrap">${badge('计划变更 '+p.changes.length+' 项','orange')}<small>有效期至 ${date(p.until)}</small>${action('核对安装计划','review','list','primary compact',locked)}</div>`:''}`
 }
 function software(d){
@@ -53,7 +83,7 @@ function software(d){
  <p>查看已装版本、与初装清单对比，或从 Debian 官方源选择软件包和依赖。</p>
  <div class="toolbar wrap">${action('准备 OpenZFS','zfs','storage','compact',locked)}${action('驱动与固件','tab','disk','compact','data-tab="drivers"')}</div>
  </div><div class="card stack">${title('最近的维护任务')}${packageReport(d)}</div>
- ${hint('系统软件包可以以 root 权限运行。需要限制文件访问的应用请通过应用商店安装。','warning')}`
+ ${hint('系统软件包可以以 root 权限运行。安装前请核对来源、用途和依赖。','warning')}`
 }
 function patch(d,r){
  const report=d.report,locked=(!d.trustedSources||isBusy(d)||d.trialId)?'disabled':''
@@ -88,13 +118,13 @@ function strategyFields(cfg){
   hint('错过维护时间不会在开机时补装。更新可能重启服务，不会自动重启主机。作死Nas 只检查版本。')
 }
 const zfsPackages='linux-headers-amd64 zfs-dkms zfsutils-linux'
-async function packagePreview(d,which){
+async function packagePreview(d,which,preset){
  const selectExisting=which==='selectPackages'
  const list=d.report.pending?.filter(p=>p.from&&/^[a-z0-9][a-z0-9.+-]{0,157}[a-z0-9+]$/.test(p.name))||[]
- const choose=selectExisting?`<div class="stack change-list">${list.map(p=>check(p.name+' · '+p.from+' → '+p.to,'package',false,p.name)).join('')}</div>`:
+ const choose=preset?field('Debian 共享服务组件','names',preset,'text','readonly')+hint('组件安装后，请返回共享协议添加目录授权。'):selectExisting?`<div class="stack change-list">${list.map(p=>check(p.name+' · '+p.from+' → '+p.to,'package',false,p.name)).join('')}</div>`:
   field('Debian 包名（空格或逗号分隔）','names',which==='zfs'?zfsPackages:'','text','required maxlength="4096" placeholder="例如 rsync smartmontools"')+
   `<div class="line wrap">${action('填入 OpenZFS 组件','zfsPreset','storage','compact')}</div>`+
-  hint('OpenZFS 需匹配的内核头文件和 DKMS 模块。启用安全启动时还需在本机核对模块签名。安装完成后请确认模块已加载。')
+  hint('OpenZFS 需匹配的内核头文件和 DKMS 模块。启用安全启动时还需在本机核对模块签名。安装后系统会尝试为当前内核加载模块，结果可在执行详情中查看。')
  return dialog(selectExisting?'选择系统更新':'安装系统软件包',choose+
   hint('每次最多 32 个包。先刷新签名索引并预览变更，确认后才会安装。'),{
   wide:true,ok:'生成预览',ready:form=>{
@@ -107,7 +137,7 @@ async function packagePreview(d,which){
   }})
 }
 async function reviewPackage(p){
- if(!p||Date.now()>=Date.parse(p.until))throw Error('计划已过期，请重新预览')
+ if(!p||serverNow()>=Date.parse(p.until))throw Error('计划已过期，请重新预览')
  return dialog('确认软件包变更',info('所选软件包',p.selection.names.join(' · '))+changes(p.changes)+
   hint('将以系统权限安装所列包和依赖，可能启用或重启服务。安装前会重新核对计划。','warning')+
   check('我已核对所有变更','accept',false,'yes','required'),
@@ -160,6 +190,7 @@ async function packages(){
 function drivers(d){
  const selected=d.settings.drivers||[],locked=(!d.trustedSources||isBusy(d))?'disabled':''
  return `${title('内核、微码和硬件固件',action('自动维护列表','follow','settings','compact'))}
+ <div class="card stack">${title("最近的维护任务")}${packageReport(d)}</div>
  ${hint('硬件匹配来自 CPU 与 PCI 标识，仅供参考。新固件需明确选择，部分固件使用独立许可。已安装的软件包随系统补丁维护。')}
  <div class="card stack">${[...d.drivers].sort((x,y)=>Number(y.match)-Number(x.match)).map(d=>`<div class="line os-driver">
  <div class="grow stack-info"><strong>${esc(d.title)}</strong><small>${esc(d.id)} · ${esc(d.version||'尚未安装')}</small></div>
@@ -185,25 +216,77 @@ function account(d){
  ${action('用户与权限','policy','users')}</div>`
 }
 
+export async function powerAction(act){
+  if(!['reboot','poweroff'].includes(act)||!state.me.managed)return
+  const title=act==='reboot'?'重启系统':'关闭系统'
+  const message='所有连接都会断开，请保存文件并关闭虚拟机。'+(act==='poweroff'?'再次开机可能需要现场按下电源键。':'重启后会在此页提示服务已恢复。')
+  const ok=await dialog(title,hint(message,'warning'),{danger:true,ok:title,submit:()=>requestPower(act,act.toUpperCase())})
+  if(!ok)return
+  if(demo()){notice('演示已完成，未改变主机电源状态');return}
+  if(act==='poweroff'){
+   state.restarting=true
+   view('正在关机',hint('主机已接受关机请求，开机后请重新打开本页登录。'))
+  }
+ }
+ function about(){
+  return `<div class="card stack"><div class="about"><img src="/logo.svg" alt=""><h2>${esc(state.me.systemName)}</h2>
+   <p>作死Nas · v${esc(state.me.version)} · MIT License</p>
+   <p>非盈利组织作死联萌 · zslm.org</p></div>
+   <div class="space-between wrap">${info('系统名称',state.me.systemName)}${action('修改名称','renameDevice','edit','compact')}</div>
+   ${info('操作系统主机名',state.overview?.hostname||'—')}
+   ${info('源代码','github.com/AliceSync/zslm-nas')}</div>
+   ${demo()?hint('演示会话使用临时文件和模拟主机。'):hint('请定期验证独立备份，并将管理端口限制在可信网络内。')}`
+ }
+ async function renameDevice(){
+  const result=await dialog('修改系统名称',field('系统名称','name',state.me.systemName,'text','required maxlength="48"')+
+   hint('支持 1 至 24 个中英文字符、数字、空格、点、下划线和短横线。新绑定的身份验证器将使用此名称。此操作保留操作系统主机名。'),
+   {ok:'保存',submit:x=>api('device',{name:x.name.trim()})})
+  if(!result)return
+  state.me.systemName=result.name
+  if(state.overview)state.overview.host=result.name
+  document.title=result.name
+  $('.device-label').textContent=result.name
+  notice('已修改系统名称')
+ }
+
 export async function appliance(w,params={}){
  let release,data,tab=Object.hasOwn(tabs,params.tab)?params.tab:'overview',seq=0
+ const sharing=sharePane(w,()=>{if(tab==='shares')draw()})
  function draw(){
   if(!state.me.managed){
-   w.html(`<div class="page os-pane">${releaseCard(release)}${hint('当前为独立安装。专用 Debian 13 安装可管理系统更新、SSH 和代理。')}</div>`)
+   w.html(`<div class="page os-pane">${about()}${releaseCard(release)}${hint('当前为独立安装。专用 Debian 13 安装可管理系统更新、SSH 和代理。')}</div>`)
    return
   }
   if(!data)return
-  const panes={overview,patch,software,drivers,proxy:networkPage,access,ssh:account}
+  const scroll=$('.os-pane',w.body)?.scrollTop||0
+  const trace=$('.job-trace',w.body)
+  const focus=trace?.contains(document.activeElement)?document.activeElement.tagName:null
+  const box=trace?.querySelector('pre'),auto=!box||box.scrollHeight-box.scrollTop-box.clientHeight<8
+  const panes={overview,patch,software,drivers,shares:sharing.html,proxy:networkPage,access,ssh:account,about}
   w.html(`<div class="split preferences"><aside class="nav">${Object.entries(tabs).map(([id,v])=>`<button class="${tab===id?'active':''}" data-act="tab" data-tab="${id}" aria-pressed="${tab===id}">${icon(glyphs[id],17)}${v}</button>`).join('')}</aside>
    <div class="page os-pane">
    <div class="space-between"><h2>${tabs[tab]}</h2>${tool('refresh','重新读取','reload')}</div>
    ${demo()?hint('当前为本机演示，设置和安装均不会更改你的操作系统。'):''}
    ${panes[tab](data,release)}
   </div></div>`)
+  const pane=$('.os-pane',w.body),next=$('.job-trace',w.body)
+  if(next&&trace?.open){next.open=true;const log=next.querySelector('pre');if(log)log.scrollTop=auto?log.scrollHeight:box?.scrollTop||0}
+  if(next&&focus)next.querySelector(focus)?.focus({preventScroll:true})
+  if(next){
+   const log=next.querySelector('pre')
+   next.querySelector('summary').addEventListener('click',()=>{
+    if(!next.open)requestAnimationFrame(()=>{
+     if(!next.open||!next.isConnected)return
+     log.scrollTop=log.scrollHeight
+     next.scrollIntoView({block:'nearest'})
+    })
+   })
+  }
+  if(pane)pane.scrollTop=scroll
  }
- const load=async()=>{
+ const load=async(protocol)=>{
   const now=++seq,[d,r]=await Promise.all([state.me.managed?api('system',undefined,{background:true}):null,api('release',undefined,{background:true})])
-  if(now===seq){data=d;release=r;draw()}
+  if(now===seq){data=d;release=r;if(tab==='shares')await sharing.load(protocol);else draw()}
  }
  const apply=d=>{seq++;data=d;draw();notice(d.trialId?'请在 120 秒内确认网络设置':'系统设置已更新')}
  async function settings(which){
@@ -227,16 +310,22 @@ export async function appliance(w,params={}){
   })
   if(result)apply(result)
  }
- w.refresh=load
+ w.refresh=()=>load()
  w.navigate=async p=>{
   if(Object.hasOwn(tabs,p.tab))tab=p.tab
-  await load()
+  await load(p.protocol)
   if(w.closed||p.preset!=='zfs'||!data)return
   if(!data.trustedSources)return notice('请先核对受管 HTTPS 软件源',true)
   if(isBusy(data)||data.trialId)return notice('请在维护任务或网络试用结束后再安装软件包',true)
   return w.act('zfs')
  }
  w.act=async(act,b)=>{
+  if(act==='jobHistory')return openApp('events',{tab:'maintenance',job:data.report.id})
+  if(act==='stopMaintenance'){
+   const id=data.report.id,result=await stopMaintenance(id)
+   if(result&&id===data.report.id){data.report=result.report;seq++;draw();notice('已发出停止请求')}
+   return
+  }
   if(act==='release'){
    b.disabled=true
    try{release=await api('release',{});seq++;draw();notice(release.problem||'已读取作死Nas 版本信息',!!release.problem)}
@@ -248,28 +337,30 @@ export async function appliance(w,params={}){
    if(d){data=d;seq++;draw();notice(act==='review'?'已提交安装任务':'已提交预览任务')}
    return
   }
-  if(act==='tab'){tab=b.dataset.tab;draw();return}
+  if(act==='tab'){
+   tab=b.dataset.tab
+   if(tab==='shares')return sharing.load()
+   draw()
+   $('.os-pane',w.body)?.scrollTo(0,0)
+   return
+  }
+  if(act==='installShare'){
+   const pkg={smb:'samba samba-common-bin',nfs:'nfs-kernel-server',ftp:'vsftpd openssl'}[b.dataset.service]
+   if(!pkg||!data.trustedSources||isBusy(data)||data.trialId)throw Error('请核对受管 HTTPS 软件源并等待其他维护操作完成')
+   const d=await packagePreview(data,'newPackage',pkg)
+   if(d){tab='software';data=d;seq++;draw();notice('已提交共享组件安装预览')}
+   return
+  }
+  if(tab==='shares'&&act!=='reload')return sharing.act(act,b)
   if(act==='ports')return configurePort()
   if(act==='defense')return openApp('policy',{tab:'protection'})
   if(act==='editProxy'||act.startsWith('network-')||act==='remote')return networkAction(act,data,apply)
   if(['strategy','follow'].includes(act))return settings(act)
-  if(['downloads','policy','terminal'].includes(act))return openApp(act)
+  if(['policy','terminal'].includes(act))return openApp(act)
   if(act==='packages')return packages()
   if(act==='check'){data=await api('system',{action:'check'});seq++;draw();return}
-  if(act==='reboot'||act==='poweroff'){
-   const title=act==='reboot'?'重启系统':'关闭系统',phrase=act.toUpperCase()
-   const ok=await dialog(title,
-    hint('所有连接都会断开。请先保存文件，停止下载并关闭虚拟机。系统更新、阵列重建或有写入请求时，系统会拒绝执行。'+(act==='poweroff'?'再次开机可能需要现场按下电源键。':''),'warning')+
-    field('请输入 '+phrase,'confirm','','text','required autocomplete="off"'),{
-     danger:true,ok:title,submit:x=>requestPower(act,x.confirm)
-    })
-   if(ok){
-    if(demo()){notice('演示已完成，未改变主机电源状态');return}
-    if(act==='reboot')return
-    w.html(`<div class="page">${hint('已请求'+title+'。开机后请重新打开本页登录。')}</div>`)
-   }
-   return
-  }
+  if(act==='reboot'||act==='poweroff')return powerAction(act)
+  if(act==='renameDevice'){await renameDevice();draw();return}
   if(act==='public-key'){
    const d=await dialog('SSH 公钥',hint('清空后保存会撤销公钥。不会修改 SSH 密码。')+inputKey(data.publicKey||''),{ok:'保存',submit:x=>api('system',{action:'public-key',publicKey:x.publicKey})})
    if(d)apply(d)
@@ -296,6 +387,13 @@ export async function appliance(w,params={}){
    if(d){data=d;seq++;draw();notice('已提交维护任务')}
   }
  }
- w.repeat(()=>release?.running||data&&(isBusy(data)||data.trialId&&data.trialUntil*1000<Date.now())?load():undefined,6000)
+ w.repeat(async()=>{
+  if(release?.running||data?.trialId&&data.trialUntil*1000<serverNow())return load()
+  if(!data||!isBusy(data))return
+  const version=seq,r=await api('system?view=progress',undefined,{background:true})
+  if(w.closed||version!==seq)return
+  if(!['running','queued'].includes(r.status)){await load();return}
+  if(JSON.stringify(data.report)!==JSON.stringify(r)){data.report=r;draw()}
+ },3000)
  await w.navigate(params)
 }

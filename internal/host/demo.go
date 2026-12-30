@@ -17,14 +17,16 @@ import (
 	"time"
 
 	"github.com/AliceSync/zslm-nas/internal/appliance"
-	"github.com/AliceSync/zslm-nas/internal/market"
+	"github.com/AliceSync/zslm-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 type Demo struct {
+	vmNet       VMNetwork
+	exports     map[string]bool
 	sftpEnabled bool
 	standby     map[string]StandbyPolicy
 	health      HealthReport
-	market      *market.Manager
 	system      appliance.Demo
 	mu          sync.Mutex
 	base        string
@@ -38,7 +40,7 @@ type Demo struct {
 }
 
 func NewDemo(base string) *Demo {
-	d := &Demo{health: HealthReport{Policy: defaultHealth()}, base: base, market: market.New(filepath.Join(base, ".zslmnas-apps"), true).WithVolumes(func(name string) (*os.File, error) { return openAppRoot(base, name, true) })}
+	d := &Demo{health: HealthReport{Policy: defaultHealth()}, base: base}
 	for i, name := range []string{"sda", "sdb", "sdc", "sdd", "sde", "sdf"} {
 		disk := Disk{ATA: true, Rotational: true, Name: name, Model: "ZSLM Archive 4T", Bus: "sata", Size: 4000787030016, Device: fmt.Sprintf("8:%d", 16*i), Sequence: fmt.Sprint(i + 1), Serial: fmt.Sprintf("DEMO-4028-%02d", i+1), Sector: 512}
 		if i < 2 {
@@ -55,15 +57,52 @@ func NewDemo(base string) *Demo {
 	}
 	d.units[2].Active = "inactive"
 	d.units[2].Enabled = "disabled"
-	d.vms = []VM{{Name: "debian-lab", CPUs: 2, Memory: 2048, Disk: 32, State: "shut off", Engine: "qemu"}}
+	guest, _, _ := (VM{Engine: "qemu", State: "shut off"}).configure(VM{Name: "debian-lab", CPUs: 2, Memory: 2048, Disks: []VMDisk{{Size: 32}}, Tablet: true}, true)
+	d.vmNet = VMNetwork{UUID: newID(), Bridge: "virbr0", Subnet: "192.168.122.0/24", Token: newID()}
+	d.vms = []VM{guest}
 	return d
 }
 
 func (d *Demo) Do(ctx context.Context, r Request) (Reply, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if slices.Contains([]string{"unmount", "delete", "delete-plan", "destroy", "destroy-plan"}, r.Op) {
+		for _, v := range d.vms {
+			if e := guestUses(v, r.Name); e != nil {
+				return Reply{}, e
+			}
+		}
+	}
 	f := &Features{Single: true, ZFS: true, ZFSTools: true, ZFSModule: true, RAID: true, SMART: true, Libvirt: true}
 	switch r.Op {
+	case "exports":
+		if !model.NativeShare(r.Name) {
+			return Reply{}, os.ErrPermission
+		}
+		if d.exports == nil {
+			d.exports = map[string]bool{}
+		}
+		switch r.Action {
+		case "password":
+			if r.Name == "ftp" {
+				return Reply{Text: "$6$" + secure.Random(8) + "$" + secure.Random(43)}, nil
+			}
+			if r.Name != "smb" {
+				return Reply{}, os.ErrPermission
+			}
+			return Reply{Text: secure.Random(16)}, nil
+		case "status":
+		case "stop":
+			d.exports[r.Name] = false
+		case "apply":
+			if e := model.ValidateShares(r.Exports); e != nil {
+				return Reply{}, e
+			}
+			d.exports[r.Name] = len(r.Exports) > 0
+		default:
+			return Reply{}, os.ErrPermission
+		}
+		return Reply{Export: &ExportStatus{Installed: true, Running: d.exports[r.Name]}}, nil
 	case "sftp":
 		switch r.Action {
 		case "enable":
@@ -80,12 +119,6 @@ func (d *Demo) Do(ctx context.Context, r Request) (Reply, error) {
 			return Reply{}, nil
 		}
 		return Reply{}, os.ErrPermission
-	case "market":
-		if r.Market == nil {
-			return Reply{}, os.ErrPermission
-		}
-		st, e := d.market.Do(ctx, *r.Market)
-		return Reply{Market: &st}, e
 	case "appliance":
 		if r.System == nil {
 			return Reply{}, os.ErrPermission
@@ -216,17 +249,38 @@ func (d *Demo) Do(ctx context.Context, r Request) (Reply, error) {
 		}
 		d.volumes = append(d.volumes, vol)
 		return Reply{}, nil
-	case "delete-plan", "delete":
+	case "discover":
+		return Reply{}, nil
+	case "mount", "unmount":
+		i := slices.IndexFunc(d.volumes, func(v Volume) bool { return v.Name == r.Name })
+		if i < 0 || !volumeName.MatchString(r.Name) || r.Name == "local" {
+			return Reply{}, errPlan
+		}
+		v := &d.volumes[i]
+		p := filepath.Join(d.base, r.Name)
+		alt := filepath.Join(d.base, ".zslmnas-offline-"+r.Name)
+		if r.Op == "unmount" && v.Mounted {
+			if err := os.Rename(p, alt); err != nil {
+				return Reply{}, err
+			}
+			v.Mounted, v.Stage = false, "offline"
+		} else if r.Op == "mount" && !v.Mounted && v.Stage == "offline" {
+			if err := os.Rename(alt, p); err != nil {
+				return Reply{}, err
+			}
+			v.Mounted, v.Stage = true, "ready"
+		} else {
+			return Reply{}, errPlan
+		}
+		return Reply{}, nil
+	case "delete-plan", "delete", "destroy-plan", "destroy":
 		index := slices.IndexFunc(d.volumes, func(v Volume) bool { return v.Name == r.Name })
 		if index < 0 || !volumeName.MatchString(r.Name) || r.Name == "local" {
 			return Reply{}, errPlan
 		}
 		v := d.volumes[index]
-		if used, err := d.market.UsesVolume(r.Name); err != nil || used {
-			return Reply{}, errors.New("请先迁出此卷上的应用数据")
-		}
 		dir := filepath.Join(d.base, r.Name)
-		if err := emptyContents(dir); err != nil {
+		if err := emptyContents(dir); err != nil && r.Op != "destroy" && r.Op != "destroy-plan" {
 			return Reply{}, err
 		}
 		plan, err := d.removals.authorize(time.Now(), r, v, v.Disks, dir)
@@ -254,6 +308,9 @@ func (d *Demo) Do(ctx context.Context, r Request) (Reply, error) {
 	case "services":
 		return Reply{Services: slices.Clone(d.units)}, nil
 	case "service", "logs":
+		if r.Op == "logs" && (slices.Contains(logUnits, r.Name) || r.Name == "kernel") {
+			return Reply{Text: "离线演示 · " + r.Name + " · 暂无真实服务日志"}, nil
+		}
 		for i, s := range d.units {
 			if s.Name != r.Name {
 				continue
@@ -273,6 +330,24 @@ func (d *Demo) Do(ctx context.Context, r Request) (Reply, error) {
 			}
 			return Reply{}, nil
 		}
+	case "vm-network":
+		n := d.vmNet
+		n.Ports = 0
+		for _, v := range d.vms {
+			if v.Network && v.State != "shut off" {
+				n.Ports++
+			}
+		}
+		if r.Action != "" {
+			next, _, err := n.change(r)
+			if err != nil {
+				return Reply{}, err
+			}
+			next.Token = newID()
+			d.vmNet = next
+			n = next
+		}
+		return Reply{VMNetwork: &n}, nil
 	case "vms":
 		return Reply{VMs: slices.Clone(d.vms), Features: f}, nil
 	case "vm":
@@ -280,12 +355,40 @@ func (d *Demo) Do(ctx context.Context, r Request) (Reply, error) {
 			if v.Name != r.Name {
 				continue
 			}
+			if r.Action != "configure" && (r.Token != v.UUID || r.Revision != v.Revision) {
+				return Reply{}, errPlan
+			}
 			switch r.Action {
 			case "start", "reboot":
+				if v.Network && !d.vmNet.Active {
+					return Reply{}, errors.New("请先启动虚拟网络")
+				}
 				d.vms[i].State = "running"
 			case "shutdown", "destroy":
 				d.vms[i].State = "shut off"
+			case "configure":
+				if r.Hardware == nil || v.State != "shut off" {
+					return Reply{}, errPlan
+				}
+				next, _, e := v.configure(*r.Hardware, false)
+				if e != nil {
+					return Reply{}, e
+				}
+				if e = d.demoStorage(next); e != nil {
+					return Reply{}, e
+				}
+				d.vms[i] = next
+			case "delete-disk":
+				if v.State != "shut off" {
+					return Reply{}, errPlan
+				}
+				next, _, e := v.dropDisk(r)
+				if e != nil {
+					return Reply{}, e
+				}
+				d.vms[i] = next
 			case "eject":
+				d.vms[i].Revision++
 				d.vms[i].ISO = false
 			case "delete":
 				if r.Confirm != "DELETE "+v.Name || v.State != "shut off" {
@@ -300,10 +403,26 @@ func (d *Demo) Do(ctx context.Context, r Request) (Reply, error) {
 	}
 	return Reply{}, errors.New("演示模式不支持此操作")
 }
+func (d *Demo) demoStorage(v VM) error {
+	if v.Network && !d.vmNet.Active {
+		return errors.New("请先启动虚拟网络")
+	}
+	for _, disk := range v.Disks {
+		if disk.Pool != "local" && !slices.ContainsFunc(d.volumes, func(p Volume) bool { return p.Mounted && p.Name == disk.Pool }) {
+			return errors.New("目标池未挂载")
+		}
+	}
+	return nil
+}
 func (d *Demo) Install(_ context.Context, v VM, iso io.Reader) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if e := validVM(v); e != nil {
+	var e error
+	v, _, e = (VM{Engine: "qemu"}).configure(v, true)
+	if e != nil {
+		return e
+	}
+	if e = d.demoStorage(v); e != nil {
 		return e
 	}
 	for _, vm := range d.vms {
@@ -316,7 +435,7 @@ func (d *Demo) Install(_ context.Context, v VM, iso io.Reader) error {
 		return e
 	}
 	defer os.RemoveAll(temp)
-	if e = saveISO(filepath.Join(temp, "boot.iso"), iso, strings.ToLower(v.SHA256), v.ISOSize); e != nil {
+	if v.SHA256, e = saveISO(filepath.Join(temp, "boot.iso"), iso, strings.ToLower(v.SHA256), v.ISOSize); e != nil {
 		return e
 	}
 	v.Engine = "qemu"

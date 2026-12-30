@@ -90,7 +90,7 @@ func (f *fileSession) finish(id string, commit bool) error {
 		h.pipe.CloseWithError(context.Canceled)
 	}
 	err := <-h.committed
-	f.app.audit.record(f.who, "sftp", "SFTP 新增文件", h.path, err == nil)
+	f.app.audit.result(f.who, "sftp", "SFTP 新增文件", h.path, err)
 	return err
 }
 func (f *fileSession) abort() {
@@ -160,7 +160,7 @@ func (f *fileSession) call(ctx context.Context, r sftp.Request) (sftp.Reply, err
 				return out, vault.ErrBusy
 			}
 			e = s.files.MkdirAuthorized(f.who, p, f.active)
-			s.audit.record(f.who, "sftp", "SFTP 新建目录", p, e == nil)
+			s.audit.result(f.who, "sftp", "SFTP 新建目录", p, e)
 			return out, e
 		}
 		if r.Op == "create" {

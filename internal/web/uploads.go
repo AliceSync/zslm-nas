@@ -10,13 +10,21 @@ import (
 )
 
 func (s *Server) uploadAPI(w http.ResponseWriter, r *http.Request, a session) (any, error) {
+	who, err := filePrincipal(r, a)
+	if err != nil {
+		return nil, err
+	}
+	owner := a.ID
+	if who != a.User {
+		owner += ".personal"
+	}
 	q := r.URL.Query()
 	switch r.Method {
 	case http.MethodGet:
 		if id := q.Get("id"); id != "" {
-			return s.uploads.Get(a.ID, id)
+			return s.uploads.Get(owner, id)
 		}
-		return s.uploads.List(a.ID), nil
+		return s.uploads.List(owner), nil
 	case http.MethodPost:
 		var in struct {
 			Action string `json:"action"`
@@ -32,12 +40,12 @@ func (s *Server) uploadAPI(w http.ResponseWriter, r *http.Request, a session) (a
 			if !model.Clean(in.Path) {
 				return nil, vault.ErrPath
 			}
-			p, e := s.uploads.Begin(a.ID, a.User, in.Path, in.Size)
-			s.audit.record(a.User, ip(r), "分块上传", in.Path, e == nil)
+			p, e := s.uploads.Begin(owner, who, in.Path, in.Size)
+			s.audit.result(a.User, ip(r), "分块上传", in.Path, e)
 			return p, e
 		case "cancel":
-			p, e := s.uploads.Cancel(a.ID, in.ID)
-			s.audit.record(a.User, ip(r), "取消分块上传", p, e == nil)
+			p, e := s.uploads.Cancel(owner, in.ID)
+			s.audit.result(a.User, ip(r), "取消分块上传", p, e)
 			return success, e
 		}
 	case http.MethodPut:
@@ -49,8 +57,14 @@ func (s *Server) uploadAPI(w http.ResponseWriter, r *http.Request, a session) (a
 			return nil, vault.ErrLimit
 		}
 		current := s.sessionFlow(a)
-		p, e := s.uploads.Append(r.Context(), a.ID, q.Get("id"), offset, r.ContentLength, r.Header.Get("X-Upload-Prefix"), r.Header.Get("X-Chunk-SHA256"), uploadBody(w, r, current), current)
-		if e == nil && p.SHA256 != "" {
+		p, e := s.uploads.Append(r.Context(), owner, q.Get("id"), offset, r.ContentLength, r.Header.Get("X-Upload-Prefix"), r.Header.Get("X-Chunk-SHA256"), uploadBody(w, r, current), current)
+		if e != nil {
+			// Never write upload identifiers or content digests to the journal.
+			// A cancelled or foreign handle must not reveal the owner's path.
+			if current, lookup := s.uploads.Get(owner, q.Get("id")); lookup == nil {
+				s.audit.result(a.User, ip(r), "写入上传分块", current.Path, e)
+			}
+		} else if p.SHA256 != "" {
 			s.audit.record(a.User, ip(r), "完成分块上传", p.Path, true)
 		}
 		return p, e

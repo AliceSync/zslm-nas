@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"errors"
 	"os"
 
 	"github.com/AliceSync/zslm-nas/internal/model"
@@ -9,13 +10,22 @@ import (
 // Keep the policy snapshot and the namespace stable through the host's
 // final identity check. Open descriptors still prevent an ordinary unmount.
 func (fs *FS) RemoveVolume(name string, fn func() error) error {
+	return fs.ChangeVolume(name, true, fn)
+}
+
+// An offline volume keeps its policies. A destructive operation must not
+// leave grants that would be inherited by a new volume of the same name.
+func (fs *FS) ChangeVolume(name string, destroying bool, fn func() error) error {
 	if name == "local" || !model.Name(name) {
 		return os.ErrPermission
 	}
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	path := "/" + name
-	if fs.store.Snapshot().Pinned(path) {
+	if fs.store.Snapshot().ShareUnder(path) {
+		return errors.New("请先撤销此池的网络目录共享")
+	}
+	if destroying && fs.store.Snapshot().Pinned(path) {
 		return ErrPolicy
 	}
 	if len(fs.purging) != 0 {
@@ -24,6 +34,7 @@ func (fs *FS) RemoveVolume(name string, fn func() error) error {
 	if err := fn(); err != nil {
 		return err
 	}
+	fs.quotas = nil
 	fs.invalidate(path)
 	return nil
 }

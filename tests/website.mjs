@@ -77,7 +77,7 @@ export async function checkWebsite(root,{send,js,click,until,resize,has}){
   try{
     await send('url',{url:page('index')})
     await layout()
-    for(const name of ['storage','system','profile','notifications','store'])await gallery(name)
+    for(const name of ['storage','system','progress','profile','notifications','sharing','homes','events','hardware'])await gallery(name)
     await gallery('linux-guest')
     await gallery('cloud-remote')
     await gallery('cloud-network')

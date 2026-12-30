@@ -21,6 +21,8 @@ gofmt -l cmd internal examples gnapp cloud tools/lab
 RACE=1 ./scripts/check.sh
 ```
 
+默认构建排除暂停的应用中心和下载中心。离线脚本检查 NAS 的 Go 依赖图，禁止引入 `internal/market`、`internal/appsvc` 和 `internal/transfer`。如需单独运行原型测试，在加载 `scripts/offline.sh` 后使用 `go test -tags nasprototype ./internal/web`。`scripts/check.sh` 已覆盖这两种配置。
+
 额外的中继弱网测试约需 60 秒。它让本机代理单向停止回包，检查心跳超时、访客断开和重新连接。可选的 ARM64 测试需要本机已有经核验的 `qemu-aarch64`。
 
 ```sh
@@ -56,10 +58,11 @@ BROWSER_BINARY=/usr/bin/chromium DRIVER_PORT=9515 DESKTOP=1 ./scripts/check.sh
 | `cloud/scripts`、`cloud/packaging` | 独立中继构建、发布、安装与卸载 |
 | `internal/appliance`、`internal/netcfg` | 受管系统账户、补丁、驱动、网络和电源 |
 | `internal/notify`、`internal/ports` | 个人收件箱与投递、HTTPS 端口试用与回滚 |
+| `internal/sharing`、`internal/sftp` | 局域网服务配置、独立凭据、设备网关 |
 | `internal/media` | DLNA 发现、内容目录和只读传输 |
-| `gnapp`、`cmd/gnapp`、`examples/wordcount` | [安装包格式与 SDK](docs/APPLICATIONS.md)、签名工具与示例 |
-| `internal/market`、`internal/appsvc` | 信任登记、版本历史、用户数据及隔离应用 |
-| `internal/plugin`、`internal/transfer`、`internal/console` | 工作进程与代理、下载、SSH 和图形会话 |
+| `gnapp`、`cmd/gnapp`、`examples/wordcount` | [暂停的扩展原型](docs/APPLICATIONS.md)、签名工具与示例 |
+| `internal/market`、`internal/appsvc` | 暂停的扩展开发包，保留离线测试 |
+| `internal/plugin`、`internal/transfer`、`internal/console` | 存储工具、暂停的下载原型、SSH 和图形会话 |
 | `cmd/installer`、`installer` | 图形向导、磁盘选择、网络、只读引导环境 |
 | `tools/lab`、`tools/ci`、`website` | 制镜虚拟机、测试监视器、发行流程、官网 |
 | `packaging`、`scripts`、`tests` | Debian 安装与隔离、离线检查、浏览器验收 |
@@ -70,7 +73,7 @@ BROWSER_BINARY=/usr/bin/chromium DRIVER_PORT=9515 DESKTOP=1 ./scripts/check.sh
 - 文件能力必须覆盖用户、组、显式拒绝、不可浏览祖先、设备令牌和插件路径。验证并发撤权、链接、挂载、无空间、写入失败、重试与中断残留。批量处理需限制资源。
 - 存储变更必须有隔离的正反例，覆盖身份不明、盘名变化、降级、重复确认和交互中断。数据完整性优先于自动恢复。不要在开发机上调用真实的组阵、格式化或挂载操作。
 - 更改持久化格式时写明备份、迁移和失败时的退出策略。更新部署脚本时验证新装、升级、手动停服后升级、卸载重装和保留数据。参照 [Debian 维护脚本说明](https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html)。
-- 涉及受管系统时在独立虚拟机中测试，核对首次启动凭据唯一性、首次注册、个人 SSH 登录、禁用管理员、更新失败和重装。应用变更须核对未信任密钥、旧版本、撤销和跨账户数据隔离。
+- 涉及受管系统时在独立虚拟机中测试，核对首次启动凭据唯一性、首次注册、个人 SSH 登录、禁用管理员、更新失败和重装。共享变更须覆盖目录隔离、撤权、异常重启、客户端实测与卸载后文件保留。
 - 变更说明包括目标、风险、测试环境与结果、未测条件。截图和日志必须脱敏。不要提交生成的包、镜像、状态文件、密钥或测试缓存。
 
 ## 复现发行包

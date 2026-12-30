@@ -3,6 +3,8 @@ package web
 import (
 	"context"
 	"errors"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/AliceSync/zslm-nas/internal/host"
@@ -36,5 +38,41 @@ func TestReservedLoginDoesNotClaimSystem(t *testing.T) {
 	}
 	if len(s.store.Snapshot().Users) != 1 {
 		t.Fatal("saved reserved name")
+	}
+}
+
+type lateAgent struct {
+	*host.Demo
+	probes, writes atomic.Int32
+}
+
+func (m *lateAgent) Do(ctx context.Context, r host.Request) (host.Reply, error) {
+	if r.System != nil {
+		switch r.System.Action {
+		case "check-new":
+			if m.probes.Add(1) < 3 {
+				return host.Reply{}, host.ErrUnavailable
+			}
+		case "activate":
+			m.writes.Add(1)
+		}
+	}
+	return m.Demo.Do(ctx, r)
+}
+
+func TestSetupWhileAgentStarting(t *testing.T) {
+	s, _, b := fixture(t, false)
+	s.managed = true
+	agent := &lateAgent{Demo: new(host.Demo)}
+	s.host = agent
+	b.call(200, "POST", "/api/setup", credential{User: "early", Password: testPW})
+	b.call(409, "POST", "/api/setup", credential{User: "another", Password: testPW})
+	if agent.probes.Load() != 3 || agent.writes.Load() != 1 || len(s.store.Snapshot().Users) != 1 {
+		t.Fatalf("unexpected name check or activation count: %d/%d", agent.probes.Load(), agent.writes.Load())
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if !errors.Is(s.checkAccount(httptest.NewRequestWithContext(ctx, "POST", "/api/setup", nil), "early", false), context.Canceled) {
+		t.Fatal("cancelled check retried")
 	}
 }

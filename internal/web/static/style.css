@@ -4,6 +4,7 @@
 @import url("/protection.css");
 @import url("/theme.css");
 @import url("/storage.css");
+@import url("/widget.css");
 :root {
  --blue:#176ddd; --blue2:#196be0; --blue-bg:#e8f3ff; --ink:#1c304b; --text:#405775; --muted:#74869e;
  --line:#dfe8f1; --green:#13a882; --red:#d94c56; --orange:#dd8632;

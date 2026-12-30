@@ -144,7 +144,7 @@ func (m *Engine) selectedAction(ctx context.Context, p *PackagePlan) ([]string, 
 		return nil, nil, err
 	}
 	if len(changes) == 0 {
-		return nil, nil, errors.New("没有需要安装或升级的软件包")
+		return action, nil, nil
 	}
 	if len(changes) > maxChanges {
 		return nil, nil, errors.New("软件包计划超过 512 项，请分批处理")

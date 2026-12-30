@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/pem"
 	"errors"
+	"html"
 	"io"
 	"net"
 	"net/http"
@@ -284,7 +285,7 @@ func (s *Server) checkRemote(w http.ResponseWriter, r *http.Request, l *remote) 
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cross-Origin-Resource-Policy", "cross-origin")
-		io.WriteString(w, landing)
+		io.WriteString(w, strings.ReplaceAll(landing, "作死Nas", html.EscapeString(s.store.Snapshot().DeviceName())))
 		return false
 	}
 	return true

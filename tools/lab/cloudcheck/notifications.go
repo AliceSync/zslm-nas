@@ -1,7 +1,7 @@
 package main
 
 // This fixture only runs inside the offline, disposable QEMU guest. Every
-// SMTP, push and download connection must traverse its authenticated proxy.
+// SMTP, push and APT connection must traverse its authenticated proxy.
 // The proxy routes the single synthetic destination to loopback listeners.
 import (
 	"crypto/tls"
@@ -22,7 +22,8 @@ import (
 )
 
 const notices = "/api/notifications"
-const delivered = "作死Nas · 下载完成"
+const testSystemName = "晴湾服务器"
+const delivered = testSystemName + " · 上传完成"
 
 type alerts struct {
 	mailbox, key string
@@ -87,7 +88,7 @@ func (f *fixture) push(w http.ResponseWriter, r *http.Request) {
 	require(p["title"] == delivered && !strings.Contains(fmt.Sprint(p), samplePath), "unexpected push content")
 	switch r.URL.Path {
 	case "/push":
-		require(p["device_key"] == f.key+"bark" && p["group"] == "zslm-nas", "invalid Bark push")
+		require(p["device_key"] == f.key+"bark" && p["group"] == testSystemName, "invalid Bark push")
 		f.posts <- "bark"
 	case "/message":
 		require(r.Header.Get("X-Gotify-Key") == f.key+"gotify" && p["message"] != nil, "invalid Gotify push")
@@ -114,7 +115,7 @@ func (f *fixture) subscribe(lan *client) {
 	lan.call(notices, input, 200)
 	lan.call(notices, input, 400)
 	for _, kind := range []string{"mail", "ntfy", "gotify", "bark"} {
-		c := object{"kind": kind, "label": kind, "enabled": true, "events": []string{"download"}}
+		c := object{"kind": kind, "label": kind, "enabled": true, "events": []string{"file"}}
 		if kind != "mail" {
 			c["url"] = "https://" + fileHost
 			c["token"] = f.key + kind
@@ -139,7 +140,7 @@ func (f *fixture) awaitNotifications(lan *client) {
 		case kind := <-f.posts:
 			seen[kind] = true
 		case <-alarm:
-			require(false, "download did not reach all mail and push channels")
+			require(false, "file event did not reach all mail and push channels")
 		}
 	}
 	until := time.Now().Add(30 * time.Second)
@@ -154,7 +155,7 @@ func (f *fixture) awaitNotifications(lan *client) {
 		require(time.Now().Before(until), "missing push receipt")
 		time.Sleep(time.Second)
 	}
-	fmt.Println("OK verified download triggered SMTP, ntfy, Gotify and Bark on the mandatory proxy")
+	fmt.Println("OK verified upload triggered SMTP, ntfy, Gotify and Bark on the mandatory proxy")
 }
 
 func (f *fixture) secondStep(lan *client, login object, pin string) {

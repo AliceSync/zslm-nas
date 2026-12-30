@@ -1,0 +1,36 @@
+[Unit]
+Description=ZSLM NAS scoped NFSv4 exports
+Requires=proc-fs-nfsd.mount
+After=proc-fs-nfsd.mount
+BindsTo=zslm-nas.service zslm-nas-agent.service
+After=zslm-nas.service zslm-nas-agent.service network.target
+ConditionPathExists=/etc/zslm-nas/appliance
+
+[Service]
+Type=exec
+TimeoutStartSec=25s
+TimeoutStopSec=20s
+KillMode=control-group
+Restart=no
+LimitCORE=0
+LimitNOFILE=4096
+UMask=0077
+TasksMax=128
+MemoryMax=384M
+CPUQuota=150%
+# Each process sees the same private export table. Never reload or flush
+# the host's /etc/exports. The agent requires exclusive use of nfsd.
+PrivateMounts=yes
+BindReadOnlyPaths=/run/zslm-nas-exports/nfs/box/etc/exports:/etc/exports
+BindReadOnlyPaths=/run/zslm-nas-exports/nfs/box/etc/nfs.conf:/etc/nfs.conf
+BindPaths=/run/zslm-nas-exports/nfs/box/var/lib/nfs:/var/lib/nfs
+TemporaryFileSystem=/etc/exports.d:ro /etc/nfs.conf.d:ro
+NoNewPrivileges=yes
+ProtectHome=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+ExecStartPre=/usr/sbin/exportfs -r
+ExecStartPre=/usr/sbin/rpc.nfsd
+ExecStart=/usr/sbin/rpc.mountd --foreground --no-nfs-version 2 --no-nfs-version 3 --no-udp --no-tcp --cache-use-ipaddr --log-auth
+ExecStopPost=/usr/sbin/rpc.nfsd 0
+ExecStopPost=/usr/sbin/exportfs -au
+ExecStopPost=/usr/sbin/exportfs -f

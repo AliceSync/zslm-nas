@@ -119,7 +119,7 @@ func file(name string) string { b, e := os.ReadFile(name); must(e); return strin
 
 // Fetch only our inert fixture. APT keeps its real system proxy policy and
 // checks the temporary origin certificate and digest. No repo is added.
-func (f *fixture) checkDownloads(lan *client) {
+func (f *fixture) checkData(lan *client) {
 	dir, err := os.MkdirTemp("", "zslm-nas-apt-")
 	must(err)
 	defer os.RemoveAll(dir)
@@ -134,30 +134,27 @@ func (f *fixture) checkDownloads(lan *client) {
 	}
 	require(f.apt.Load() == 1 && file(dest) == aptContent, "APT fixture or proxy not used")
 	fmt.Println("OK apt-helper fetched local data using system proxy settings, verified TLS and SHA-256")
-	task := lan.call("/api/downloads", object{"action": "add", "threads": 4, "sha256": secure.Digest(f.sample), "url": "https://" + fileHost + "/sample.bin", "path": samplePath}, 200)
-	end := time.Now().Add(90 * time.Second)
-	for {
-		r := lan.request("/api/downloads", nil)
-		var tasks []object
-		err = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&tasks)
-		r.Body.Close()
-		must(err)
-		require(r.StatusCode == 200 && len(tasks) == 1 && tasks[0]["id"] == task["id"], "unexpected test task")
-		info := tasks[0]
-		if info["status"] == "complete" {
-			require(info["proxied"] == true && info["connections"] == float64(4) && f.ranges.Load() == 5, "unexpected parallel proxy transfer")
-			break
-		}
-		require(info["status"] == "waiting" || info["status"] == "running", fmt.Sprintf("download did not complete: %v", info["error"]))
-		require(time.Now().Before(end), "parallel download timeout")
-		time.Sleep(300 * time.Millisecond)
+	// The core build has no external application or download queue. Upload
+	// the multipart fixture as an administrator and check its event delivery.
+	for _, endpoint := range []string{"downloads", "store", "app-data"} {
+		lan.call("/api/"+endpoint, nil, 404)
 	}
+	req, err := http.NewRequest("PUT", lan.base+"/api/files?path="+samplePath, strings.NewReader(f.sample))
+	must(err)
+	req.Header.Set("X-ZSLM-NAS", "1")
+	req.Header.Set("Origin", lan.base)
+	req.Header.Set("Content-Type", "application/octet-stream")
+	req.Header.Set("X-CSRF-Token", lan.csrf)
+	res, err := lan.http.Do(req)
+	must(err)
+	res.Body.Close()
+	require(res.StatusCode == 200, "NAS upload failed")
 	r := lan.request("/api/content?path="+samplePath, nil)
 	defer r.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(r.Body, int64(len(f.sample))+1))
 	must(err)
-	require(r.StatusCode == 200 && string(data) == f.sample, "downloaded file mismatch")
-	fmt.Println("OK authenticated proxy, four download workers, five HTTPS ranges, SHA-256 and exact NAS readback")
+	require(r.StatusCode == 200 && string(data) == f.sample, "uploaded file mismatch")
+	fmt.Println("OK inactive extensions, authenticated upload and exact NAS readback")
 }
 
 func main() {
@@ -189,7 +186,7 @@ func main() {
 	policy := object{"dns": "doh", "resolvers": []string{"https://dns.zslmnas.test:19451/dns-query"},
 		"hosts": object{"dns.zslmnas.test": []string{"127.0.0.1"}, "proxy.zslmnas.test": []string{"127.0.0.1"}, "mapped.zslmnas.test": []string{"192.0.2.55"}},
 		"user":  "lab", "password": f.password, "required": true, "dohProxy": true}
-	settings := object{"proxy": "http://proxy.zslmnas.test:19452", "network": policy, "useSystem": true}
+	settings := object{"proxy": "http://proxy.zslmnas.test:19452", "network": policy}
 	network := func(action string, settings object, trial any) object {
 		v := object{"action": action}
 		if settings != nil {
@@ -223,8 +220,10 @@ func main() {
 	require(f.doh.Load() > 0 && f.answers.Load() > 0, "DoH did not traverse authenticated proxy")
 	network("network-keep", nil, tx["trialId"])
 	fmt.Println("OK OS resolver, fixed records, HTTPS DNS via authenticated proxy, APT adapter and credentials")
+	lan.call("/api/device", object{"name": testSystemName}, 200)
+	require(lan.call("/api/session", nil, 200)["systemName"] == testSystemName, "name not saved")
 	f.subscribe(lan)
-	f.checkDownloads(lan)
+	f.checkData(lan)
 	f.awaitNotifications(lan)
 	password := secure.Random(24)
 	mgmt := func(payload object) object {
@@ -283,6 +282,9 @@ func main() {
 	session := user.call("/api/login", login, 200)
 	require(session["remote"] == true, "expected a remote login")
 	user.call("/api/remote", nil, 403)
+	for _, route := range []string{"/api/shares?protocol=webdav", "/api/media", "/api/sftp"} {
+		user.call(route, nil, 403)
+	}
 	user.call("/api/overview", nil, 200)
 	req, e := http.NewRequest("GET", user.base+"/api/content?path="+samplePath, nil)
 	must(e)
@@ -296,7 +298,7 @@ func main() {
 	reply.Body.Close()
 	must(e)
 	require(reply.StatusCode == 206 && string(part) == f.sample[boundary-16:boundary+16] && tunnels == f.links.Load(), "remote range or tunnel mismatch")
-	fmt.Println("OK remote Range read across download boundaries after NAS login on the same tunnel")
+	fmt.Println("OK remote Range read across content boundaries after NAS login on the same tunnel")
 	mgmt(object{"action": "revoke", "id": id, "token": pair["token"].(string)[:16]})
 	waitFor("blocked")
 	lan.call("/api/overview", nil, 200)
@@ -313,7 +315,7 @@ func main() {
 	fmt.Println("OK original resolver and mappings restored")
 	// Exercise the real watchdog, with no shortened timeout or wall-clock change.
 	// Let an unconfirmed, isolated mapping expire without administrator action.
-	pendingTrial := network("network", object{"useSystem": true, "network": object{"hosts": object{"trial.zslmnas.test": []string{"192.0.2.88"}}}}, nil)
+	pendingTrial := network("network", object{"network": object{"hosts": object{"trial.zslmnas.test": []string{"192.0.2.88"}}}}, nil)
 	require(pendingTrial["trialId"] != nil && strings.Contains(file("/etc/hosts"), "trial.zslmnas.test"), "missing unconfirmed mapping")
 	fmt.Println("Waiting for 120-second network policy rollback")
 	stop := time.Now().Add(155 * time.Second)

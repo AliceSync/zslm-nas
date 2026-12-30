@@ -11,15 +11,15 @@ import (
 
 // SFTPDevice stores a public-key fingerprint, never a login secret. A key
 // identifies one share across the whole appliance, even after disabling it.
-type SFTPDevice DAVToken
+type SFTPDevice Device
 
-func (d SFTPDevice) Active(now time.Time) bool { return DAVToken(d).Active(now) }
+func (d SFTPDevice) Active(now time.Time) bool { return Device(d).Active(now) }
 func validSFTP(devices []SFTPDevice) bool {
 	if len(devices) > MaxDevices {
 		return false
 	}
 	for i, t := range devices {
-		if !DAVToken(t).validDevice() || t.Root == "/" || (t.Mode != "read" && t.Mode != "add") {
+		if !Device(t).validDevice() || t.Root == "/" || (t.Mode != "read" && t.Mode != "add") {
 			return false
 		}
 		for _, old := range devices[:i] {

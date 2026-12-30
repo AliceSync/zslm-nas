@@ -20,8 +20,6 @@ root=$stage/package
 version=$(./scripts/version.sh)
 [ -n "$version" ]
 go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o "$stage/zslm-nas" ./cmd/zslm-nas
-go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o "$stage/gnapp" ./cmd/gnapp
-install -Dm755 "$stage/gnapp" "$root/usr/bin/gnapp"
 install -Dm755 "$stage/zslm-nas" "$root/usr/bin/zslm-nas"
 docs=$root/usr/share/doc/zslm-nas
 install -dm755 "$docs" "$root/usr/lib/zslm-nas"
@@ -33,11 +31,12 @@ install -dm755 "$docs" "$root/usr/lib/zslm-nas"
 install -m644 packaging/sftp.conf "$root/usr/lib/zslm-nas/sftp.conf"
 install -m644 packaging/tty1.conf "$root/usr/lib/zslm-nas/getty.conf"
 install -m755 scripts/preflight.sh "$root/usr/lib/zslm-nas/preflight"
-for doc in README.md LICENSE SECURITY.md CONTRIBUTING.md website/README.md cloud/README.md packaging/GO-LICENSE scripts/install.sh scripts/make-image.sh scripts/preflight.sh docs/*.md docs/images/*.png; do
-    install -Dm644 "$doc" "$docs/$doc"
-done
+# Keep one terminal-readable recovery guide on the appliance. The offline
+# installer and source archives carry the full illustrated documentation.
+install -m644 docs/CONSOLE.md "$docs/README.Debian"
 for unit in packaging/*.service packaging/*.socket packaging/*.slice packaging/*.timer; do
     [ -f "$unit" ] || continue
+    case "$unit" in packaging/zslm-nas-fetch.service|packaging/zslm-nas-app@.*|packaging/zslmnasapps.slice) continue;; esac
     install -Dm644 "$unit" "$root/usr/lib/systemd/system/$(basename "$unit")"
 done
 jail=$root/usr/lib/zslm-nas/empty
@@ -57,8 +56,7 @@ find "$root" -print0 | xargs -0 touch --no-dereference --date="@$SOURCE_DATE_EPO
 deb=zslm-nas_${version}_${GOARCH}.deb
 dpkg-deb --build --root-owner-group -Zxz -z6 --threads-max=1 "$root" "$out/$deb"
 install -m755 "$stage/zslm-nas" "$out/zslm-nas"
-install -m755 "$stage/gnapp" "$out/gnapp"
 install -m755 scripts/install.sh scripts/make-image.sh scripts/preflight.sh "$out/"
 cd "$out"
-sha256sum "$deb" zslm-nas gnapp install.sh make-image.sh preflight.sh >SHA256SUMS
+sha256sum "$deb" zslm-nas install.sh make-image.sh preflight.sh >SHA256SUMS
 cat SHA256SUMS

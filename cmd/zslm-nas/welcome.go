@@ -14,7 +14,7 @@ import (
 // Record only public facts, never a credential or the private key. The
 // runtime record lives exactly as long as the Web systemd unit. The last
 // known record survives a restart even if the next Web launch fails.
-func publishLogin(ctx context.Context, tls *secure.WebTLS, port func() int, changes <-chan struct{}) {
+func publishLogin(ctx context.Context, tls *secure.WebTLS, port func() int, name func() string, changes <-chan struct{}) {
 	tick := time.NewTicker(10 * time.Second)
 	defer tick.Stop()
 	var saved, live host.ConsoleInfo
@@ -25,7 +25,7 @@ func publishLogin(ctx context.Context, tls *secure.WebTLS, port func() int, chan
 	var failed bool
 	for {
 		_, err := os.Stat(filepath.Join(state, "policy.json.initialized"))
-		next := host.ConsoleInfo{Port: port(), Fingerprint: tls.Status().Fingerprint, Setup: os.IsNotExist(err)}
+		next := host.ConsoleInfo{Name: name(), Port: port(), Fingerprint: tls.Status().Fingerprint, Setup: os.IsNotExist(err)}
 		var issue error
 		if live != next {
 			if err := secure.Save(host.LiveConsole, next); err == nil {

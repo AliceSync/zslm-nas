@@ -1,3 +1,5 @@
+//go:build nasprototype
+
 package web
 
 import (
@@ -13,22 +15,14 @@ import (
 	"time"
 
 	"github.com/AliceSync/zslm-nas/gnapp"
-	"github.com/AliceSync/zslm-nas/internal/host"
 	"github.com/AliceSync/zslm-nas/internal/market"
 	"github.com/AliceSync/zslm-nas/internal/model"
 	"github.com/AliceSync/zslm-nas/internal/secure"
 	"github.com/AliceSync/zslm-nas/internal/vault"
 )
 
-func (s *Server) market(ctx context.Context, v market.Request) (market.Reply, error) {
-	out, e := s.host.Do(ctx, host.Request{Op: "market", Market: &v})
-	if e != nil {
-		return market.Reply{}, e
-	}
-	if out.Market == nil {
-		return market.Reply{}, errors.New("应用服务未就绪")
-	}
-	return *out.Market, nil
+func (s *labComponent) market(ctx context.Context, v market.Request) (market.Reply, error) {
+	return s.catalog.Do(ctx, v)
 }
 
 type storeInfo struct {
@@ -41,7 +35,7 @@ type storeInfo struct {
 	Revision  uint64                    `json:"revision"`
 }
 
-func (s *Server) storeInfo(ctx context.Context, a session) (storeInfo, error) {
+func (s *labComponent) storeInfo(ctx context.Context, a session) (storeInfo, error) {
 	list, e := s.market(ctx, market.Request{Action: "list"})
 	if e != nil {
 		return storeInfo{}, e
@@ -113,7 +107,7 @@ type storeChange struct {
 	Revision uint64          `json:"revision"`
 }
 
-func (s *Server) bundle(ctx context.Context, in storeChange, a session) (any, error) {
+func (s *labComponent) bundle(ctx context.Context, in storeChange, a session) (any, error) {
 	if !strings.HasSuffix(in.Path, ".gnapp") {
 		return nil, errors.New("请选择 .gnapp 文件")
 	}
@@ -139,14 +133,13 @@ func (s *Server) bundle(ctx context.Context, in storeChange, a session) (any, er
 		}
 		return map[string]any{"package": manifest, "fingerprint": gnapp.Fingerprint(manifest.Key), "digest": gnapp.Hash(b)}, nil
 	}
-	importer, ok := s.host.(host.Importer)
-	if !ok || !secure.Hex(in.Digest, 32) {
+	if !secure.Hex(in.Digest, 32) {
 		return nil, os.ErrPermission
 	}
-	_, e = importer.ImportPackage(ctx, in.Digest, f)
+	_, e = s.catalog.Import(f, in.Digest)
 	return success, e
 }
-func (s *Server) grant(ctx context.Context, in storeChange, a session) error {
+func (s *labComponent) grant(ctx context.Context, in storeChange, a session) error {
 	data, e := s.storeInfo(ctx, a)
 	if e != nil {
 		return e
@@ -201,10 +194,10 @@ func (s *Server) grant(ctx context.Context, in storeChange, a session) error {
 		return nil
 	})
 }
-func (s *Server) storeAPI(w http.ResponseWriter, r *http.Request, a session) (result any, err error) {
+func (s *labComponent) storeAPI(w http.ResponseWriter, r *http.Request, a session) (result any, err error) {
 	if r.Method == "GET" {
-		s.marketMu.RLock()
-		defer s.marketMu.RUnlock()
+		s.volumeMu.RLock()
+		defer s.volumeMu.RUnlock()
 		return s.storeInfo(r.Context(), a)
 	}
 	if !a.Admin {
@@ -219,8 +212,8 @@ func (s *Server) storeAPI(w http.ResponseWriter, r *http.Request, a session) (re
 			return nil, e
 		}
 	}
-	s.marketMu.Lock()
-	defer s.marketMu.Unlock()
+	s.volumeMu.Lock()
+	defer s.volumeMu.Unlock()
 	if _, ok := s.valid(a.ID, false); !ok {
 		return nil, errExpired
 	}
@@ -289,13 +282,13 @@ type appAction struct {
 	Output   string `json:"output"`
 }
 
-func (s *Server) runApp(w http.ResponseWriter, r *http.Request, a session) (result any, err error) {
+func (s *labComponent) runApp(w http.ResponseWriter, r *http.Request, a session) (result any, err error) {
 	var in appAction
 	if e := input(w, r, &in); e != nil {
 		return nil, e
 	}
-	s.marketMu.RLock()
-	defer s.marketMu.RUnlock()
+	s.volumeMu.RLock()
+	defer s.volumeMu.RUnlock()
 	state := s.store.Snapshot()
 	if !state.AppAllowed(a.User, in.ID, in.Digest) {
 		return nil, os.ErrPermission

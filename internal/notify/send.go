@@ -26,12 +26,21 @@ var ErrDelivery = errors.New("推送失败，请检查服务地址、证书、�
 var ErrMail = errors.New("邮件发送失败，请检查 SMTP 地址、加密方式、授权密码和发件人")
 
 type Sender struct {
+	Name    func() string
 	Network func(context.Context) (netcfg.Profile, error)
 	// Isolated transports for package tests. Production always uses DialService.
 	dial  func(context.Context, string, bool) (net.Conn, error)
 	roots *x509.CertPool
 }
 
+func (s Sender) name() string {
+	if s.Name != nil {
+		if n := s.Name(); clean(n, 72) && n != "" {
+			return n
+		}
+	}
+	return "作死Nas"
+}
 func (s Sender) connect(ctx context.Context, addr string, lan bool) (net.Conn, error) {
 	if s.dial != nil {
 		return s.dial(ctx, addr, lan)
@@ -48,6 +57,7 @@ func (s Sender) connect(ctx context.Context, addr string, lan bool) (net.Conn, e
 func (s Sender) Deliver(ctx context.Context, m Mail, c Channel, title, body string) error {
 	ctx, cancel := context.WithTimeout(ctx, 22*time.Second)
 	defer cancel()
+	title = strings.Replace(title, "作死Nas · ", s.name()+" · ", 1)
 	if !clean(title, 240) || !clean(body, 1024) {
 		return ErrDelivery
 	}
@@ -76,7 +86,7 @@ func (s Sender) push(ctx context.Context, c Channel, title, body string) error {
 		endpoint += "/push"
 		data["body"] = body
 		data["device_key"] = c.Token
-		data["group"] = "zslm-nas"
+		data["group"] = s.name()
 	case "gotify":
 		endpoint += "/message"
 		data["message"] = body
@@ -240,7 +250,7 @@ func (s Sender) mail(ctx context.Context, m Mail, title, body string) error {
 		return err
 	}
 	encoded := base64.StdEncoding.EncodeToString([]byte(body))
-	_, err = fmt.Fprintf(w, "Date: %s\r\nMessage-ID: <%s@zslm-nas.local>\r\nFrom: %s <%s>\r\nTo: <%s>\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n", time.Now().Format(time.RFC1123Z), secure.Random(16), mime.QEncoding.Encode("UTF-8", "作死Nas"), m.From, m.Email, mime.QEncoding.Encode("UTF-8", title))
+	_, err = fmt.Fprintf(w, "Date: %s\r\nMessage-ID: <%s@zslm-nas.local>\r\nFrom: %s <%s>\r\nTo: <%s>\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n", time.Now().Format(time.RFC1123Z), secure.Random(16), mime.QEncoding.Encode("UTF-8", s.name()), m.From, m.Email, mime.QEncoding.Encode("UTF-8", title))
 	if err != nil {
 		return err
 	}

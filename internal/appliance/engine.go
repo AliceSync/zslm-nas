@@ -36,17 +36,15 @@ func Enabled() bool {
 }
 
 type Settings struct {
-	Schedule      Schedule       `json:"schedule"`
-	Network       netcfg.Profile `json:"network,omitempty"`
-	Mode          string         `json:"mode"`
-	Proxy         string         `json:"proxy"`
-	DownloadProxy string         `json:"downloadProxy"`
-	UseSystem     bool           `json:"useSystem"`
-	Drivers       []string       `json:"drivers"`
+	Schedule Schedule       `json:"schedule"`
+	Network  netcfg.Profile `json:"network,omitempty"`
+	Mode     string         `json:"mode"`
+	Proxy    string         `json:"proxy"`
+	Drivers  []string       `json:"drivers"`
 }
 
 func Default() Settings {
-	return Settings{Schedule: defaultSchedule(), Mode: "auto", UseSystem: true, Drivers: []string{}}
+	return Settings{Schedule: defaultSchedule(), Mode: "auto", Drivers: []string{}}
 }
 func (s Settings) Normalized() (Settings, error) {
 	if s.Mode != "auto" && s.Mode != "notify" && s.Mode != "off" {
@@ -68,15 +66,6 @@ func (s Settings) Normalized() (Settings, error) {
 	}
 	profile.Proxy = ""
 	s.Network = profile
-	if s.DownloadProxy, err = netcfg.Proxy(s.DownloadProxy); err != nil {
-		return s, err
-	}
-	if s.UseSystem {
-		s.DownloadProxy = ""
-	}
-	if s.Network.Required && s.Download() == "" {
-		return s, errors.New("强制代理时下载中心不可直连")
-	}
 	if err = validDrivers(s.Drivers); err != nil {
 		return s, err
 	}
@@ -87,14 +76,9 @@ func (s Settings) NetworkProfile() netcfg.Profile {
 	p.Proxy = s.Proxy
 	return p
 }
-func (s Settings) Download() string {
-	if s.UseSystem {
-		return s.Proxy
-	}
-	return s.DownloadProxy
-}
 
 type Request struct {
+	JobID     string    `json:"jobId,omitempty"`
 	Selection Selection `json:"selection"`
 	PlanID    string    `json:"planId,omitempty"`
 	Owner     string    `json:"owner,omitempty"`
@@ -107,6 +91,7 @@ type Request struct {
 	Driver    string    `json:"driver,omitempty"`
 }
 type Status struct {
+	History         []Report   `json:"history,omitempty"`
 	Clock           string     `json:"clock,omitempty"`
 	TrialID         string     `json:"trialId,omitempty"`
 	TrialUntil      int64      `json:"trialUntil,omitempty"`
@@ -157,7 +142,13 @@ func (b *sink) Write(p []byte) (int, error) {
 func execute(ctx context.Context, timeout time.Duration, in io.Reader, cmd string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	c := exec.CommandContext(ctx, cmd, args...)
+	p, _ := ctx.Value(progressKey{}).(*aptProgress)
+	var c *exec.Cmd
+	if cmd == aptGet && p != nil {
+		c = exec.Command(cmd, args...)
+	} else {
+		c = exec.CommandContext(ctx, cmd, args...)
+	}
 	c.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C", "LC_ALL=C", "HOME=/root", "DEBIAN_FRONTEND=noninteractive", "APT_LISTCHANGES_FRONTEND=none", "NEEDRESTART_MODE=l", "SYSTEMD_PAGER="}
 	c.Stdin = in
 	out := &sink{limit: 8 << 20}
@@ -165,6 +156,9 @@ func execute(ctx context.Context, timeout time.Duration, in io.Reader, cmd strin
 	c.Stdout = out
 	c.Stderr = se
 	c.WaitDelay = 3 * time.Second
+	if cmd == aptGet && p != nil {
+		return p.run(ctx, c, out, se)
+	}
 	e := c.Run()
 	if ctx.Err() != nil {
 		return "", ctx.Err()
@@ -215,6 +209,18 @@ func (m *Engine) Do(ctx context.Context, r Request) (Status, error) {
 	switch r.Action {
 	case "check-new", "check-promotion":
 		return out, m.preflight(ctx, r.User, r.Action == "check-promotion")
+	case "stop-maintenance":
+		report, e := m.stopJob(ctx, r.JobID)
+		out.Report = report
+		return out, e
+	case "progress":
+		report, e := m.currentReport(ctx)
+		out.Report = report
+		return out, e
+	case "history":
+		history, e := m.reports()
+		out.History = history
+		return out, e
 	case "packages":
 		list, e := m.inventory(ctx)
 		out.Inventory = list

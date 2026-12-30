@@ -5,7 +5,10 @@ package otpqr
 import (
 	"fmt"
 	"math/bits"
+	"net/url"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/AliceSync/zslm-nas/internal/secure"
 )
@@ -18,6 +21,29 @@ func NAS(label, secret string) string {
 		return ""
 	}
 	return render("ZSLM-NAS", label, secret)
+}
+
+// Named keeps the same device-qualified account while encoding a UTF-8
+// issuer for both fields. The returned side includes the quiet zone.
+func Named(issuer, label, secret string) (string, int) {
+	user, tag, tagged := strings.Cut(label, "@")
+	if !plain(user) || len(user) > 31 || tagged && !secure.Hex(strings.ToLower(tag), 4) || !secure.ValidSecret(secret) || issuer == "" || len(issuer) > 72 || !utf8.ValidString(issuer) {
+		return "", 0
+	}
+	for _, r := range issuer {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune(" ._-", r) {
+			return "", 0
+		}
+	}
+	encoded := url.PathEscape(issuer)
+	payload := "otpauth://totp/" + encoded + ":" + label + "?secret=" + secret + "&issuer=" + encoded
+	for _, f := range formats {
+		if len(payload)+f.header() <= f.capacity() {
+			img := makeSymbol(payload, f)
+			return img.path(), len(img) + 8
+		}
+	}
+	return "", 0
 }
 
 func Server(host, secret string) string {
@@ -52,17 +78,28 @@ func render(issuer, label, secret string) string {
 	return symbol(payload).path()
 }
 
-// QR Model 2, version 7, level M, one byte-mode segment. All four
-// Reed-Solomon blocks are equal-sized. There are no remainder bits.
-const (
-	width     = 45
-	blocks    = 4
-	body      = 31
-	checks    = 18
-	dataBytes = blocks * body
-	total     = blocks * (body + checks)
-)
+// QR Model 2 level M. Short blocks are interleaved before long blocks.
+type format struct {
+	version, short, body, long, checks int
+	centres                            []int
+}
 
+var formats = []format{
+	{7, 4, 31, 0, 18, []int{6, 22, 38}},
+	{12, 6, 36, 2, 22, []int{6, 32, 58}},
+	{18, 9, 43, 4, 26, []int{6, 30, 56, 82}},
+}
+
+const dataBytes = 4 * 31
+const total = 4 * (31 + 18)
+
+func (f format) capacity() int { return (f.short+f.long)*f.body + f.long }
+func (f format) header() int {
+	if f.version < 10 {
+		return 2
+	}
+	return 3
+}
 func multiply(a, b byte) byte {
 	var result byte
 	for ; b != 0; b >>= 1 {
@@ -78,47 +115,71 @@ func multiply(a, b byte) byte {
 	return result
 }
 
-func words(s string) [total]byte {
-	var data [dataBytes]byte
-	data[0] = 0x40 | byte(len(s)>>4)
-	data[1] = byte(len(s) << 4)
-	for i := 0; i < len(s); i++ {
-		data[i+1] |= s[i] >> 4
-		data[i+2] = s[i] << 4
+func (f format) words(s string) []byte {
+	data := make([]byte, f.capacity())
+	head := f.header()
+	data[0] = 0x40 | byte(len(s)>>((head-2)*8+4))
+	if head == 3 {
+		data[1] = byte(len(s) >> 4)
 	}
-	// Four zero terminator bits finish the last byte.
-	for i, pad := len(s)+2, byte(0xec); i < len(data); i++ {
+	data[head-1] = byte(len(s) << 4)
+	for i := range len(s) {
+		data[i+head-1] |= s[i] >> 4
+		data[i+head] = s[i] << 4
+	}
+	for i, pad := len(s)+head, byte(0xec); i < len(data); i++ {
 		data[i] = pad
 		pad ^= 0xec ^ 0x11
 	}
-	poly := [checks + 1]byte{1}
+	poly := make([]byte, f.checks+1)
+	poly[0] = 1
 	root := byte(1)
-	for i := 1; i <= checks; i++ {
+	for i := 1; i <= f.checks; i++ {
 		for j := i; j > 0; j-- {
 			poly[j] ^= multiply(poly[j-1], root)
 		}
 		root = multiply(root, 2)
 	}
-	var out [total]byte
+	blocks := f.short + f.long
+	out := make([]byte, len(data)+blocks*f.checks)
+	pos := 0
 	for i := range blocks {
-		var parity [checks]byte
-		for j, v := range data[i*body : (i+1)*body] {
-			out[j*blocks+i] = v
+		parity := make([]byte, f.checks)
+		n := f.body
+		if i >= f.short {
+			n++
+		}
+		for j, v := range data[pos : pos+n] {
+			dst := j*blocks + i
+			if j == f.body {
+				dst -= f.short
+			}
+			out[dst] = v
 			lead := parity[0] ^ v
-			copy(parity[:], parity[1:])
-			parity[checks-1] = 0
+			copy(parity, parity[1:])
+			parity[f.checks-1] = 0
 			for k := range parity {
 				parity[k] ^= multiply(poly[k+1], lead)
 			}
 		}
+		pos += n
 		for j, v := range parity {
-			out[dataBytes+j*blocks+i] = v
+			out[len(data)+j*blocks+i] = v
 		}
 	}
 	return out
 }
 
-type grid [width][width]bool
+type grid [][]bool
+
+func newGrid(width int) grid {
+	g := make(grid, width)
+	for i := range g {
+		g[i] = make([]bool, width)
+	}
+	return g
+}
+
 type pattern struct{ dark, fixed grid }
 
 func (p *pattern) mark(x, y int, dark bool) {
@@ -133,7 +194,10 @@ func abs(x int) int {
 }
 
 // Fixed patterns and BCH fields, with coordinates measured from the top left.
-func (p *pattern) layout() {
+func (p *pattern) layout() { p.init(formats[0]) }
+func (p *pattern) init(f format) {
+	width := 17 + 4*f.version
+	p.dark, p.fixed = newGrid(width), newGrid(width)
 	for i := range width {
 		p.mark(i, 6, i%2 == 0)
 		p.mark(6, i, i%2 == 0)
@@ -147,14 +211,19 @@ func (p *pattern) layout() {
 			}
 		}
 	}
-	for _, centre := range [][2]int{{22, 6}, {6, 22}, {22, 22}, {38, 22}, {22, 38}, {38, 38}} {
-		for y := -2; y <= 2; y++ {
-			for x := -2; x <= 2; x++ {
-				p.mark(centre[0]+x, centre[1]+y, max(abs(x), abs(y)) != 1)
+	for _, cx := range f.centres {
+		for _, cy := range f.centres {
+			if cx == 6 && (cy == 6 || cy == width-7) || cy == 6 && cx == width-7 {
+				continue
+			}
+			for y := -2; y <= 2; y++ {
+				for x := -2; x <= 2; x++ {
+					p.mark(cx+x, cy+y, max(abs(x), abs(y)) != 1)
+				}
 			}
 		}
 	}
-	version := bch(7, 0x1f25)
+	version := bch(f.version, 0x1f25)
 	for i := range 18 {
 		x, y := width-11+i%3, i/3
 		dark := version&(1<<i) != 0
@@ -173,6 +242,7 @@ func bch(v, poly int) int {
 	return head | tail
 }
 func (p *pattern) format(mask int) {
+	width := len(p.dark)
 	value := bch(mask, 0x537) ^ 0x5412 // Level M is encoded by 00.
 	for i := range 15 {
 		dark := value&(1<<i) != 0
@@ -215,10 +285,12 @@ func invert(mask, x, y int) bool {
 		return ((x+y)%2+(x*y)%3)%2 == 0
 	}
 }
-func symbol(s string) grid {
+func symbol(s string) grid { return makeSymbol(s, formats[0]) }
+func makeSymbol(s string, f format) grid {
 	var base pattern
-	base.layout()
-	input := words(s)
+	base.init(f)
+	width := len(base.dark)
+	input := f.words(s)
 	idx := 0
 	up := true
 	for col := width - 1; col > 0; col -= 2 {
@@ -232,7 +304,7 @@ func symbol(s string) grid {
 			}
 			for x := col; x >= col-1; x-- {
 				if !base.fixed[y][x] {
-					base.dark[y][x] = input[idx/8]&(128>>(idx%8)) != 0
+					base.dark[y][x] = idx < len(input)*8 && input[idx/8]&(128>>(idx%8)) != 0
 					idx++
 				}
 			}
@@ -242,7 +314,10 @@ func symbol(s string) grid {
 	var best grid
 	low := int(^uint(0) >> 1)
 	for mask := range 8 {
-		m := base
+		m := pattern{dark: newGrid(width), fixed: base.fixed}
+		for i := range m.dark {
+			copy(m.dark[i], base.dark[i])
+		}
 		m.format(mask)
 		for y := range width {
 			for x := range width {
@@ -259,7 +334,8 @@ func symbol(s string) grid {
 }
 
 // Penalize runs, 2x2 regions, finder-like stripes and color imbalance.
-func (g *grid) score() int {
+func (g grid) score() int {
+	width := len(g)
 	dark, cost := 0, 0
 	for i := range width {
 		for j := range width {
@@ -302,13 +378,14 @@ func (g *grid) score() int {
 			}
 		}
 	}
-	const size = width * width
+	size := width * width
 	return cost + abs(20*dark-10*size)/size*10
 }
 
-// Return only the path attribute, never markup. The SVG viewBox is 53x53
+// Return only the path attribute, never markup. Use the returned SVG side
 // including the four-module quiet zone. No input text enters the attribute.
 func (g grid) path() string {
+	width := len(g)
 	var b strings.Builder
 	for y, row := range g {
 		for x := 0; x < width; {

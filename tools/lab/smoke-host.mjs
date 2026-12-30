@@ -10,28 +10,26 @@ import {chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mk
 import {createServer} from 'node:net'
 import {dirname, resolve} from 'node:path'
 import {setTimeout as wait} from 'node:timers/promises'
-import {connect} from 'node:tls'
+import {browser, certificate, webdriver} from './browser-session.mjs'
 import {fileURLToPath} from 'node:url'
 
 const [mode, source, digest, target, isoDigest] = process.argv.slice(2)
+const raw = source?.endsWith('.img')
 const withVM = mode === '--vm'
 const entry = mode === '--entry'
 assert(process.platform === 'linux' && process.getuid() !== 0, 'run as an ordinary Linux user')
 assert(((process.argv.length === 6 && (mode === '--raid1' || entry)) ||
   (process.argv.length === 7 && withVM && /^[a-f0-9]{64}$/.test(isoDigest))) &&
-  source.endsWith('.img.xz') && /^[a-f0-9]{64}$/.test(digest),
-  'usage: node tools/lab/smoke-host.mjs --entry|--raid1|--vm RELEASE.img.xz SHA256 NEW_LAB [ISO_SHA256]')
+  (raw || source.endsWith('.img.xz')) && /^[a-f0-9]{64}$/.test(digest),
+  'usage: node tools/lab/smoke-host.mjs --entry|--raid1|--vm RELEASE.img[.xz] SHA256 NEW_LAB [ISO_SHA256]')
 // Match qemu.sh. Never let the resource-saving option weaken the empty
 // disk and exact-size checks on both sides of the guest boundary.
 const dataSize = mode === '--raid1' ? process.env.ZSLMNAS_VM_DATA_GIB || '20' : '20'
 assert(/^([2-9]|1[0-9]|20)$/.test(dataSize),'ZSLMNAS_VM_DATA_GIB must be 2..20')
 const dataBytes = Number(dataSize)*2**30
-assert(lstatSync(source).isFile(), 'expected a regular compressed image')
+assert(lstatSync(source).isFile(), 'expected a regular image file')
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const version = execFileSync(root+'scripts/version.sh', {encoding:'utf8'}).trim()
-const binary = process.env.BROWSER_BINARY || '/usr/bin/chromium'
-const driver = Number(process.env.DRIVER_PORT || 9515)
-assert(Number.isInteger(driver) && driver >= 1024 && driver < 65536)
 const host = '127.0.0.1'
 const lab = resolve(target)
 assert(!lab.includes(',') && !/^\/(dev|proc|sys)(\/|$)/.test(lab))
@@ -51,6 +49,12 @@ function prepare() {
   const fs = statfsSync(work)
   const space = withVM || entry ? 12 : Math.max(12,2*Number(dataSize)+5)
   assert(fs.bavail * fs.bsize >= space*2**30, 'allow at least '+space+' GiB for this lab')
+  if (raw) {
+    assert.equal(lstatSync(source).size,16*2**30,'expected a 16 GiB builder disk')
+    execFileSync('cp',['--sparse=always','--reflink=auto','--',source,image])
+    assert.equal(execFileSync('sha256sum',['verified.img'],{cwd:work,encoding:'utf8'}).split(' ')[0],digest,'raw disk SHA-256 mismatch')
+    return
+  }
   copyFileSync(source, stored, constants.COPYFILE_EXCL)
   const actual = execFileSync('sha256sum', ['verified.img.xz'], {cwd:work,encoding:'utf8'}).split(' ')[0]
   assert.equal(actual, digest, 'compressed image SHA-256 mismatch')
@@ -74,56 +78,10 @@ function blank() {
   }
 }
 
-async function certificate(endpoint=port) {
-  // Trust on first boot of the checksum-verified local image. The browser
-  // allows only its SPKI exception. Pin the same certificate on both boots.
-  const socket = connect({host,port:endpoint,rejectUnauthorized:false,minVersion:'TLSv1.2'})
-  try {
-    await once(socket, 'secureConnect', {signal:AbortSignal.timeout(5000)})
-    const cert = socket.getPeerX509Certificate()
-    assert(cert.checkIP(host))
-    return {fp:cert.fingerprint256, spki:createHash('sha256')
-      .update(cert.publicKey.export({type:'spki',format:'der'})).digest('base64')}
-  } finally {
-    socket.destroy()
-  }
-}
-
-async function webdriver(path, data, method=data === undefined?'GET':'POST') {
-  const res = await fetch('http://'+host+':'+driver+path, {method,redirect:'error',
-    body:JSON.stringify(data),headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(60000)})
-  const {value} = await res.json()
-  if (!res.ok) throw Error('WebDriver at '+path+' failed: '+(value?.error || res.statusText))
-  return value
-}
-
-async function browser(verify) {
-  const args = ['--headless=new','--no-first-run','--no-default-browser-check','--lang=zh-CN',
-    '--disable-background-networking','--disable-component-update','--disable-sync','--disable-default-apps',
-    '--disable-breakpad','--disable-client-side-phishing-detection','--no-proxy-server','--disable-extensions',
-    '--disable-dev-shm-usage','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
-    '--ignore-certificate-errors-spki-list='+identity.spki]
-  const {sessionId} = await webdriver('/session',{capabilities:{alwaysMatch:{
-    browserName:'chrome','goog:chromeOptions':{binary,args}}}})
-  const send = (path,...rest) => webdriver('/session/'+sessionId+'/'+path,...rest)
-  const js = (script,...args) => send('execute/sync',{script,args})
-  const shot = async name => writeFileSync(lab+'/'+name+'.png',Buffer.from(await send('screenshot'),'base64'),{flag:'wx'})
-  try {
-    await send('goog/cdp/execute',{cmd:'Emulation.setDeviceMetricsOverride',
-      params:{width:1440,height:900,deviceScaleFactor:1,mobile:false}})
-    const url = 'https://'+host+':'+port
-    await send('url',{url})
-    assert.equal(await js('return location.origin'),url)
-    await verify({js,shot,send})
-  } finally {
-    await webdriver('/session/'+sessionId,undefined,'DELETE').catch(() => console.warn('Check ChromeDriver cleanup'))
-  }
-}
-
 function makeTestCD() {
   // Only GRUB and its disk marker are copied from the verified release.
   // No guest OS, network, installation hooks or disk-writing commands.
-  const iso = resolve(dirname(source),'zslm-nas-'+version+'-install-amd64.iso')
+  const iso = resolve(dirname(source),raw?'install.iso':'zslm-nas-'+version+'-install-amd64.iso')
   assert(lstatSync(iso).isFile())
   copyFileSync(iso,work+'/install.iso',constants.COPYFILE_EXCL)
   assert.equal(execFileSync('sha256sum',['install.iso'],{cwd:work,encoding:'utf8'}).split(' ')[0],
@@ -175,20 +133,19 @@ async function webSSH({js,click,until,shot,show,session}) {
 
 async function webReboot({click,js,show,shot,until,state}) {
   await click('.app-terminal [data-act=closeWin]')
-  await click('#dock [data-do=launch]')
-  await click('#popup [data-act=system]')
-  await click('.app-system [data-act=reboot]')
-  await show('dialog[open] [name=confirm]')
-  assert.deepEqual(await certificate(),identity)
+  await click('#bar [data-do=user]')
+  await click('#popup [data-act=power]')
+  await click('#popup [data-act=reboot]')
+  await show('dialog[open] button[type=submit]')
+  assert.equal(await js('return !!document.querySelector("dialog[open] input")'),false)
+  assert.deepEqual(await certificate(port),identity)
   assert.equal(monitor('status'),'running')
-  await js(`const f=document.querySelector("dialog[open] form")
-    f.elements.confirm.value='REBOOT'
-    f.requestSubmit()`)
+  await click('dialog[open] button[type=submit]')
   await show('.reboot-panel .reboot-orbit')
   await until(`return ['waiting','offline','uncertain'].includes(document.querySelector('.reboot-panel')?.dataset.phase)`,50)
   await shot('reboot')
   await until(`return !!document.querySelector('.reboot-panel[data-phase=ready]')`,580)
-  assert.deepEqual(await certificate(),identity)
+  assert.deepEqual(await certificate(port),identity)
   assert.equal(monitor('status'),'running')
   await shot('online')
   await click('.reboot-panel .reboot-actions button')
@@ -206,8 +163,12 @@ async function webReboot({click,js,show,shot,until,state}) {
 async function checkPorts({js,send,show,click,until}) {
   const status = () => js('return fetch("/api/entrance").then(r=>r.json())')
   const trial = async next => {
-    if (!await js('return !!document.querySelector(".app-settings")')) await click('#dock [data-app=settings]')
-    await click('.app-settings [data-act=ports]')
+    if (!await js('return !!document.querySelector(".app-system.active")')) {
+      await click('#dock [data-do=launch]')
+      await click('#popup [data-act=system]')
+    }
+    await click('.app-system [data-tab=access]')
+    await click('.app-system [data-act=ports]')
     await show('dialog[open] input[name=port]')
     await js(`const f=document.querySelector("dialog[open] form")
       f.elements.port.value=arguments[0]
@@ -251,7 +212,7 @@ async function checkPorts({js,send,show,click,until}) {
   // Force a fresh navigation instead of changing only the URL fragment.
   await send('url',{url:'about:blank'})
   await confirm(port,443,back)
-  await show('.app-dashboard')
+  await show('#desktop-widget .widget-live')
   console.log('OK two-tab settings, cancellation, NAT-aware confirmation, 10443 without redirect and return to 443')
 }
 
@@ -281,14 +242,14 @@ async function nestedVM({js,send,shot,click,show,until,session}) {
     const error = await js('return document.querySelector("dialog[open] .form-error")?.innerText')
     if (error) throw Error(error)
   }
-  await fill({name:'labguest',path:'/local/lab.iso',sha256:sha,cpus:1,memory:512,disk:4,net:'none'})
+  await fill({name:'labguest',path:'/local/lab.iso',cpus:1,memory:512,disk:4,format0:'raw',net:'none'})
   await completed()
   await show('.app-vm [data-act=console]')
   const running = (await inventory()).vms
   assert.equal(running.length,1)
   const guest = running[0]
   assert(guest.name==='labguest' && !guest.network && guest.state==='running' && guest.iso &&
-    guest.sha256===sha && guest.uuid && guest.disk===4 && guest.memory===512 && guest.cpus===1)
+    guest.sha256===sha && guest.uuid && guest.disks.length===1 && guest.disks[0].size===4 && guest.disks[0].format==="raw" && guest.memory===512 && guest.cpus===1)
   console.log('OK real libvirt guest started, isolated network, verified CD and 4 GiB VirtIO disk')
   await shot('vm-running')
   // This path runs only in the new, private, checksum-verified QEMU child.
@@ -296,7 +257,7 @@ async function nestedVM({js,send,shot,click,show,until,session}) {
     headers:{'Content-Type':'application/json','X-ZSLM-NAS':'1','X-CSRF-Token':arguments[0]},
     body:JSON.stringify({action:'poweroff',confirm:'POWEROFF'})
     }).then(async r=>[r.status,await r.json()])`,session.csrf)
-  assert.deepEqual(await certificate(),identity)
+  assert.deepEqual(await certificate(port),identity)
   assert.equal(monitor('status'),'running')
   const [status,result] = await power()
   assert(status===400 && result.error?.includes('关闭所有运行中或暂停的虚拟机'),'expected host power guard')
@@ -342,7 +303,7 @@ async function nestedVM({js,send,shot,click,show,until,session}) {
 }
 
 async function verify(reboot) {
-  await browser(async ({send,js,shot}) => {
+  await browser({port, identity, lab}, async ({send,js,shot}) => {
     const until = async (script, seconds=90) => {
       const end = Date.now()+seconds*1000
       while (Date.now()<end) {
@@ -394,13 +355,13 @@ async function verify(reboot) {
     await until('return document.querySelector("#login")?.hidden')
     if (!reboot) {
       await send('refresh',{})
-      await show('.app-dashboard')
+      await show('#desktop-widget .widget-live')
     }
     const session = await state()
     assert.equal(session.role,'admin')
     assert.equal(session.setup,false)
     if (entry) {
-      assert.deepEqual(await certificate(),identity)
+      assert.deepEqual(await certificate(port),identity)
       const disks = (await inventory()).disks
       assert.equal(disks.length,1)
       assert(disks[0].serial==='ZSLMNAS-QEMU-01' && disks[0].blocked && disks[0].mounts.includes('/'))
@@ -454,7 +415,7 @@ async function verify(reboot) {
       const txt = await js('return document.querySelector("dialog[open]").innerText')
       assert(txt.includes('ZSLMNAS-DATA-1') && txt.includes('ZSLMNAS-DATA-2') &&
         !txt.includes('ZSLMNAS-QEMU') && txt.includes('RAID 1'))
-      assert.deepEqual(await certificate(),identity)
+      assert.deepEqual(await certificate(port),identity)
       assert.equal(monitor('status'),'running')
       blank()
       await js(`const f=document.querySelector("dialog[open] form")
@@ -544,7 +505,7 @@ async function boot(reboot) {
     assert(child.exitCode===null && child.signalCode===null,'QEMU exited before HTTPS')
     await wait(2500)
     if (!existsSync(vm+'/qmp.sock')) continue
-    try { cert = await certificate() } catch { continue }
+    try { cert = await certificate(port) } catch { continue }
     break
   }
   assert(cert,'guest HTTPS start timed out')

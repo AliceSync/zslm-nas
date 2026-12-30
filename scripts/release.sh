@@ -26,6 +26,7 @@ install -m755 "$temp/bin/install.sh" "$temp/bin/make-image.sh" "$temp/bin/prefli
 install -m644 LICENSE packaging/GO-LICENSE "$kit/"
 for doc in README.md SECURITY.md CONTRIBUTING.md website/README.md cloud/README.md docs/*.md docs/images/*.png \
            packaging/GO-LICENSE scripts/install.sh scripts/make-image.sh scripts/preflight.sh; do
+    [ "$doc" != docs/images/store.png ] || continue
     install -Dm644 "$doc" "$kit/help/$doc"
 done
 install -m644 LICENSE "$kit/help/"

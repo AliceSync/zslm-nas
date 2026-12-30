@@ -101,7 +101,7 @@ echo 'PASS  ZFS managed import policy'
 test -z "$(dpkg --audit)"
 runuser -u nobody -- /usr/lib/zslm-nas/preflight
 for unit in zslm-nas-agent.service zslm-nas.service zslm-nas-link.service zslm-nas-display.service \
-    zslm-nas-fetch.service ssh.service zslm-nas-maintain.timer; do
+    ssh.service zslm-nas-maintain.timer; do
     systemctl is-enabled --quiet "$unit"
     systemctl is-active --quiet "$unit"
 done
@@ -110,10 +110,11 @@ for timer in apt-daily.timer apt-daily-upgrade.timer; do
 done
 ! systemctl is-enabled --quiet zslm-nas-sftp.service || exit 1
 ! systemctl is-active --quiet zslm-nas-sftp.service || exit 1
-test "$(systemctl show -p User --value zslm-nas-fetch)" = zslm-nas-fetch
+test ! -e /usr/lib/systemd/system/zslm-nas-fetch.service
+test ! -e /usr/lib/systemd/system/zslm-nas-app@.service
 test -x /usr/bin/zslm-nas
 test -f /usr/lib/zslm-nas/sftp.conf
-test "$(for account in zslm-nas zslm-nas-fetch zslm-nas-sftp zslm-nas-sftp-key; do id -u "$account"; done | sort -un | wc -l)" -eq 4
+test "$(for account in zslm-nas zslm-nas-sftp zslm-nas-sftp-key; do id -u "$account"; done | sort -un | wc -l)" -eq 3
 test -s /usr/share/doc/zslm-nas/DEBIAN-PACKAGES
 (cd /var/backups/zslm-nas-before-install; sha256sum --strict -c /root/lab/apt-before /root/lab/ssh-before)
 test ! -e /etc/apt/sources.list

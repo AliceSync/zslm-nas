@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/AliceSync/zslm-nas/internal/model"
 	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
@@ -40,6 +41,7 @@ func issueText(port int, fp string, setup bool, addrs []net.Addr) (string, error
 const LiveConsole = "/run/zslm-nas-plugins/console.json"
 
 type ConsoleInfo struct {
+	Name        string `json:"name,omitempty"`
 	Port        int    `json:"port"`
 	Fingerprint string `json:"fingerprint"`
 	Setup       bool   `json:"setup"`
@@ -79,6 +81,11 @@ func renderConsole(info ConsoleInfo, live bool, addrs []net.Addr) string {
 	addresses = slices.Compact(addresses)
 	var b strings.Builder
 	b.WriteString(mark)
+	// The reader runs with more privileges than the publisher. Validate
+	// independently so an invalid label cannot alter the surrounding prompt.
+	if info.valid() && !setup && model.ValidSystemName(info.Name) {
+		fmt.Fprintf(&b, "   Device: %s\n", info.Name)
+	}
 	if len(addresses) == 0 {
 		b.WriteString("\n   Waiting for a network address...\n")
 		fmt.Fprintf(&b, "   HTTPS port %d    |    Check the network cable or DHCP.\n", port)

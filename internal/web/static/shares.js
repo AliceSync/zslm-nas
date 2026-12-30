@@ -1,47 +1,138 @@
-import {state,admin,demo,api,icon,esc,action,tool,pill,hint,dialog,openApp,notice,field,select,check,copyText,defaultDir,date,loading} from './core.js'
+import {$,state,admin,demo,api,serverNow,icon,esc,action,tool,pill,hint,view,dialog,openApp,notice,field,select,check,copyText,defaultDir,date,loading} from './core.js'
 import {pathField,bindPaths} from './files.js'
 
-export async function shares(w,params={}){
- const modes={read:'只读',add:'读取与新建'}
- const labels={webdav:'WebDAV'}
- if(state.me.managed&&!state.me.remote)labels.sftp='SFTP'
- if(admin())labels.dlna='DLNA 媒体库'
- let tab=Object.hasOwn(labels,params.tab)?params.tab:'webdav',status,policy,info,seq=0
- function draw(body){
-  const nav=Object.entries(labels).map(([id,label])=>`<button data-act="tab" data-tab="${id}" class="${tab===id?'active':''}">${label}</button>`).join('')
-  w.html(`<div class="page"><nav class="tabs">${nav}</nav>
-   <div class="section-title"><div><h2>文件共享</h2><small>管理网络文件访问和媒体播放设备</small></div>${tool('refresh','读取状态','reload')}</div>
-   ${body??(tab==='dlna'?media():tab==='sftp'?files():dav())}</div>`)
+const labels={webdav:'WebDAV',smb:'SMB',nfs:'NFS',ftp:'FTP',dlna:'DLNA',sftp:'SFTP'}
+const modes={read:'只读',add:'读取与新建'}
+const configs={
+ webdav:['HTTPS · 跟随管理端口','使用独立共享账户连接，支持文件浏览、读写和仅投递。写入受个人目录配额限制。'],
+ smb:['SMB 3 · TCP 445','适用于 Windows、macOS 和 Linux 网络共享。独立账户要求加密，访客模式需客户端允许。'],
+ ftp:['显式 FTPS · TCP 21','请选择 FTP 显式 TLS 和被动模式。数据端口 50000 至 50031，连接前核对专用证书指纹。'],
+ nfs:['NFSv4 · TCP 2049','按设备地址授权，所有客户端用户映射为同一只读身份。传输未加密，请只在可信内网使用。']
+}
+const permissions={read:'只读',write:'读写',submit:'仅投递'}
+const urlFor=g=>({webdav:location.origin+'/dav/'+g.name+'/',smb:`\\\\${g.host}\\${g.name}`,nfs:`${g.host}:/${g.name}`,ftp:`ftp://${g.host}:21`})[g.protocol]
+const shortIP=text=>text.split(/[\s,，]+/).filter(Boolean)
+const stamp=g=>!g.enabled?'已停用':g.expires&&Date.parse(g.expires)<serverNow()?'已过期':'已启用'
+const who=g=>g.protocol==='nfs'?'按设备地址授权':g.guest?g.protocol==='ftp'?'访客 · zs_'+g.name:'访客只读':'zs_'+g.name
+function directoryShares(tab,info){
+ const {shares,engine}=info
+ const [header,detail]=configs[tab],native=tab!=='webdav'
+ const on=shares.some(g=>stamp(g)==='已启用')
+ const label=!engine.installed?'待安装':!on?'已关闭':!engine.running?'未就绪':demo()&&native?'演示配置':'已启用'
+ return `<div class="card stack">
+   <div class="line wrap"><span class="mini-icon mint">${icon('shares',23)}</span>
+    <div class="stack-info grow"><strong>${labels[tab]}</strong><small>${header}</small></div>
+    ${pill(label,engine.running?'green':on?'red':'gray')}</div>
+   <p>${detail}</p>
+   ${engine.fingerprint?`<div class="mono-note selectable">SHA-256 · ${esc(engine.fingerprint)}</div>`:''}
+   ${engine.warning?hint(engine.warning,'warning'):''}
+   ${native?`<div class="toolbar wrap">${!engine.installed?action('安装组件','installShare','plus','primary compact',`data-service="${tab}"`):''}
+    ${on&&engine.installed?action('重新启动','retryShare','restart','compact'):''}${action('服务日志','shareLog','log','compact')}</div>`:''}
+  </div>
+  <div class="space-between wrap"><div class="stack-info"><strong>目录授权</strong><small>已配置 ${shares.length} 项 · 最多 16 项</small></div>
+  ${action('添加共享','newShare','plus','primary compact',engine.installed&&shares.length<16?'':'disabled')}</div>
+  ${shares.map(g=>{
+   const meta=`data-id="${esc(g.id)}"`,label=stamp(g),expires=g.expires?' · '+date(g.expires)+' 到期':''
+   return `<article class="card stack shared-dir">
+    <div class="space-between wrap"><div class="stack-info grow"><strong>${esc(g.name)} ${pill(label,label==='已启用'?'green':'gray')}</strong>
+     <small>${permissions[g.mode]} · ${esc(who(g))}${esc(expires)}</small></div>
+     <div class="toolbar">${tool('edit','修改授权','editShare',meta)}${!g.guest?tool('key','重置共享密码','rotateShare',meta):''}
+      ${tool(g.enabled?'stop':'play',g.enabled?'停用':'启用','toggleShare',meta)}${tool('trash','撤销共享','deleteShare',meta)}</div></div>
+    <dl class="kv"><dt>授权目录</dt><dd>${esc(g.root)}</dd><dt>允许的设备</dt><dd>${esc(g.clients?.join('、')||'凭共享密码访问')}</dd></dl>
+    <div class="line"><code class="mono-note grow selectable">${esc(urlFor(g))}</code>${tool('copy','复制地址','shareURL',meta)}</div>
+   </article>`
+  }).join('')||hint('添加一项授权，选择客户端可访问的目录。撤销共享会保留原文件。')}
+  ${native?hint('每次调整会断开此协议的现有会话。请勿将内网服务端口映射到公网。'):''}`
+}
+function grantEditor(tab,info,post,g={}){
+ const native=tab!=='webdav',nfs=tab==='nfs'
+ const ips=Object.fromEntries((info.interfaces||[]).map(i=>[i.host,i.name+' · '+i.host]))
+ if(native&&!Object.keys(ips).length)throw Error('未找到可以监听的内网 IPv4 地址')
+ const host=g.host||info.shares.find(g=>g.enabled)?.host
+ const days=g.expires?Math.max(1,Math.round((Date.parse(g.expires)-Date.parse(g.created))/86400000)):0
+ return dialog(g.id?'修改共享并重新授权':'添加 '+labels[tab]+' 共享',
+  field('共享名称','name',g.name||'','text','required maxlength="24" pattern="[a-z][a-z0-9_\\-]{0,23}" placeholder="例如 photos"')+
+  pathField('授权目录', 'root',g.root||'')+
+  (native?select('监听地址','host',ips,host):'')+
+  `<div class="form-grid pair">
+  ${nfs?hint('NFS 使用设备地址授权。'):select('身份验证','auth',{key:'独立共享密码',guest:'访客访问'},g.guest?'guest':'key')}
+  ${select('目录权限','mode',native?{read:'只读'}:permissions,g.mode||'read')}</div>`+
+  field('允许的客户端 IPv4 · 多个用逗号分隔','clients',g.clients?.join(', ')||'','text',`maxlength="640" placeholder="${native?'192.168.1.60':'密码访问时可留空'}" ${native?'required':''}`)+
+  (!native?field('有效天数 · 0 表示长期有效','days',days,'number','min="0" max="365" required'):'')+
+  hint('授权包含该文件夹下所有内容，独立于网页账户的目录权限。访客访问仅限名单中的内网设备且只读。'+(g.id?'保存将替换旧授权和密码。':''),'warning')+
+  check('我已核对共享范围及设备','review',false,'yes','required'),{
+   ready:form=>{
+    bindPaths(form)
+    const {auth,mode,clients}=form.elements
+    const changed=()=>{
+     const guest=nfs||auth.value==='guest'
+     clients.required=native||guest
+     if(guest)mode.value='read'
+     mode.disabled=guest
+    }
+    if(auth)auth.onchange=changed
+    changed()
+   },ok:'保存并启用',submit:x=>post(g.id?'update':'add',g.id,{name:x.name,root:x.root,mode:x.mode||'read',guest:nfs||x.auth==='guest',host:x.host,clients:shortIP(x.clients),days:Number(x.days||0)})
+  })
+}
+
+export function sharePane(w,refresh,personal=false){
+ let tab=personal?'sftp':'webdav',status,policy,info,seq=0,pending=true,warning=''
+ const draw=()=>{if(!w.closed)refresh()}
+ const html=()=>{
+  const nav=personal?'':`<div class="tabs protocol-tabs">${Object.entries(labels).map(([id,label])=>`<button data-act="protocol" data-tab="${id}" class="${tab===id?'active':''}" aria-pressed="${tab===id}">${label}</button>`).join('')}</div>`
+  if(state.me.remote)return hint('共享授权和独立凭据只在 NAS 直连入口管理。')
+  if(tab==='sftp'&&!state.me.managed)return nav+hint('仅受管主机的直连入口支持 SFTP 设备配置。')
+  if(pending)return nav+loading()
+  if(warning)return nav+hint(warning,'warning')+action('重试','reloadShare','refresh','compact')
+  return nav+(tab==='dlna'?media():tab==='sftp'?files():directoryShares(tab,info))
  }
- async function load(){
-  const id=++seq
-  draw(loading())
+ async function load(id=tab){
+  if(personal)id='sftp'
+  if(!Object.hasOwn(labels,id))id='webdav'
+  tab=id
+  const n=++seq
+  pending=true;warning=''
+  draw()
+  if(state.me.remote)return
   try{
-   const result=await (tab==='dlna'?Promise.all([api('media'),api('policy')]):api(tab==='sftp'?'sftp':'session'))
-   if(id!==seq||w.closed)return
+   const result=await (tab==='dlna'?Promise.all([api('media'),api('policy')]):api(tab==='sftp'?'sftp':'shares?protocol='+tab))
+   if(n!==seq||w.closed)return
    if(tab==='dlna')[status,policy]=result
-   else if(tab==='sftp')info=result
-   else state.me=result
-   draw()
-  }catch(e){
-   if(id===seq)draw(hint(e.message||'读取状态失败，请稍后重试。','warning'))
+   else info=result
+  }catch(e){if(n===seq)warning=e.message||'暂时无法读取共享配置'}
+  finally{if(n===seq){pending=false;draw()}}
+ }
+ async function changeGrant(act,b){
+  const selected=tab,revision=info.revision
+  const post=(action,id,attrs)=>api('shares',{action,id,protocol:selected,revision,...attrs})
+  const g=info.shares.find(g=>g.id===b.dataset.id)
+  if(act==='shareURL'&&g)return copyText(urlFor(g))
+  if(act==='shareLog')return openApp('events',{tab:'journal',unit:'zslm-nas-'+tab+'.service'})
+  let answer
+  if(act==='newShare'||act==='editShare')answer=await grantEditor(tab,info,post,g)
+  else{
+   const ops={deleteShare:['delete','撤销共享','撤销后客户端将无法继续使用此授权。原文件保留。'],
+    rotateShare:['rotate','重置共享密码','旧密码立即失效，客户端需要填写新密码。'],
+    toggleShare:g?.enabled?['disable','停用共享','停止访问，保留目录和密码。']:['enable','启用共享','使用原有授权和凭据重新提供服务。'],
+    retryShare:['retry','重新启动','此协议的现有会话将断开。']}
+   if(!Object.hasOwn(ops,act))return
+   const [op,name,detail]=ops[act]
+   answer=await dialog(name+' · '+(g?.name||labels[tab]),hint(detail,'warning'),{ok:name,danger:op==='delete',submit:()=>post(op,g?.id)})
   }
- }
- w.navigate=async p=>{
-  tab=Object.hasOwn(labels,p.tab)?p.tab:'webdav'
+  if(!answer)return
   await load()
+  const created=info.shares?.find(g=>g.id===answer.id)
+  if(answer.password){
+   const message=answer.engine?.warning
+   await view('保存独立共享凭据',hint('此密码只显示一次。可在目录授权中重置密码。','warning')+
+    (message?hint(message,'warning'):'')+
+    `<dl class="kv"><dt>地址</dt><dd>${created?esc(urlFor(created)):'请查看目录授权'}</dd><dt>用户名</dt><dd>${esc(answer.login)}</dd></dl>
+    <div class="line"><code class="mono-note grow selectable">${esc(answer.password)}</code>${tool('copy','复制密码','copyShareSecret')}</div>`,{
+     ready:form=>{$('[data-act=copyShareSecret]',form).onclick=()=>copyText(answer.password)}})
+  }else notice(answer.warning||answer.engine?.warning||'共享配置已更新',!!(answer.warning||answer.engine?.warning))
  }
- function dav(){
-  const me=state.me
-  return `<div class="card stack">
-    <div class="line"><span class="mini-icon">${icon('folders',21)}</span>
-     <div class="grow stack-info"><strong>WebDAV</strong><small>HTTPS · ${esc(me.user)} · ${(me.devices||[]).filter(v=>v.active).length} 台已授权设备</small></div>
-     ${pill(me.dav?'已授权':'未授权',me.dav?'green':'gray')}</div>
-    <div class="mono-note">${esc(location.origin)}/dav/</div>
-    <p>为每台设备创建独立令牌，可设置共享目录、有效期、只读、仅投递或沿用账户权限。不要在客户端使用网页登录密码。</p>
-    <div class="toolbar">${action('管理我的设备','devices','key','primary compact')+action('复制地址','url','copy','compact')}</div>
-   </div>`
- }
+
  function media(){
   const g=status.share
   return `<div class="card stack">
@@ -124,12 +215,13 @@ export async function shares(w,params={}){
    })
   if(answer){status=answer;draw();notice(answer.running?'媒体共享已启用':'媒体库配置已保存，请查看服务状态')}
  }
- w.act=async (act,b)=>{
-  if(act==='tab')return w.navigate({tab:b.dataset.tab})
+ async function actOn(act,b){
+  if(act==='protocol')return load(b.dataset.tab)
+  if(act==='reloadShare')return load()
+  if(pending||warning)return
+  if(Object.hasOwn(configs,tab))return changeGrant(act,b)
   if(act==='sftpUser')return copyText(info.username)
   if(['startSftp','stopSftp','addKey','removeKey'].includes(act))return changeSFTP(act,b)
-  if(act==='devices')return openApp('settings',{tab:'dav'})
-  if(act==='url')return copyText(location.origin+'/dav/')
   if(act==='policy')return openApp('policy',{tab:'users'})
   if(act==='configure')return configure()
   if(act==='disable'){
@@ -139,6 +231,5 @@ export async function shares(w,params={}){
    if(out){status=out;draw();notice('已关闭媒体共享')}
   }
  }
- w.refresh=load
- await load()
+ return {html,load,act:actOn}
 }

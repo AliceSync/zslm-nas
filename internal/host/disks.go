@@ -3,6 +3,8 @@ package host
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -67,7 +69,32 @@ func (n node) disk() Disk {
 	case d.Serial == "" && d.WWN == "":
 		d.Blocked = "缺少稳定硬件标识"
 	}
+	d.candidate = n.candidate(d)
 	return d
+}
+
+// Only the three complete layouts produced by our installer are eligible.
+// There is deliberately no "ignore partition table" path.
+func (n node) candidate(d Disk) string {
+	if n.Kind != "disk" || n.RO == nil || *n.RO || n.RM == nil || *n.RM || n.Bus == "usb" || len(d.Mounts) > 0 || !validIdentity(d) || !driveName.MatchString(d.Name) {
+		return ""
+	}
+	switch {
+	case n.PT == "" && n.FS == "ext4" && len(n.Children) == 0:
+		return "single"
+	case n.PT == "" && n.FS == "linux_raid_member" && len(n.Children) == 1 && mdName.MatchString(n.Children[0].Name) && len(n.Children[0].Children) == 0 && n.Children[0].PT == "":
+		return n.Children[0].Name
+	case n.PT == "gpt" && len(n.Children) == 2:
+		a, b := n.Children[0], n.Children[1]
+		if a.Name > b.Name {
+			a, b = b, a
+		}
+		first := zfsPartition(n.Name)
+		if a.Name == first && b.Name == strings.TrimSuffix(first, "1")+"9" && a.Kind == "part" && b.Kind == "part" && a.FS == "zfs_member" && b.FS == "" && len(a.Children) == 0 && len(b.Children) == 0 {
+			return "zfs"
+		}
+	}
+	return ""
 }
 
 func field(file string) string          { b, _ := os.ReadFile(file); return strings.TrimSpace(string(b)) }
@@ -165,10 +192,17 @@ func noSignatures(ctx context.Context, r runner, dev string) error {
 		return e
 	}
 	var sig struct {
-		Signatures []json.RawMessage `json:"signatures"`
+		Signatures []struct {
+			Type   string
+			Offset string
+		} `json:"signatures"`
 	}
-	if json.Unmarshal(raw, &sig) != nil || sig.Signatures == nil || len(sig.Signatures) > 0 {
-		return errors.New("磁盘已有签名或无法确认签名为空")
+	if json.Unmarshal(raw, &sig) != nil || sig.Signatures == nil {
+		return errors.New("无法确认磁盘签名为空")
+	}
+	if len(sig.Signatures) > 0 {
+		s := sig.Signatures[0]
+		return fmt.Errorf("磁盘仍有签名 %q，偏移 %q，请检查磁盘状态", s.Type, s.Offset)
 	}
 	return nil
 }
@@ -176,6 +210,12 @@ func noSignatures(ctx context.Context, r runner, dev string) error {
 // Absence of signatures cannot establish that a disk has never held data.
 // Sample the edges and interior as an additional conservative refusal rule.
 func sampleBlank(f *os.File, size int64) error {
+	_, err := sampleDrive(f, size, true)
+	return err
+}
+
+func sampleDrive(f *os.File, size int64, blank bool) (string, error) {
+	hash := sha256.New()
 	const block = int64(1 << 20)
 	data := make([]byte, block)
 	zero := make([]byte, block)
@@ -186,20 +226,21 @@ func sampleBlank(f *os.File, size int64) error {
 			offset = size - block
 		}
 		if _, e := f.ReadAt(data, offset); e != nil {
-			return e
+			return "", e
 		}
-		if !bytes.Equal(data, zero) {
-			return errors.New("抽样区域包含非零数据，拒绝初始化")
+		if blank && !bytes.Equal(data, zero) {
+			return "", errors.New("抽样区域包含非零数据，拒绝初始化")
 		}
+		hash.Write(data)
 	}
-	return nil
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }
-func checkDrive(ctx context.Context, r runner, d Disk) error {
+func (m *Machine) checkDrive(ctx context.Context, d Disk) error {
 	if !driveName.MatchString(d.Name) {
 		return errPlan
 	}
 	dev := "/dev/" + d.Name
-	if e := noSignatures(ctx, r, dev); e != nil {
+	if e := noSignatures(ctx, m.r, dev); e != nil {
 		return e
 	}
 	f, err := openDrive(d, syscall.O_EXCL)
@@ -207,6 +248,13 @@ func checkDrive(ctx context.Context, r runner, d Disk) error {
 		return err
 	}
 	defer f.Close()
+	if proof, ok := m.releaseProof(d); ok {
+		sample, e := sampleDrive(f, d.Size, false)
+		if e != nil || sample != proof || !generationUnchanged([]Disk{d}) {
+			return errors.New("已释放盘的抽样内容或设备身份发生变化，拒绝复用")
+		}
+		return nil
+	}
 	return sampleBlank(f, d.Size)
 }
 

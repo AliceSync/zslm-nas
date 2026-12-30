@@ -12,9 +12,10 @@ import sys
 def test(guest, vm, require, wait_for, first_boot):
     monitor = Path(__file__).with_name("monitor.py")
     shot = os.getenv("ZSLMNAS_CONSOLE_SHOT")
+    label = ""
     def expect_console(live=True, tty=1):
         def matches(body):
-            return (body.count("ZSLM NAS") == 1 and body.count("HTTPS certificate SHA-256") == 1 and
+            return (body.count("ZSLM NAS") == 1 and body.count("HTTPS certificate SHA-256") == 1 and label in body and
                     "#######" in body and "https://10.0.2." in body and
                     guest.pin.upper() in body and ("Last known" in body) != live and "First setup" not in body)
 
@@ -34,6 +35,10 @@ def test(guest, vm, require, wait_for, first_boot):
         subprocess.run([sys.executable, "-I", monitor, vm, "shot", "console.png"], check=True)
         with (vm/"console.png").open("rb") as src, Path(shot).open("xb") as out:
             shutil.copyfileobj(src, out)
+    label = "Lab-Storage 07"
+    require(guest.api("device", {"name": label})["name"] == label, "device name not saved")
+    expect_console()
+    print("OK live TTY1 updated its device label")
     def second_vt():
         guest.sudo("""systemctl start getty@tty2.service
 for instance in tty1 tty2; do
@@ -86,28 +91,11 @@ systemctl start zslm-nas-agent zslm-nas""")
     second_vt()
     print("OK confirmed system reboot, post-reboot TTY, login and fresh SSH")
 
-    # Disable only the isolated network process. The restricted SLIRP
-    # network has no uplink. No external source is contacted in this test.
-    guest.sudo("""systemctl is-active --quiet zslm-nas-fetch
-test "$(systemctl show -p User --value zslm-nas-fetch)" = zslm-nas-fetch
-test "$(id -u zslm-nas-fetch)" != "$(id -u zslm-nas)"
-runuser -u zslm-nas-fetch -- test ! -r /var/lib/zslm-nas/policy.json
-runuser -u zslm-nas-fetch -- test ! -w /srv/zslm-nas/local/data
-systemctl stop zslm-nas-fetch
-systemctl is-active --quiet zslm-nas""")
-    job = guest.api("downloads", dict(action="add", url="https://files.example/check?auth=hidden",
-                                    path="/local/unpublished", threads=4, sha256="0"*64))
-
-    def failed_job():
-        tasks = guest.api("downloads")
-        return any(t["id"] == job["id"] and t["status"] == "failed" and
-                   "下载进程" in t["error"] and "hidden" not in str(t) for t in tasks)
-
-    wait_for(failed_job, "fail closed while download service is stopped", 30)
-    guest.api("content?path=/local/unpublished", expected=404)
-    require(guest.api("session")["role"] == "admin", "web affected by stopped worker")
-    guest.sudo("systemctl start zslm-nas-fetch")
-    print("OK isolated worker outage, no direct fallback or publication, Web and SSH online")
+    guest.sudo("test ! -f /usr/lib/systemd/system/zslm-nas-fetch.service; test ! -f /usr/bin/gnapp")
+    for path in ("store", "downloads", "app-data"):
+        guest.api(path, expected=404)
+    guest.api("apps", dict(action="open"), expected=404)
+    print("OK archived services are absent, management is online")
 
     # Corrupt only the disposable guest. Keep its identity and primary key
     # untouched, and authenticate the new leaf via the pinned SSH channel
@@ -129,9 +117,9 @@ systemctl start zslm-nas""")
     guest.pin = pin
     guest.login()
     status = guest.api("overview", raw=True).decode()
-    for warning in ("下载服务已暂停", "通知历史已转为临时记录", "定时应用已暂停"):
+    for warning in ("通知历史已转为临时记录",):
         require(warning in status, "missing outage warning "+warning)
-    guest.api("downloads", expected=400)
+    guest.api("downloads", expected=404)
     guest.api("files?path=/local")
     guest.api("notifications")
     guest.sudo("""cd /var/lib/zslm-nas

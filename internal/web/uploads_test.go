@@ -2,6 +2,7 @@ package web
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/AliceSync/zslm-nas/internal/secure"
@@ -27,6 +28,10 @@ func TestUploadHTTP(t *testing.T) {
 		digest       string
 	}{{1, 409, "abc"}, {0, 400, "def"}, {0, 200, "abc"}, {0, 409, "abc"}} {
 		b.call(v.code, "PUT", fmt.Sprintf("%s&offset=%d", path, v.offset), "abc", "X-Upload-Prefix", p["prefix"].(string), "X-Chunk-SHA256", secure.Digest(v.digest))
+	}
+	logs := string(b.call(200, "GET", "/api/logs?view=system", nil))
+	if !strings.Contains(logs, "写入上传分块") || !strings.Contains(logs, "/local/output") || strings.Contains(logs, p["id"].(string)) || strings.Contains(logs, secure.Digest("def")) {
+		t.Fatal("missing or sensitive chunk failure record")
 	}
 	receipt := parse(t, b.call(200, "GET", path, nil))
 	if receipt["sha256"] != secure.Digest("abc") {

@@ -1,6 +1,6 @@
 # 作死Nas
 
-作死Nas（`zslm-nas`）是非盈利组织[作死联萌](https://zslm.org/)基于 Debian 13 amd64 构建的开源 NAS 系统。用浏览器管理磁盘、共享目录、用户、应用和虚拟机。Go 服务和应用 SDK 只依赖标准库，桌面资源随程序分发。
+作死Nas（`zslm-nas`）是非盈利组织[作死联萌](https://zslm.org/)基于 Debian 13 amd64 构建的开源 NAS 系统。通过浏览器管理存储池、个人目录、共享服务和虚拟机。核心 Go 服务仅使用标准库，桌面资源随程序分发。
 
 [下载安装](https://github.com/AliceSync/zslm-nas/releases) · [安装指南](docs/INSTALL.md) · [用户手册](docs/USER-GUIDE.md) · [自建中继](cloud/README.md) · [代理与 DNS](docs/NETWORK.md) · [本地构建](docs/BUILD.md) · [QEMU 测试](docs/QEMU.md) · [手动发行](docs/RELEASE.md) · [实测范围](docs/VALIDATION.md)
 
@@ -17,11 +17,11 @@
 | 独立公网服务器 | `server-v*` 下的 `zslm-nas-server-*-linux-{amd64,arm64}.tar.gz` | 安装[自建中继](cloud/README.md)，使用 NAS 内置的远程访问客户端 |
 | 开发或 fork | `*-source.tar.gz` 或 Git 工作树 | 源码内包含制镜、测试、发行和官网构建工具 |
 
-**安装前备份并断开数据盘。** 图形安装会清空所选系统盘。专用安装接管 APT、系统维护和 SSH。首次开机核对屏幕上的 HTTPS 地址与证书指纹，立即在可信网络创建管理员。第一个成功提交的人取得管理权，无访问码或来源 IP 限制。默认 HTTPS 443，HTTP 80 跳转。设置一个至少 8 个字符的管理员密码即可登录网页、SSH 和使用 sudo。可改用独立系统密码。禁止远程 root 登录。
+**安装前备份并断开数据盘。** 图形安装会清空所选系统盘。专用安装接管 APT、系统维护和 SSH。首次启动后核对设备屏幕上的 HTTPS 地址和证书指纹，立即在可信网络创建管理员。首个成功提交的人取得管理权，无访问码或来源 IP 限制。默认 HTTPS 443，HTTP 80 跳转。
 
-当前版本适合隔离试部署。真机兼容性、断电恢复和安全边界需自行验收，详见[验证范围](docs/VALIDATION.md)和[安全策略](SECURITY.md)。
+管理员在网页、TTY、SSH 和 Web SSH 使用相同用户名，例如 `ssh alice@主机地址`。注册时检查系统保留名、账户和组。网页、SSH 和 sudo 默认共用至少 8 个字符的密码，支持独立系统密码。普通用户没有主机登录权限。禁止远程 root 登录。
 
-专用安装的管理员使用同一个名字登录网页、TTY、SSH 和 Web SSH。例如管理员 `alice` 使用 `ssh alice@主机地址`，默认用网页登录密码执行 sudo。系统保留名、已有账户和组会在建号时检查。普通用户没有主机登录权限。关闭远程 root 登录。
+目前处于开发阶段。请先在隔离环境试用，核对[实测范围](docs/VALIDATION.md)和[安全策略](SECURITY.md)。
 
 ## 只想先看看桌面
 
@@ -33,7 +33,7 @@ go build -mod=readonly -trimpath -buildvcs=false -o zslm-nas ./cmd/zslm-nas
 ./zslm-nas demo
 ```
 
-打开 [本机演示](http://127.0.0.1:9080/)，选择「进入本机演示」。演示直接授予本机管理员权限，只适合单人测试机。文件、账户、授权和内置应用使用临时数据。磁盘、系统维护、系统服务、终端和虚拟机是模拟环境。下载只使用本机样本。不要转发端口或输入真实密钥。按 Ctrl+C 正常退出会清理数据。
+打开 [本机演示](http://127.0.0.1:9080/)，选择「进入本机演示」。演示使用临时文件和模拟主机，本机访问者直接取得演示管理权。限单人测试，不要转发端口或输入真实密钥。按 Ctrl+C 正常退出可清理数据。
 
 ## 远程访问
 
@@ -51,7 +51,7 @@ go build -mod=readonly -trimpath -buildvcs=false -o zslm-nas ./cmd/zslm-nas
 | --- | --- |
 | ![NAS 绑定、地址与证书](docs/images/cloud-remote.png) | ![公开入口仅需访问 ID](docs/images/cloud-portal.png) |
 
-「系统管理 → 代理与 DNS」支持 HTTP、HTTPS、SOCKS5、手动 DNS、DoH 和域名映射。网络变更须在 120 秒内确认。详见[联网与恢复](docs/NETWORK.md)和[设备接入与换证](docs/CLOUD.md)。
+「系统设置 → 代理与 DNS」支持 HTTP、HTTPS、SOCKS5、手动 DNS、DoH 和域名映射。网络变更须在 120 秒内确认。详见[联网与恢复](docs/NETWORK.md)和[设备接入与换证](docs/CLOUD.md)。
 
 <details>
 <summary>查看系统网络设置</summary>
@@ -62,30 +62,33 @@ go build -mod=readonly -trimpath -buildvcs=false -o zslm-nas ./cmd/zslm-nas
 
 ## 网页功能
 
-| 应用 | 能做什么 | 主要限制 |
-| --- | --- | --- |
-| 概览与日志 | CPU、内存、网络、卷空间、维护提示、账户活动 | 用户仅看自己的活动和已授权的卷 |
-| 存储管理 | 按选盘数量显示 ext4、MD RAID 1/5/6/10、可选 OpenZFS 和预计容量 | 仅合格空盘可创建，只能删除受管空池。创建与删除要求管理员密码 |
-| 磁盘维护 | SMART 定时采样、自检、MD 一致性检查、ZFS Scrub、降级保护 | 休眠计时仅支持符合条件的直连 ATA 机械数据盘 |
-| 文件管理 | 搜索、多选、拖放上传、分块续传、编辑、预览、连续播放、校验、移动、回收站和 ZIP | 链接、跨挂载访问与特殊设备受限。播放格式取决于浏览器，未提供转码 |
-| 用户与权限 | 管理员与用户，组与路径 ACL，可查询权限来源 | 浏览、读取、新建、修改、删除分别授权。拒绝优先 |
-| 文件共享 | [WebDAV](docs/USER-GUIDE.md#接入-webdav) 设备令牌、[SFTP](docs/USER-GUIDE.md#使用-sftp) 设备公钥、DLNA 媒体库 | SFTP 和 DLNA 默认关闭。SFTP 限私有 IPv4 和只读或新建。DLNA 明文、限指定设备只读。未提供托管 SMB 或 NFS |
-| 应用商店 | 安装内置应用、导入签名 `.gnapp`、更新、授权、定时服务、隔离发行者和卸载 | 本机离线目录，每个应用与用户分开运行。无任意安装脚本、外网或直接磁盘访问 |
-| 存储工具 | 文件索引、重复检测、完整性基线和报告 | 三项独立服务，输入、输出和拒绝规则分开设置 |
-| 下载中心 | 独立低权限进程、1 至 8 路分段下载、代理、取消、进度和 SHA-256 校验 | 仅公网 HTTPS 直链。用户需额外授权。校验通过后才发布文件 |
-| 系统管理 | Debian 软件包安装与更新、维护日程、固件、Web SSH、GitHub 版本检查 | 固定发行版和官方 HTTPS 软件源，新增固件需明确选择。不会自动重启 |
-| 系统服务 | 查看白名单中的服务、日志、开机状态，按策略启停 | 仅支持明确列出的操作 |
-| 虚拟机 | 校验 ISO，创建 QEMU 或 KVM 来宾，图形控制台、键鼠、光驱和电源操作 | x86-64、Q35、VirtIO、BIOS，默认不接入网络 |
+登录后直接进入桌面。右下角小组件显示网络速率、负载和存储池。管理员可从「头像 → 系统操作」关机、重启，在「系统设置 → 关于系统」更改名称。
+
+| 入口 | 主要功能 |
+| --- | --- |
+| [存储管理](docs/USER-GUIDE.md#存储管理) | 整盘 ext4、MD RAID 1/5/6/10、可选 OpenZFS。支持挂载、卸载、[接管旧池与释放成员](docs/USER-GUIDE.md#卸载接管和重新建池)，销毁需密码及确认短语 |
+| 磁盘维护 | SMART 计划与自检、MD 一致性检查、ZFS Scrub、降级保护。休眠计时限符合条件的直连 ATA 机械数据盘 |
+| 我的文件 / 文件管理 | 个人视图与管理员应用分开。搜索、拖放上传、分块续传、媒体播放、编辑、校验、回收站和 ZIP |
+| [用户与权限](docs/USER-GUIDE.md#将两个家庭成员的目录隔开) | 默认池自动建立个人目录，按目录计量配额。用户与组分别授权浏览、读取、新建、修改、删除，拒绝优先 |
+| [共享协议](docs/SHARING.md) | 独立 WebDAV 支持读写和仅投递。SMB 3、NFSv4、显式 FTPS 与 DLNA 当前只读。SFTP 可用设备公钥读取和新建 |
+| 存储工具 | 文件索引、重复检测、完整性基线和报告。分别控制输入、输出与拒绝规则 |
+| [系统设置](docs/SYSTEM.md) | Debian 更新、软件包预览、驱动与固件、真实进度与停止、代理与 DNS、管理入口、SSH 及 GitHub 版本检查 |
+| 系统服务 / [日志中心](docs/USER-GUIDE.md#日志中心) | 按白名单启停服务。查看用户活动、系统事件、维护记录和服务日志，失败通知直达对应任务 |
+| [虚拟机](docs/USER-GUIDE.md#通过网页安装虚拟机) | x86-64 QEMU / KVM、图形控制台、1 至 8 块 RAW 或 QCOW2 虚拟盘、按池选址、关机编辑外设和驱动、[默认 NAT 管理](docs/USER-GUIDE.md#让虚拟机联网)。发布方 SHA-256 可选 |
+
+应用中心与下载中心已暂停。当前版本不开放应用包安装、远程下载任务或对应网页接口。
 
 ## 桌面、账户和通知
 
-「设置 → 桌面外观」可实时预览壁纸、主色和窗口样式，导入或导出个人主题。管理员在「用户与权限 → 登录防护」设置随机验证码、失败窗口、封禁时长和 IP 地址规则。支持滑块、点击、识别和计算四种题型。默认 10 分钟内失败 8 次封禁 30 分钟。
+「个人设置 → 桌面外观」可实时预览壁纸、主色和窗口样式，导入或导出个人主题。管理员在「用户与权限 → 登录防护」设置随机验证码、失败窗口、封禁时长和 IP 地址规则。支持滑块、点击、识别和计算四种题型。默认 10 分钟内失败 8 次封禁 30 分钟。
 
-「设置」可修改头像，配置自己的 SMTP 服务器，验证收件地址后选择邮箱验证码或 TOTP。右上角铃铛打开通知中心。按事件订阅邮件、Bark、ntfy 或 Gotify，可向多个设备同时推送。[配置步骤](docs/USER-GUIDE.md)
+「个人设置」可修改头像，配置自己的 SMTP 服务器，验证收件地址后选择邮箱验证码或 TOTP。右上角铃铛打开通知中心。按事件订阅邮件、Bark、ntfy 或 Gotify，可向多个设备同时推送。[配置步骤](docs/USER-GUIDE.md)
 
-| 存储池和 SMART | 应用商店 |
+| 存储池与磁盘 | 共享协议 |
 | --- | --- |
-| ![存储池与定期健康扫描](docs/images/storage.png) | ![本机安装目录](docs/images/store.png) |
+| ![存储池与成员](docs/images/storage.png) | ![按目录与设备授权的 SMB 共享](docs/images/sharing.png) |
+| 个人目录与配额 | 日志中心 |
+| ![每位用户的存储目录和配额](docs/images/homes.png) | ![按用户、事件和结果查询](docs/images/events.png) |
 | 磁盘健康 | 登录防护 |
 | ![SMART、自检和历史数据](docs/images/health.png) | ![验证码、封禁和地址规则](docs/images/protection.png) |
 | 账户安全 | 通知中心 |
@@ -111,7 +114,9 @@ go build -mod=readonly -trimpath -buildvcs=false -o zslm-nas ./cmd/zslm-nas
 
 ![个人系统账户的 Web SSH](docs/images/web-ssh.png)
 ![系统概览与电源管理](docs/images/system.png)
-![嵌套虚拟机引导画面](docs/images/linux-guest.png)
+![通过系统代理安装 OpenZFS 时的真实进度与编译详情](docs/images/progress.png)
+![编辑虚拟机硬件，按盘选择存储位置与总线](docs/images/hardware.png)
+![网页图形控制台中的虚拟机安装完成页](docs/images/linux-guest.png)
 
 </details>
 
@@ -120,9 +125,9 @@ go build -mod=readonly -trimpath -buildvcs=false -o zslm-nas ./cmd/zslm-nas
 | 目录 | 内容 |
 | --- | --- |
 | `cloud/` | 独立中继服务端、管理与公开页面、隧道协议、NAS 连接客户端、安装和发行脚本 |
-| `cmd/` | 主服务、应用开发工具、图形安装器 |
-| `internal/` | 主机代理、网页桌面、存储、身份、共享、应用隔离和系统维护 |
-| `gnapp/`、`examples/` | 应用 SDK 和可运行示例 |
+| `cmd/` | 主服务、图形安装器及离线开发工具 |
+| `internal/` | 主机代理、网页桌面、存储、身份、共享、进程隔离和系统维护 |
+| `gnapp/`、`examples/` | 暂停的应用原型、SDK 和离线示例 |
 | `installer/`、`packaging/` | ISO 引导、字体构建、Debian 维护脚本和 systemd 单元 |
 | `scripts/` | 测试、编译、打包、制镜、QEMU 启动和静态站构建入口 |
 | `tools/`、`tests/` | 受信软件源、隔离构建机、虚拟机检查、浏览器与发行测试 |
@@ -130,6 +135,6 @@ go build -mod=readonly -trimpath -buildvcs=false -o zslm-nas ./cmd/zslm-nas
 | `.github/workflows/` | 仅手动运行的发行工作流 |
 | `docs/` | 操作和开发文档，见[文档索引](docs/README.md) |
 
-[参与开发](CONTRIBUTING.md) · [开发应用](docs/APPLICATIONS.md) · [架构](docs/ARCHITECTURE.md) · [备份与恢复](docs/RECOVERY.md) · [部署官网](website/README.md)
+[参与开发](CONTRIBUTING.md) · [架构](docs/ARCHITECTURE.md) · [备份与恢复](docs/RECOVERY.md) · [部署官网](website/README.md)
 
 项目代码采用 MIT 许可。Go 工具链与标准库的许可见 [GO-LICENSE](packaging/GO-LICENSE)。Debian、内核、固件和应用包各自适用其发行许可。公开分发完整系统镜像前请单独核对二进制再分发和对应源码的提供义务。

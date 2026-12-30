@@ -1,0 +1,45 @@
+/* Lives on the desktop plane. Updating counters keeps both buttons focused. */
+.device-label{max-width:min(26vw,340px);white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.login-logo span{overflow-wrap:anywhere}
+#desktop-widget{
+ position:absolute;bottom:clamp(10px,2.2vh,34px);right:clamp(12px,2.5vw,48px);
+ width:min(262px,100% - 114px);padding:4px;overflow:auto;max-height:calc(100% - 18px);
+ background:linear-gradient(140deg,#fbfeffed,#edf7ffd9);backdrop-filter:blur(25px) saturate(135%);
+ border:1px solid #ffffffec;border-radius:21px;box-shadow:0 10px 36px -6px #183c7345,inset 0 2px 3px #fff7;
+ color:#173755;font-variant-numeric:tabular-nums
+}
+#desktop-widget button{display:grid;width:100%;gap:10px;padding:12px 14px;border-radius:16px}
+#desktop-widget button:hover{background:#ffffff75}
+#desktop-widget button:focus-visible{outline-offset:-2px}
+#desktop-widget .widget-pools{border-top:1px solid #5485b52b;border-top-left-radius:4px;border-top-right-radius:4px}
+.widget-heading,.widget-stats,.widget-speed,.widget-stats span,.widget-volume{display:flex;align-items:center;gap:6px}
+.widget-heading{font-weight:650;font-size:13px}
+.widget-heading svg:first-child,.widget-speed svg{color:var(--blue)}
+.widget-heading svg:last-child{margin-left:auto;color:#647f99}
+.widget-heading i{width:6px;height:6px;background:#15ae8b;border-radius:50%}
+.widget-stats,.widget-volume,.widget-speed{justify-content:space-between;font-size:11px;color:#536d88}
+.widget-stats span{display:grid;gap:1px;flex:1}
+.widget-stats span+span{border-left:1px solid #5485b52b;padding-left:12px}
+.widget-stats b{font-size:18px;letter-spacing:-.5px;color:#153758}
+.widget-speed span{display:flex;align-items:center;gap:3px;white-space:nowrap}
+.widget-speed b,.widget-volume b{font-size:12px;color:#274763;font-weight:600}
+.widget-speed span+span svg{color:#098d80}
+.widget-volume{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px}
+.widget-volume b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#desktop-widget small{font-size:11px;color:#526e87}
+.widget-volume progress{grid-column:1/-1;display:block;appearance:none;border:none;border-radius:9px;background:#bbd2eb66;height:5px;width:100%;overflow:hidden}
+.widget-volume progress::-webkit-progress-bar{background:none}
+.widget-volume progress::-webkit-progress-value{border-radius:9px;background:linear-gradient(90deg,#3e8ef3,#40bfdb)}
+.widget-volume progress::-moz-progress-bar{border-radius:9px;background:var(--blue)}
+#desktop-widget.offline .widget-heading i{background:#cd454f}
+#desktop-widget.offline .widget-heading i:after{content:"离线";font:11px/1.2 sans-serif;position:relative;color:#b93039;left:12px;top:-4px;white-space:nowrap}
+#desktop-widget.offline :is(.widget-stats,.widget-speed,.widget-volume){opacity:.48}
+@media(max-width:450px),(max-height:500px){
+ #desktop-widget button{padding:9px;gap:7px}
+ .widget-stats b{font-size:16px}
+ .widget-speed span{gap:1px}
+ .widget-speed span,.widget-speed b{font-size:10px}
+ .widget-stats span+span{padding-left:7px}
+ .device-label{max-width:22vw}
+}
+@media(max-height:530px){.widget-volume:nth-child(n+3){display:none}}

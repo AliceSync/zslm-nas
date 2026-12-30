@@ -52,6 +52,16 @@ func (d *Demo) Do(req Request) (Status, error) {
 		d.prefs = &next
 	case "check-new", "check-promotion":
 		return Status{Managed: true}, CheckName(req.User)
+	case "progress":
+		return Status{Managed: true, Report: d.report}, nil
+	case "history":
+		history := []Report{}
+		if d.report.Status != "" {
+			r := d.report
+			r.Plan = nil
+			history = append(history, r)
+		}
+		return Status{Managed: true, History: history}, nil
 	case "packages":
 		return Status{Managed: true, Inventory: &Inventory{Kernel: "6.12 · 演示", Baseline: true, Items: []InstalledPackage{{"zslm-nas", version.Number, version.Number}, {"linux-image-amd64", "6.12.122-1", "6.12.117-1"}, {"smartmontools", "7.4", ""}}}}, nil
 	case "settings":
@@ -79,14 +89,14 @@ func (d *Demo) Do(req Request) (Status, error) {
 			changes = append(changes, Package{Name: name, From: from, To: "演示新版"})
 		}
 		p.reviewed(changes, now)
-		d.report = Report{Status: "ok", Kind: req.Action, Plan: p, Started: now, Finished: &now, BootID: bootID(), Message: "演示预览，未联系软件源。请核对计划。"}
+		d.report = Report{Progress: Progress{ID: secure.Random(16)}, Status: "ok", Kind: req.Action, Plan: p, Started: now, Finished: &now, BootID: bootID(), Message: "演示预览，未联系软件源。请核对计划。"}
 	case "package-apply":
 		now := time.Now().UTC()
 		p, err := d.report.applyPlan(req, now)
 		if err != nil {
 			return Status{}, err
 		}
-		d.report = Report{Status: "ok", Kind: req.Action, Changed: len(p.Changes), Started: now, Finished: &now, Message: "已完成演示安装，未修改主机"}
+		d.report = Report{Progress: Progress{ID: secure.Random(16)}, Status: "ok", Kind: req.Action, Changed: len(p.Changes), Started: now, Finished: &now, Message: "已完成演示安装，未修改主机"}
 	case "check", "upgrade", "driver":
 		if req.Action == "driver" {
 			if e := validDrivers([]string{req.Driver}); e != nil {
@@ -94,7 +104,7 @@ func (d *Demo) Do(req Request) (Status, error) {
 			}
 		}
 		now := time.Now().UTC()
-		d.report = Report{Kind: req.Action, Started: now, Finished: &now, Status: "ok", Message: "演示任务完成，未联系软件源或修改主机"}
+		d.report = Report{Progress: Progress{ID: secure.Random(16)}, Kind: req.Action, Started: now, Finished: &now, Status: "ok", Message: "演示任务完成，未联系软件源或修改主机"}
 		if req.Action == "check" {
 			d.report.Pending = []Package{{Name: "linux-image-amd64", From: "演示", To: "示例补丁"}, {Name: "openssh-server", From: "演示", To: "示例补丁"}}
 			d.report.Count = 2

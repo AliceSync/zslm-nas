@@ -1,22 +1,18 @@
 package web
 
 import (
-	"context"
 	"errors"
 	"log"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/AliceSync/zslm-nas/internal/plugin"
-	"github.com/AliceSync/zslm-nas/internal/transfer"
 )
 
 // Keep failure details in the local journal only. Alerts are a fixed, bounded
 // set of component names, never the contents of files or external responses.
 type availability struct {
 	workersDown atomic.Bool
-	fetchDown   atomic.Bool
 	mu          sync.Mutex
 	alerts      []alert
 }
@@ -31,7 +27,8 @@ func (s *Server) warn(title, detail, app string, e error) {
 			return
 		}
 	}
-	s.offline.alerts = append(s.offline.alerts, alert{"orange", title, detail, app})
+	s.offline.alerts = append(s.offline.alerts, alert{Level: "orange", Title: title, Detail: detail, App: app})
+	s.audit.system(app, title, detail, "", false)
 	log.Printf("%s: %v", title, e)
 }
 
@@ -51,19 +48,4 @@ func (s *Server) pluginStatus() []plugin.Status {
 		return nil
 	}
 	return s.plugins.Status()
-}
-
-func (s *Server) watchFetch(ctx context.Context, uid int) {
-	// Let the independently started service bind before reporting an outage.
-	timer := time.NewTimer(5 * time.Second)
-	defer timer.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C:
-			s.offline.fetchDown.Store(!transfer.Ready(ctx, uid))
-			timer.Reset(30 * time.Second)
-		}
-	}
 }

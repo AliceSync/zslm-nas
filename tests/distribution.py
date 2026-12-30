@@ -41,15 +41,21 @@ class DistributionTest(unittest.TestCase):
         call("./scripts/check-assets.sh", "--create", mode, VERSION, self.assets)
 
     def test_guide_links(self):
-        # Relative links must resolve in a fork or unpacked source tree.
-        docs = [*ROOT.glob("*.md"), *(ROOT/"docs").rglob("*.md"),
-                ROOT/"cloud/README.md", ROOT/"website/README.md"]
-        for page in docs:
-            for rel in re.findall(r"\[[^\]]*\]\(([^)]+)\)", page.read_text(encoding="utf-8")):
-                if ":" in rel or rel.startswith("#"):
+        # Local inline links and heading fragments used by this project's
+        # manuals must still work without a Git checkout or network access.
+        documents = [*ROOT.glob("*.md"), *(ROOT/"docs").rglob("*.md"),
+                     ROOT/"website/README.md", ROOT/"cloud/README.md", ROOT/"tools/README.md"]
+        for page in documents:
+            for href in re.findall(r"\]\(([^)\n]+)\)", page.read_text()):
+                if href.startswith(("https://", "http://", "mailto:")):
                     continue
-                path = (page.parent / unquote(rel.split("#")[0])).resolve()
-                self.assertTrue(path.is_relative_to(ROOT) and path.exists(), (page, rel))
+                link, _, fragment = unquote(href).partition("#")
+                target = (page.parent/link).resolve() if link else page
+                self.assertTrue(target.is_relative_to(ROOT) and target.is_file(), (page.name, href))
+                if fragment:
+                    headings = re.findall(r"^#{1,6} (.+)$", target.read_text(), re.M)
+                    ids = {re.sub(r"[^\w -]", "", title.lower()).strip().replace(" ", "-") for title in headings}
+                    self.assertIn(fragment, ids, (page.name, href))
 
     def test_guide_examples(self):
         # Parse examples only. Never execute the privileged commands in a guide.
@@ -286,7 +292,25 @@ esac
             f.truncate(2**31)
         verify()
 
-    @unittest.skipIf(os.geteuid() == 0, "QEMU labs are intentionally unprivileged")
+    def test_acceptance_selection(self):
+        output = self.path/"test-run"
+        sha = "d"*64
+        base = ["python3", "-I", "tools/lab/acceptance.py", "local.img.xz", sha, output, "--dry-run"]
+        cases = call(*base, "--iso", "local.iso", sha, "--sharing-mirror", "sharing", "--zfs-mirror", "zfs",
+                     "--deb", "nas.deb", sha, "--relay", "server.tar.gz", sha).split()[1:]
+        self.assertEqual(len(cases), len(set(cases)))
+        script = runpy.run_path(str(ROOT/"tools/lab/acceptance.py"))
+        self.assertEqual(set(cases), set(script["CASES"]))
+        self.assertEqual(script["SYSTEM"]["fault"], [])
+        for level in ("5", "6", "10"):
+            self.assertEqual(script["SYSTEM"]["raid"+level], ["--initial-sync", level])
+        self.assertEqual(call(*base).split()[1:], script["DEFAULT"])
+        self.assertEqual(call(*base, "--only", "sftp", "accounts").strip(), "Tests: sftp accounts")
+        for args in (["nested"], ["sharing"], ["packages"], ["relay"], ["lifecycle"], ["raid1", "raid1"], ["other"]):
+            call(*base, "--only", *args, ok=False)
+        call(*base, "--iso", "media.iso", "bad checksum", ok=False)
+        self.assertFalse(output.exists())
+
     def test_guest_arguments(self):
         # Record flags, never start QEMU or access a real device here.
         qemu = self.path / "qemu-system-x86_64"
@@ -334,6 +358,19 @@ esac
         call(*multi, env=dict(env, ZSLMNAS_VM_DATA="10"))
         call("./scripts/qemu.sh", "boot", many, env=env)
         self.assertIn("drive=d10,serial=ZSLMNAS-DATA-10", args.read_text())
+        firmware = self.path / "firmware"
+        firmware.mkdir()
+        efi = self.path / "efi"
+        uenv = dict(env, ZSLMNAS_OVMF_DIR=str(firmware), ZSLMNAS_VM_FIRMWARE="uefi")
+        call("./scripts/qemu.sh", "usb", efi, iso, env=uenv, ok=False)
+        self.assertFalse(efi.exists())
+        (firmware/"OVMF_VARS_4M.fd").write_bytes(b"test variables")
+        (firmware/"OVMF_CODE_4M.fd").write_bytes(b"test code")
+        call("./scripts/qemu.sh", "usb", efi, iso, env=uenv)
+        self.assertIn(f"readonly=on,file={firmware}/OVMF_CODE_4M.fd", args.read_text())
+        self.assertEqual((efi/"vars.fd").read_bytes(), b"test variables")
+        call("./scripts/qemu.sh", "boot", efi, env=uenv)
+        self.assertNotIn(str(iso), args.read_text())
         second = self.path / "scsi"
         call("./scripts/qemu.sh", "install", second, iso, env=dict(env, ZSLMNAS_VM_BUS="scsi"))
         call("./scripts/qemu.sh", "boot", second, env=env)
@@ -342,6 +379,12 @@ esac
         self.assertIn("lun=0,drive=os,serial=ZSLMNAS-QEMU-01", bus)
         self.assertNotIn(str(iso), bus)
 
+    def test_current_user_guide(self):
+        manual = (ROOT/"docs/USER-GUIDE.md").read_text()
+        self.assertNotRegex(manual, "应用商店|商店安装|光影放映室|下载中心|下载任务|观察员")
+        for section in ("系统设置 → 共享协议", "通过网页安装虚拟机", "虚拟网络", "个人目录", "用量与配额", "日志中心"):
+            self.assertIn(section, manual)
+
     def test_fork_website(self):
         site = self.path / "site"
         call("./scripts/build-site.sh", site, "ExampleOrg/my-nas")
@@ -349,7 +392,10 @@ esac
         call("./scripts/build-site.sh", self.path / "bad", 'owner/repo" onclick="1', ok=False)
         for page in ("index.html", "install.html", "cloud.html"):
             html = (site / page).read_text()
-            self.assertNotRegex(html, r"@[A-Z_]+@|AliceSync/zslm-nas")
+            self.assertNotRegex(html, r"@[A-Z_]+@|AliceSync/zslm-nas|应用商店|下载中心|assets/store\.png")
+            if page == "index.html":
+                for shot in ("sharing", "homes", "events", "hardware", "progress"):
+                    self.assertIn(f'data-img="{shot}"', html)
             self.assertIn("https://github.com/ExampleOrg/my-nas/releases", html)
             for name in re.findall(r'data-img="([^"]+)"', html):
                 self.assertRegex(name, "^[a-z0-9-]+$")
@@ -438,11 +484,22 @@ test -f docs/user.md && ! test -e docs/local.md && ! test -e tests/scratch.mjs &
                      "cloud/packaging/install.sh", "cloud/packaging/uninstall.sh", "cloud/packaging/zslm-nas-server.service",
                      "cloud/cmd/zslm-nas-server/main.go", "cloud/server/ui/admin.js", "cloud/server/ui/portal.html",
                      "cloud/server/web_test.go", "cloud/cmd/zslm-nas-server/main_test.go", "cloud/protocol/protocol_test.go",
+                     "docs/SHARING.md", "docs/CORE-PLAN.md", "docs/CONSOLE.md", "internal/web/static/logs.js",
+                     "docs/images/sharing.png", "docs/images/homes.png", "docs/images/events.png",
+                     "docs/images/progress.png", "docs/images/hardware.png", "docs/images/storage-recovery.png", "internal/web/prototype.go",
+                     "internal/host/export_mounts.go", "internal/host/hardware.go", "internal/host/discover.go",
+                     "internal/host/vm_network.go", "internal/host/vm_network_test.go", "docs/images/console-login.png",
+                     "internal/appliance/progress.go", "internal/vault/quota.go", "internal/model/share.go",
+                     "internal/sharing/config.go", "internal/web/shares.go", "internal/web/static/shares.js",
+                     "packaging/zslm-nas-smb.service", "packaging/zslm-nas-ftp.service", "packaging/zslm-nas-nfs.service",
+                     "tools/lab/acceptance.py", "tools/lab/nested.py", "tools/lab/nested-view.mjs",
+                     "tools/lab/sharing_lab.py", "tools/lab/hardware.py", "tools/lab/browser-test.sh",
+                     "tools/lab/browser-session.mjs", "tools/lab/maintenance-view.mjs", "tools/lab/storage-view.mjs", "internal/appliance/activity.go",
                      "docs/CLOUD.md", "docs/NETWORK.md", "docs/images/cloud-server.png", "website/cloud.html",
                      "tests/relay.mjs", "tools/lab/relay/main.go", "tools/lab/cloudcheck/main.go", "tools/lab/smoke-cloud.py",
                      "scripts/dist.sh", "scripts/verify-download.sh", "website/index.html",
                      "tools/debian-mirror.py", "tools/lab/monitor.py", "tools/lab/smoke-host.mjs",
-                     "tools/lab/smoke-iso.py", "tools/lab/smoke-storage.py", "tools/lab/signed_app.py",
+                     "tools/lab/smoke-iso.py", "tools/lab/smoke-storage.py", "tools/lab/web_maintenance.py", "tools/lab/signed_app.py",
                      "tools/lab/account_lab.py", "tools/lab/smoke-server.py",
                      "tools/lab/availability.py", "tools/lab/sftp_lab.py", "packaging/sftp.conf",
                      "packaging/zslm-nas-display.service", "packaging/zslm-nas-sftp.service",

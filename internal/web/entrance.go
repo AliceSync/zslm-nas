@@ -56,6 +56,6 @@ func (s *Server) entranceAPI(w http.ResponseWriter, r *http.Request, a session) 
 	default:
 		return nil, os.ErrInvalid
 	}
-	s.audit.record(a.User, ip(r), "网页端口 · "+in.Action, strconv.Itoa(in.Port), err == nil)
+	s.audit.result(a.User, ip(r), "网页端口 · "+in.Action, strconv.Itoa(in.Port), err)
 	return s.ports.Status(), err
 }

@@ -2,22 +2,19 @@ import {$,$$,state,demo,api,hostInfo,hostAction,icon,tile,esc,action,tool,badge,
 import {sync} from './overview.js'
 import {pathField,bindPaths,picker} from './files.js'
 export {storage} from './storage.js'
-import {openVNC} from './console.js'
 
 const pair=arr=>`<div class="metric-pair">${arr.map(([k,v])=>`<div><small>${esc(k)}</small><b>${esc(v)}</b></div>`).join('')}</div>`
 const title=(name,desc,buttons='')=>`<div class="section-title"><div><h2>${esc(name)}</h2><small>${esc(desc)}</small></div><div class="toolbar">${buttons}</div></div>`
-const starting=()=>paths().find(v=>v.name==='local')?.path||defaultDir()
 const warningDemo=text=>demo()?hint(text||'本机演示使用模拟状态，操作不会改变真实系统。'):''
-const keyValues=rows=>`<dl class="kv">${rows.map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`
 
-const serviceNames={'ssh.service':'SSH 远程登录','smbd.service':'SMB 文件共享','nmbd.service':'NetBIOS 名称服务','nfs-server.service':'NFS 共享','cron.service':'定时任务','libvirtd.service':'虚拟机管理','smartmontools.service':'SMART 硬盘监测','systemd-timesyncd.service':'系统时间同步'}
+const serviceNames={'ssh.service':'SSH 远程登录','cron.service':'定时任务','libvirtd.service':'虚拟机管理','smartmontools.service':'SMART 硬盘监测','systemd-timesyncd.service':'系统时间同步'}
 const verbs={start:'启动',stop:'停止',enable:'开机启动',disable:'取消自启',restart:'重启',shutdown:'关机',reboot:'重启',destroy:'强制关机',eject:'弹出镜像',delete:'删除'}
 export async function services(w){
  let units=[]
  const load=async()=>{
   units=(await hostInfo('services')).services||[]
   w.html(`<div class="page">${title('系统服务','仅显示主机代理允许管理的单元。')}
-   ${warningDemo()}${hint('系统 SMB / NFS 服务有独立的安全策略。作死Nas 应用权限仅适用于文件管理、WebDAV 和插件接口。')}
+   ${warningDemo()}${hint('网络共享服务由系统设置中的“共享协议”统一管理。')}
    <div class="table-wrap adapt"><table><thead><tr><th>服务</th><th>运行状态</th><th>开机策略</th><th>控制</th></tr></thead><tbody>
    ${units.map((u,i)=>{
     const running=u.active==='active',present=u.load==='loaded',auto=u.enabled==='enabled'
@@ -145,117 +142,4 @@ export async function plugins(w){
  w.refresh=load
  w.repeat(load,4000)
  await load()
-}
-
-const stages={waiting:'等待中',running:'下载中',cancelled:'已取消',failed:'失败',complete:'校验通过'}
-export async function downloads(w,params={}){
- let tasks=[],record=''
- const load=async()=>{
-  const data=await api('downloads',undefined,{background:true})
-  if(JSON.stringify(data)===record&&$('.page',w.body))return
-  tasks=data;record=JSON.stringify(data)
-  const n=tasks.filter(t=>['waiting','running'].includes(t.status)).length
-  const items=tasks.map((t,i)=>{
-   const live=['waiting','running'].includes(t.status)
-   const complete=t.status==='complete'
-   const percent=complete?100:t.total>0?Math.floor(t.bytes*100/t.total):0
-   return `<div class="card stack" data-i="${i}">
-    <div class="line"><span class="mini-icon ${complete?'mint':''}">${icon(complete?'circle':'download',21)}</span>
-    <div class="stack-info grow"><strong>${esc(t.path.split('/').pop())}</strong><small>${esc(t.user)} · ${esc(t.source)} · ${esc(t.path)}</small></div>${badge(stages[t.status],complete?'green':t.status==='failed'?'red':live?'blue':'gray')}</div>
-    ${live?`<progress ${t.total>0?'value="'+percent+'"':''} max="100"></progress>`:''}
-    ${t.error?hint(t.error,'warning'):''}
-    <div class="space-between wrap"><small>${bytes(t.bytes)} ${t.total>0?'/ '+bytes(t.total):''} · ${date(t.created)} · ${t.connections||1} 路连接 · ${t.proxied?'代理':'直连'}</small><div class="toolbar">
-    ${tool('info','查看任务详情','details')}${live?action('取消','cancel','stop','compact'):complete?action('所在目录','folder','folder','compact'):action('重新提交','retry','restart','compact')}</div></div>
-   </div>`
-  }).join('')
-  w.html(`<div class="page">${title('下载中心',`${n} 个进行中 · 最多同时下载 2 项`,action('新建下载','add','plus','primary'))}
-   ${demo()?hint('已关闭外网下载。创建离线样本可体验摘要验证和落盘。'):hint('仅接受公网 HTTPS 直链，单文件上限 64 GiB。请独立核对发布方的 SHA-256。')}
-   ${items||empty('尚无下载任务','download','下载完成且摘要一致后，文件才会出现在所选目录。')}</div>`)
- }
- async function create(path,old=null){
-  const sample=state.overview||{}
-  const ok=await dialog('新建下载',
-   field('HTTPS 直链','url',demo()?sample.sampleURL:'','url',demo()?'readonly':'placeholder="https://…" required')+
-   pathField('保存到','directory',path||starting())+
-   field('文件名','file',old?.path.split('/').pop()||(demo()?'校验样本.txt':''),'text','required')+
-   field('发布方 SHA-256','sha256',old?.sha256||(demo()?sample.sampleHash:''),'text','required pattern="[A-Fa-f0-9]{64}" maxlength="64" spellcheck="false"')+
-   select('最大并发连接数','threads',Object.fromEntries(Array.from({length:8},(_,i)=>[i+1,i+1+' 路'])),String(old?.threads||4))+
-   (state.me.managed&&state.me.role==='admin'?check('此次直连，跳过下载代理','direct',false):'')+
-   hint(demo()?'样本由程序在本机生成。此演示不会连接公网。':'仅限公网 HTTPS 443，不跟随重定向。服务器不支持分段时使用单连接。管理员可在系统管理中配置下载代理。'),{
-    ok:'开始下载',ready:form=>{
-     bindPaths(form)
-     form.elements.url.onchange=e=>{try{if(!form.elements.file.value)form.elements.file.value=decodeURIComponent(new URL(e.target.value).pathname.split('/').pop())}catch{}}
-    },
-    submit:x=>api('downloads',{action:'add',url:x.url,path:join(x.directory,x.file),sha256:x.sha256,threads:Number(x.threads),direct:!!x.direct})
-   })
-  if(ok){notice('下载任务已提交');await load();setTimeout(()=>attempt(load),500)}
- }
- w.act=async(act,b)=>{
-  if(act==='add')return create(demo()&&state.me.role==='admin'?'/local/下载':starting())
-  const t=tasks[Number(b.closest('[data-i]').dataset.i)]
-  if(act==='cancel'){await api('downloads',{action:'cancel',id:t.id});await load()}
-  if(act==='details')return view('任务详情',keyValues([['来源主机',t.source],['保存位置',t.path],['预期 SHA-256',t.sha256],['并发连接',String(t.connections||1)+' / '+(t.threads||1)],['连接方式',t.proxied?'使用代理':'直连'],['状态',stages[t.status]],['完成时间',date(t.finished)]]))
-  if(act==='folder')return openApp('files',{path:parent(t.path)})
-  if(act==='retry')return create(parent(t.path),t)
- }
- w.refresh=load
- w.navigate=({path})=>create(path)
- w.repeat(load,2500)
- await load()
- if(params.path)await create(params.path)
-}
-
-const vmStates={running:'运行中','shut off':'已关机',paused:'已暂停',blocked:'阻塞',crashed:'异常',unknown:'身份或服务异常',idle:'空闲'}
-export async function virtual(w,params={}){
- let data,stamp=''
- const load=async()=>{
-  const d=await hostInfo('vms')
-  if(JSON.stringify(d)===stamp&&$('.page',w.body))return
-  data=d;stamp=JSON.stringify(d)
-  const {vms=[],features}=data
-  w.html(`<div class="page">${title('虚拟机',features.kvm?'QEMU / KVM · 硬件加速':'QEMU · 软件模拟',action('安装虚拟机','new','plus','primary',features.libvirt?'':'disabled'))}
-   ${!features.libvirt?hint('主机未安装 libvirt 和 QEMU 组件，暂时无法创建虚拟机。','warning'):warningDemo('演示仅模拟电源状态与 ISO 校验。图形安装控制台需在正式主机使用。')}
-   ${vms.length?`<div class="grid2">${vms.map((v,i)=>{
-    const live=v.state==='running',off=v.state==='shut off',error=v.state==='unknown'
-    return `<article class="card stack" data-i="${i}">
-     <div class="line">${tile('vm',44)}<div class="stack-info grow"><strong>${esc(v.name)}</strong><small>${esc(v.engine.toUpperCase())} · ${v.network?'默认 NAT':'网络隔离'}</small></div>
-      ${pill(vmStates[v.state]||v.state,error?'red':live?'green':'gray')}</div>
-     ${pair([['vCPU',v.cpus+' 核'],['内存',v.memory+' MiB'],['磁盘',v.disk+' GiB']])}
-     <div class="space-between"><small>${v.iso?'已插入安装镜像':'光驱空置'}</small>
-      <div class="toolbar">${tool('info','详情','info')}${v.iso?tool('disk','弹出镜像','eject'):''}</div></div>
-     <div class="toolbar">
-      ${off?action('启动','start','play','primary compact')+tool('trash','删除虚拟机','delete'):''}
-      ${live?action('图形控制台','console','vm','primary compact',demo()?'disabled title="演示环境无真实虚拟机"':'')+action('关机','shutdown','power','compact')+tool('restart','重启','reboot'):''}
-      ${!off&&!error?tool('stop','强制关机','destroy'):''}
-     </div></article>`
-   }).join('')}</div>`:empty('还没有虚拟机','vm','先用文件管理上传已验证来源的安装 ISO，再创建虚拟机。')}
-   ${hint('安装时从虚拟光驱引导。启动后打开图形控制台，完成系统安装并弹出镜像。虚拟磁盘独立存放在主机的 libvirt 镜像目录。')}
-   </div>`)
- }
- const create=async path=>{
-  const done=await dialog('安装虚拟机',
-   field('名称','name','','text','required placeholder="debian-lab" pattern="[a-z][a-z0-9_\\-]{0,30}"')+
-   pathField('ISO 9660 安装镜像（最大 16 GiB）','path',path||'','iso')+
-   field('发布方 SHA-256','sha256','','text','required pattern="[A-Fa-f0-9]{64}" maxlength="64" spellcheck="false"')+
-   `<div class="form-grid">${field('vCPU 数量','cpus',2,'number','min="1" max="16" required')}${field('内存 MiB','memory',2048,'number','min="512" max="32768" required')}
-   ${field('虚拟磁盘 GiB','disk',32,'number','min="4" max="512" required')}${select('网络','net',{none:'隔离 · 无网卡',nat:'默认 NAT'},'none')}</div>`+
-   hint('使用 x86-64、Q35 和 VirtIO 磁盘。创建时将校验镜像并预留磁盘空间，虚拟机目录需能容纳磁盘、ISO 副本和 4 GiB 余量。仅使用来自可信发布方的镜像。','warning'),
-   {wide:true,ok:'创建并启动',progress:'校验并安装…',ready:bindPaths,submit:x=>api('install',{path:x.path,vm:{name:x.name,cpus:Number(x.cpus),memory:Number(x.memory),disk:Number(x.disk),network:x.net==='nat',sha256:x.sha256}})})
-  if(done){notice('虚拟机已启动');await load()}
- }
- w.act=async(act,b)=>{
-  if(act==='new')return create()
-  const v=data.vms[Number(b.closest('article').dataset.i)]
-  if(act==='console')return openVNC(v.name)
-  if(act==='info')return view('虚拟机详情',keyValues([['名称',v.name],['UUID',v.uuid||'演示'],['引擎',v.engine],['ISO SHA-256',v.sha256||'—'],['硬盘','RAW · VirtIO'],['图形接口','本地主机 VNC Unix 套接字']]))
-  const del=act==='delete',danger=del||act==='destroy'
-  const result=await dialog(verbs[act]+' · '+v.name,
-   (del?hint('将永久删除虚拟机定义、系统盘和 ISO 副本，输入 DELETE '+v.name+' 确认。','danger')+field('确认短语','confirm','','text','required'):
-   hint(danger?'强制断电可能损坏系统和文件。':'确认要对 '+v.name+' 执行“'+verbs[act]+'”吗？',danger?'warning':'info')),
-   {danger,ok:verbs[act],submit:x=>hostAction({op:'vm',name:v.name,action:act,confirm:x.confirm})})
-  if(result){notice('请求已提交');await load()}
- }
- w.refresh=load;w.navigate=({path})=>create(path)
- await load()
- if(params.path)await create(params.path)
 }

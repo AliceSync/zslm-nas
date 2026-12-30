@@ -49,7 +49,7 @@ done
 if [ -x /usr/bin/virsh ] && [ -x /usr/bin/qemu-system-x86_64 ] && getent passwd libvirt-qemu >/dev/null; then
     passed 'libvirt and QEMU executables present'
 else
-    advice 'VM installation requires libvirt-daemon-system, libvirt-daemon-driver-qemu, libvirt-clients, qemu-system-x86'
+    advice 'VM installation requires libvirt-daemon-system, libvirt-daemon-driver-qemu, libvirt-clients, qemu-system-x86, qemu-utils'
 fi
 [ -c /dev/kvm ] && passed '/dev/kvm present' || advice 'KVM unavailable. Check virtualization settings for hardware acceleration.'
 if command -v ss >/dev/null; then

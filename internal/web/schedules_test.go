@@ -1,3 +1,5 @@
+//go:build nasprototype
+
 package web
 
 import (
@@ -51,7 +53,7 @@ func TestScheduledAppRespectsAccountAndACL(t *testing.T) {
 	b.call(200, "POST", "/api/store", edit)
 	member.call(403, "POST", "/api/apps", appAction{Action: "tick", ID: id, Digest: digest})
 	now := time.Now().UTC()
-	s.runDue(t.Context(), now)
+	s.extra.(*labComponent).runDue(t.Context(), now)
 	run := info(b).Schedules[id]
 	if run.Result != "ok" || !run.Next.Equal(now.Add(15*time.Minute)) {
 		t.Fatal(run)
@@ -62,13 +64,13 @@ func TestScheduledAppRespectsAccountAndACL(t *testing.T) {
 	req := appAction{Action: "open", ID: id, Digest: digest}
 	rows := func() []any { return parse(t, member.call(200, "POST", "/api/apps", req))["rows"].([]any) }
 	history := rows()
-	if len(history) != 1 || !strings.Contains(history[0].(map[string]any)["body"].(string), "1 个文件 · 0 个子目录 · 3 字节") {
+	if len(history) != 1 || !strings.Contains(history[0].(map[string]any)["body"].(string), "1 个文件 · 1 个子目录 · 3 字节") {
 		t.Fatal(history)
 	}
 	if parse(t, b.call(200, "POST", "/api/apps", req))["rows"] != nil {
 		t.Fatal("history leaked")
 	}
-	s.runDue(t.Context(), now.Add(14*time.Minute))
+	s.extra.(*labComponent).runDue(t.Context(), now.Add(14*time.Minute))
 	if len(rows()) != 1 {
 		t.Fatal("early repeat")
 	}
@@ -82,7 +84,7 @@ func TestScheduledAppRespectsAccountAndACL(t *testing.T) {
 		t.Fatal("manual run")
 	}
 	change(map[string]any{"action": "rule", "rule": model.Rule{Path: "/local", Subject: "user:run", Deny: model.Browse}})
-	s.runDue(t.Context(), now.Add(time.Hour))
+	s.extra.(*labComponent).runDue(t.Context(), now.Add(time.Hour))
 	if info(b).Schedules[id].Result != "error" || len(rows()) != 2 {
 		t.Fatal("ignored revoked access")
 	}

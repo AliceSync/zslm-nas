@@ -30,7 +30,7 @@ func (m *Engine) power(ctx context.Context, action string) error {
 	if _, e = os.Stat(m.file("enrolled")); e != nil {
 		return os.ErrPermission
 	}
-	r, e := m.currentReport(ctx)
+	r, e := m.readReport(ctx, true)
 	if e != nil || r.Status == "running" || r.Status == "queued" {
 		return errors.New("存在未结束的系统维护，请稍后再试")
 	}

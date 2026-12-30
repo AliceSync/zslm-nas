@@ -14,11 +14,14 @@
 | `scripts/verify-download.sh` | [核验单个本地下载的摘要或签名清单](../docs/RELEASE.md#核对单个附件) |
 | `tools/lab/verify-rebuild.sh` | 从本地源码清单复建 NAS 安装包、中继双架构包与可选官网，逐字节比对 |
 | `tools/lab/verify-images.sh`、`smoke-iso.py`、`framecheck/` | 只读检查完整附件，识别 BIOS 或 UEFI 试装画面，核对首启 |
+| `tools/lab/acceptance.py` | [串行运行隔离验收用例](../docs/QEMU.md#串行验收)，支持选择场景，保留日志、用时与截图 |
 | `tools/lab/smoke-debian.sh`、`guest-debian.sh` | [在新 Debian 13 控制台测试独立安装包](../docs/QEMU.md#单独测试-debian-安装包) |
-| `tools/lab/smoke-host.mjs` | `--entry` 验证浏览器注册、同名 Web SSH 和重启提示，`--raid1` 验证双盘，`--vm` 验证嵌套虚拟机和关机保护 |
+| `tools/lab/browser-test.sh`、`browser-session.mjs`、`smoke-host.mjs`、`storage-view.mjs`、`maintenance-view.mjs` | `--entry` 验证浏览器注册、同名 Web SSH 和重启提示，`--raid1` 验证双盘，`--rebuild` 验证找回原池和释放重建，`--vm` 验证嵌套虚拟机和关机保护，`--maintenance` 验证[下载停止与编译进度](../docs/QEMU.md#用浏览器核对维护任务) |
+| `tools/lab/nested.py`、`nested-view.mjs` | `browser-test.sh --nested` 完整试装、网卡接入、硬盘首启与注册检查，见[图形控制台](#嵌套虚拟机与图形控制台) |
 | `tools/lab/availability.py`、`sftp_lab.py` | 由 `smoke-storage.py` 调用的[启动故障与 SFTP 测试](../docs/QEMU.md#可访问性共享与休眠) |
-| `tools/lab/smoke-storage.py`、`signed_app.py`、`account_lab.py` | [账户撤销、单盘、RAID 故障、OpenZFS、签名应用和 APT 实验](../docs/QEMU.md#存储池和保护测试) |
-| `tools/lab/check-otp.py`、`otpcheck/` | 可选的本机 ZBar 二维码解码测试，使用 200 组公开的身份验证器样例 |
+| `tools/lab/smoke-storage.py`、`account_lab.py`、`hardware.py` | [账户撤销、单盘、RAID 故障、旧池接管、虚拟硬件和 OpenZFS](../docs/QEMU.md#存储池和保护测试) |
+| `tools/lab/sharing_lab.py`、`web_maintenance.py` | 由存储测试调用的[共享协议客户端](../docs/QEMU.md#共享协议客户端)与[网页 APT 和 DKMS](../docs/QEMU.md#软件包安装和可选-openzfs-实验) |
+| `tools/lab/check-otp.py`、`otpcheck/` | 可选的本机 ZBar 二维码解码测试，使用 220 组测试样例 |
 | `tools/lab/smoke-server.py` | 校验并运行 AMD64 或 ARM64 中继包，检查证书与管理入口隔离 |
 | `tools/lab/smoke-cloud.py` | 真实安装中继、验证隧道、代理、DNS 和吊销 |
 | `tools/lab/ubuntu-tools.py` | 可选的 Ubuntu 工具解包程序，不修改宿主机软件包状态 |
@@ -136,6 +139,12 @@ BROWSER_BINARY=/usr/bin/chromium DRIVER_PORT=9515 \
 脚本在自己的新实例中注册测试管理员。Web SSH 以绑定的普通系统账户登录，执行 `id` 验证身份后退出。测试从已校验的 ISO 副本中取出 BIOS 版 GRUB，制作仅含关机菜单的光盘。随后上传光盘，通过网页创建隔离的 1 核、512 MiB 内存、4 GiB 虚拟盘的客户机。
 
 测试会请求关闭外层 NAS 虚拟机，检查运行中的客户机能否阻止关机。接着在网页图形控制台核对引导菜单，用回车键让客户机关机，再通过管理接口关闭外层实例。截图保留在 `lab/guest/`。不安装第三方操作系统，不连接外部网络。
+
+若要实际安装作死Nas，在同一目录使用下方命令。此测试自行启动独立的 ChromeDriver，需保留 32 GiB 临时空间、20 GiB 测试数据盘、Go 和[安装器预览环境](../docs/QEMU.md#自动试装raid-与虚拟机)。推荐嵌套 KVM。首次开机断网，弹出 ISO 后再给来宾加网卡。外层 QEMU 始终限制出站访问。
+
+```sh
+./tools/lab/browser-test.sh --nested "dist/full/$raw" "$digest" lab/guest-install "dist/full/$iso" "$iso_digest"
+```
 
 ## 可选的 Ubuntu 无头环境
 

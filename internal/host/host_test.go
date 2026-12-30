@@ -106,6 +106,7 @@ func TestServiceAllowList(t *testing.T) {
 		{Op: "service", Name: "systemd.service", Action: "stop"},
 		{Op: "plugin", Name: "x@escape", Action: "start"},
 		{Op: "logs", Name: "--all"},
+		{Op: "service", Name: "zfs-load-module.service", Action: "restart"},
 		{Op: "service", Name: "ssh.service", Action: "stop;reboot"},
 		{Op: "plugin", Name: "verify", Action: "enable"},
 	} {
@@ -178,21 +179,21 @@ func TestInventorySafety(t *testing.T) {
 func TestDomainAndISO(t *testing.T) {
 	data := make([]byte, 65536)
 	copy(data[32769:], "CD001")
-	v := VM{Name: "lab", CPUs: 2, Memory: 2048, Disk: 20, Engine: "qemu", SHA256: secure.Digest(string(data)), UUID: newID()}
+	v := VM{Name: "lab", CPUs: 2, Memory: 2048, Disks: []VMDisk{{Slot: 1, Size: 20, Bus: "virtio", Pool: "local", Format: "raw", Cache: "none"}}, NIC: "virtio", Video: "vga", CPUModel: "default", Engine: "qemu", SHA256: secure.Digest(string(data)), UUID: newID()}
 	dir := t.TempDir()
-	if e := saveISO(filepath.Join(dir, "boot.iso"), bytes.NewReader(data), v.SHA256, int64(len(data))); e != nil {
+	if _, e := saveISO(filepath.Join(dir, "boot.iso"), bytes.NewReader(data), v.SHA256, int64(len(data))); e != nil {
 		t.Fatal(e)
 	}
 	if st, e := os.Lstat(filepath.Join(dir, "boot.iso")); e != nil || st.Mode().Perm() != 0400 {
 		t.Fatal("ISO must be private", e)
 	}
-	if e := saveISO(filepath.Join(dir, "changed.iso"), bytes.NewReader(append(data, 'x')), v.SHA256, int64(len(data))); e == nil {
+	if _, e := saveISO(filepath.Join(dir, "changed.iso"), bytes.NewReader(append(data, 'x')), v.SHA256, int64(len(data))); e == nil {
 		t.Fatal("accepted changed ISO size")
 	}
-	if e := saveISO(filepath.Join(dir, "bad.iso"), bytes.NewReader(data), strings.Repeat("0", 64), int64(len(data))); e == nil {
+	if _, e := saveISO(filepath.Join(dir, "bad.iso"), bytes.NewReader(data), strings.Repeat("0", 64), int64(len(data))); e == nil {
 		t.Fatal("hash bypass")
 	}
-	doc, e := domainXML(v, dir)
+	doc, e := domainXML(v, dir, "/srv/zslm-nas")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -210,7 +211,7 @@ func TestDomainAndISO(t *testing.T) {
 		t.Fatal("unsafe path")
 	}
 	v.Name = "foo</name>"
-	if _, e = domainXML(v, dir); e == nil {
+	if _, e = domainXML(v, dir, "/srv/zslm-nas"); e == nil {
 		t.Fatal("XML injection")
 	}
 }

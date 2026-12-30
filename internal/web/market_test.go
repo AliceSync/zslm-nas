@@ -1,3 +1,5 @@
+//go:build nasprototype
+
 package web
 
 import (
@@ -9,6 +11,8 @@ import (
 	"github.com/AliceSync/zslm-nas/internal/market"
 	"github.com/AliceSync/zslm-nas/internal/model"
 )
+
+func init() { fixtureComponent = startLab }
 
 func TestManagedEnrollmentStoreAndGrants(t *testing.T) {
 	s, ts, b := fixture(t, false)
@@ -25,7 +29,7 @@ func TestManagedEnrollmentStoreAndGrants(t *testing.T) {
 		t.Fatal("not activated")
 	}
 	b.call(403, "POST", "/api/console", map[string]string{"kind": "ssh", "name": "another"})
-	b.call(403, "POST", "/api/host", map[string]any{"request": map[string]any{"op": "market", "market": map[string]string{"action": "list"}}})
+	b.call(400, "POST", "/api/host", map[string]any{"request": map[string]any{"op": "market", "market": map[string]string{"action": "list"}}})
 	b.call(403, "POST", "/api/host", map[string]any{"request": map[string]any{"op": "appliance", "system": map[string]string{"action": "check"}}})
 	b.call(200, "POST", "/api/policy", map[string]any{"action": "addUser", "name": "read", "role": "member", "newPassword": testPW, "revision": s.store.Snapshot().Revision})
 	other := makeBrowser(t, ts)

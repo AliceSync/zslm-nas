@@ -19,7 +19,7 @@ func TestOptionalServicesFailIndependently(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(vol, "local/data"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	cfg := Config{Dir: root, Volumes: vol, Host: host.NewDemo(vol)}
+	cfg := Config{testComponent: fixtureComponent, Dir: root, Volumes: vol, Host: host.NewDemo(vol)}
 	s, e := New(cfg)
 	if e != nil {
 		t.Fatal(e)
@@ -55,13 +55,21 @@ func TestOptionalServicesFailIndependently(t *testing.T) {
 	}
 	owner.csrf = parse(t, owner.call(200, "POST", "/api/login", creds))["csrf"].(string)
 	info := owner.call(200, "GET", "/api/overview", nil)
-	for _, warning := range []string{"下载服务已暂停", "云服务已暂停", "存储扫描工具已暂停", "通知历史已转为临时记录", "定时应用已暂停", "审计记录无法完整读取"} {
+	warnings := []string{"云服务已暂停", "存储扫描工具已暂停", "通知历史已转为临时记录", "审计记录无法完整读取"}
+	if s.extra != nil {
+		warnings = append(warnings, "下载服务已暂停", "定时应用已暂停")
+	}
+	for _, warning := range warnings {
 		if !bytes.Contains(info, []byte(warning)) {
 			t.Error("missing", warning)
 		}
 	}
 	owner.call(400, "GET", "/api/plugins", nil)
-	owner.call(400, "GET", "/api/downloads", nil)
+	if s.extra != nil {
+		owner.call(400, "GET", "/api/downloads", nil)
+	} else {
+		owner.call(404, "GET", "/api/downloads", nil)
+	}
 	owner.call(200, "GET", "/api/files?path=/local", nil)
 	owner.call(200, "GET", "/api/notifications", nil)
 	ts.Close()

@@ -212,6 +212,10 @@ func TestSelfHostedLifecycle(t *testing.T) {
 	remote.csrf = parse(t, remote.call(200, "POST", "/api/login", credential{User: "tester", Password: testPW}, "Origin", remote.base))["csrf"].(string)
 	remote.call(403, "GET", "/api/remote", nil)
 	remote.call(403, "GET", "/api/remote?view=certificate", nil)
+	for _, route := range []string{"/api/shares?protocol=webdav", "/api/media", "/api/sftp"} {
+		remote.call(403, "GET", route, nil)
+		remote.call(403, "POST", strings.Split(route, "?")[0], map[string]any{"action": "delete"})
+	}
 	stateInfo := parse(t, remote.call(200, "GET", "/api/session", nil))
 	if stateInfo["remote"] != true || !strings.Contains(stateInfo["transport"].(string), "TLS 1.3") {
 		t.Fatal("missing browser transport identity")
@@ -274,14 +278,17 @@ func TestSelfHostedLifecycle(t *testing.T) {
 	waitFor(t, func() bool { return state()["state"] == "online" })
 	remote.call(401, "GET", "/api/overview", nil)
 	lan.call(200, "GET", "/api/overview", nil)
-	// Enabling WebDAV still requires NAS credentials with a scoped grant.
+	// Enabling the relay feature still requires separate share credentials.
 	action(map[string]any{"action": "authorize"}, map[string]any{"address": address, "features": switches{DAV: true}})
 	waitFor(t, func() bool { return state()["state"] == "online" })
 	dav := trustedBrowser(t, public.Addr().String(), remote.base, inner)
-	dav.call(401, "GET", "/dav/large.bin", nil)
-	dav.dav = parse(t, lan.call(200, "POST", "/api/account", map[string]string{"action": "dav", "root": "/local", "mode": "inherit"}))["token"].(string)
-	dav.call(404, "GET", "/dav/local/large.bin", nil)
-	if got := dav.call(206, "GET", "/dav/large.bin", nil, "Range", "bytes=7-28"); string(got) != body[7:29] {
+	dav.call(401, "GET", "/dav/shared/large.bin", nil)
+	lan.call(200, "POST", "/api/files", map[string]any{"action": "mkdir", "path": "/local/shared"})
+	lan.call(200, "POST", "/api/files", map[string]any{"action": "copy", "path": "/local/large.bin", "to": "/local/shared/large.bin"})
+	dav.dav, _ = addDAV(t, lan, "shared", "/local/shared", "read")
+	dav.davLogin = "zs_shared"
+	dav.call(404, "GET", "/dav/shared/local/large.bin", nil)
+	if got := dav.call(206, "GET", "/dav/shared/large.bin", nil, "Range", "bytes=7-28"); string(got) != body[7:29] {
 		t.Fatal("remote DAV bytes")
 	}
 	mg(map[string]any{"action": "revoke", "id": id, "token": standby[:16]})

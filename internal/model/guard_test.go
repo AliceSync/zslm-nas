@@ -66,7 +66,7 @@ func TestInvalidCredentialRecord(t *testing.T) {
 		func(a *Account) { a.Password.Iterations = 1 },
 		func(a *Account) { a.Password.Sum = "not a digest" },
 		func(a *Account) { a.Password.Salt = "" },
-		func(a *Account) { a.DAV = []DAVToken{{Hash: "none"}} },
+		func(a *Account) { a.SFTP = []SFTPDevice{{Hash: "none"}} },
 		func(a *Account) { a.MFA = "bad" },
 		func(a *Account) { a.LastStep = -1 },
 		func(a *Account) { a.Recovery = []string{"plain"} },

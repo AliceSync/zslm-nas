@@ -64,3 +64,33 @@ func TestWritableStateRequiresKnownHealthyArray(t *testing.T) {
 		}
 	}
 }
+
+func TestRetirementRequiresObservedReadiness(t *testing.T) {
+	v := Volume{UUID: newID(), Level: "5", Stage: "ready", Disks: make([]Disk, 3)}
+	a := Array{Device: "md127", UUID: v.UUID, Level: "raid5", State: "write-pending", Sync: "idle", Disks: []string{"vda", "vdb", "vdc"}, Size: 4 << 30}
+	reads := 0
+	next := func() []Array {
+		reads++
+		if reads == 2 {
+			a.State = "clean"
+		}
+		return []Array{a}
+	}
+	if _, e := retirementArray(t.Context(), v, next); e != nil || reads != 2 {
+		t.Fatal(e, reads)
+	}
+	a.Degraded = 1
+	if _, e := retirementArray(t.Context(), v, next); e == nil {
+		t.Fatal("accepted degraded array")
+	}
+	a.Degraded = 0
+	a.Sync = "recover"
+	if _, e := retirementArray(t.Context(), v, next); e == nil {
+		t.Fatal("accepted recovery")
+	}
+	a.Sync = "idle"
+	a.UUID = newID()
+	if _, e := retirementArray(t.Context(), v, next); e == nil {
+		t.Fatal("accepted wrong UUID")
+	}
+}

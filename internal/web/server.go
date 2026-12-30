@@ -26,23 +26,40 @@ import (
 	"github.com/AliceSync/zslm-nas/internal/loginguard"
 	"github.com/AliceSync/zslm-nas/internal/media"
 	"github.com/AliceSync/zslm-nas/internal/model"
-	"github.com/AliceSync/zslm-nas/internal/netcfg"
 	"github.com/AliceSync/zslm-nas/internal/notify"
 	"github.com/AliceSync/zslm-nas/internal/plugin"
 	"github.com/AliceSync/zslm-nas/internal/ports"
 	"github.com/AliceSync/zslm-nas/internal/secure"
-	"github.com/AliceSync/zslm-nas/internal/transfer"
 	"github.com/AliceSync/zslm-nas/internal/vault"
 	"github.com/AliceSync/zslm-nas/internal/version"
 )
 
 const Version = version.Number
 
-//go:embed static/*.html static/*.js static/*.css static/*.svg static/*.png
+// Only include active desktop modules. Experimental store code stays in
+// the source tree and is not served by a NAS installation.
+//
+//go:embed static/*.html static/*.css static/*.svg static/*.png
+//go:embed static/accounts.js static/appliance.js static/chunks.js static/console.js static/core.js static/desktop.js
+//go:embed static/files.js static/icons.js static/logs.js static/network.js static/overview.js static/ports.js
+//go:embed static/profile.js static/protection.js static/reboot.js static/remote.js static/rfb-input.js
+//go:embed static/shares.js static/storage-members.js static/storage.js static/system.js static/theme.js static/virtual.js
 var desktop embed.FS
 
+// Extra components may handle otherwise unknown routes after the normal
+// session and CSRF checks. No initializer is exported or enabled in a NAS
+// release. The offline suite exercises lifecycle and resource revocation.
+type component interface {
+	handles(string) bool
+	request(http.ResponseWriter, *http.Request, session) (any, error)
+	busy() bool
+	checkVolume(string) error
+	revoke(string)
+	alerts() []alert
+	close()
+}
 type Config struct {
-	FetchUID           int
+	testComponent      func(context.Context, *Server) component
 	SFTP               *SFTPSocket
 	WorkersUnavailable bool
 	LinkUnavailable    bool
@@ -60,6 +77,8 @@ type Config struct {
 	CheckVolume        func(string, *os.File) error
 }
 type Server struct {
+	extra       component
+	exportMu    sync.Mutex
 	sftp        fileGateway
 	offline     availability
 	inbox       *notify.Center
@@ -68,6 +87,7 @@ type Server struct {
 	ports       *ports.Manager
 	relay       *gateway
 	maintenance maintenanceAlerts
+	shareAlerts maintenanceAlerts
 	releases    releases
 	loops       sync.WaitGroup
 	writeGate   sync.RWMutex
@@ -75,8 +95,7 @@ type Server struct {
 	reboot      rebootWatch
 	guard       *loginguard.Guard
 	media       *media.Controller
-	marketMu    sync.RWMutex
-	schedules   appSchedules
+	volumeMu    sync.RWMutex
 	networkMu   sync.Mutex
 	systemMu    sync.Mutex
 	setupMu     sync.Mutex
@@ -91,7 +110,6 @@ type Server struct {
 	auth        auth
 	hub         console.Hub
 	plugins     *plugin.Broker
-	downloads   *transfer.Queue
 	metrics     metrics
 	health      healthCache
 	webTLS      *secure.WebTLS
@@ -151,13 +169,6 @@ func New(cfg Config) (*Server, error) {
 			s.WorkerFailure(e)
 		}
 	}
-	s.downloads, e = transfer.New(filepath.Join(cfg.Dir, "queue.json"), s.files, s.demo, cfg.FetchUID, func(t transfer.Task) {
-		s.audit.record(t.User, "local", "下载 · "+t.Status, t.Path, t.Status == "complete")
-	})
-	if e != nil {
-		s.downloads = transfer.Disabled()
-		s.warn("下载服务已暂停", "请检查 queue.json。原队列未修改，系统不会重放或覆盖损坏的任务。", "downloads", e)
-	}
 	static, e := fs.Sub(desktop, "static")
 	if e != nil {
 		return nil, e
@@ -167,12 +178,8 @@ func New(cfg Config) (*Server, error) {
 	s.metrics.init(s.demo)
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
-	if !cfg.Demo && s.downloads.Available() {
-		if cfg.FetchUID <= 0 {
-			s.warn("下载进程未就绪", "请核对下载服务的独立身份。管理页不会代替它访问下载源。", "downloads", os.ErrPermission)
-		} else {
-			s.loops.Go(func() { s.watchFetch(ctx, cfg.FetchUID) })
-		}
+	if cfg.testComponent != nil {
+		s.extra = cfg.testComponent(ctx, s)
 	}
 	if cfg.Managed && !cfg.Demo {
 		if cfg.SFTP == nil {
@@ -180,14 +187,6 @@ func New(cfg Config) (*Server, error) {
 		} else if err := s.startSFTP(ctx, *cfg.SFTP); err != nil {
 			s.warn("SFTP 接口不可用", "请检查独立服务与通信目录。", "shares", err)
 		}
-	}
-	if err := s.schedules.init(s.dir); err != nil {
-		s.schedules.file = ""
-		s.schedules.runs = make(map[string]scheduleStatus)
-		s.warn("定时应用已暂停", "请核对 app-jobs.json，检查完成前不会执行定时任务。", "market", err)
-	} else {
-		s.schedules.wg.Add(1)
-		go s.scheduleLoop(ctx)
 	}
 	if cfg.LinkUnavailable {
 		s.warn("云服务已暂停", "请检查 zslm-nas-link 服务账户，局域网登录仍可用。", "system", os.ErrPermission)
@@ -198,25 +197,33 @@ func New(cfg Config) (*Server, error) {
 		}
 	}
 	s.media = media.New(s.store, s.files, s.demo)
+	s.audit.system("web", "管理服务启动", "版本 "+Version, "", true)
 	s.loops.Go(func() { s.media.Watch(ctx) })
 	s.loops.Go(func() { s.monitor(ctx) })
 	s.loops.Go(func() { s.inbox.Run(ctx) })
 	s.loops.Go(func() { s.watchAlerts(ctx) })
 	if cfg.Managed && !cfg.Demo {
 		s.loops.Go(func() { s.watchMaintenance(ctx) })
+		s.loops.Go(func() { s.watchShares(ctx) })
 	}
 	return s, nil
 }
+
+// ConsoleName exposes only the public label set by the administrator.
+// An unconfigured device uses the built-in ASCII banner.
+func (s *Server) ConsoleName() string { return s.store.Snapshot().SystemName }
 
 func (s *Server) Broker() *plugin.Broker { return s.plugins }
 func (s *Server) Close() {
 	s.cancel()
 	s.loops.Wait()
-	s.schedules.wg.Wait()
+	if s.extra != nil {
+		s.extra.close()
+	}
 	s.media.Close()
-	s.downloads.Close()
 	s.uploads.Sweep(func(string) bool { return false })
 	s.hub.Sweep(func(string) bool { return false })
+	s.audit.system("web", "管理服务关闭", "", "", true)
 }
 
 func (s *Server) seed(volumes string) error {
@@ -228,6 +235,7 @@ func (s *Server) seed(volumes string) error {
 		return e
 	}
 	if e = s.store.Update(func(d *model.State) error {
+		d.HomePool = "ocean"
 		d.Users[demoUser] = model.Account{Role: "admin", Password: pass, Revision: 1}
 		d.Groups = []string{"family", "studio"}
 		d.Rules = []model.Rule{{Path: "/ocean", Subject: "group:family", Allow: model.Read | model.Browse}}
@@ -235,7 +243,7 @@ func (s *Server) seed(volumes string) error {
 	}); e != nil {
 		return e
 	}
-	for _, dir := range []string{"local/data/下载", "local/data/安装镜像", "local/data/报告", "ocean/data/影像馆", "ocean/data/文档", "ocean/data/音乐", "ocean/data/项目资料"} {
+	for _, dir := range []string{"local/data/下载", "local/data/安装镜像", "local/data/报告", "ocean/data/alice", "ocean/data/影像馆", "ocean/data/文档", "ocean/data/音乐", "ocean/data/项目资料"} {
 		if e = os.MkdirAll(filepath.Join(volumes, dir), 0700); e != nil {
 			return e
 		}
@@ -276,6 +284,10 @@ func respond(w http.ResponseWriter, status int, v any) {
 
 func status(e error) (int, string) {
 	switch {
+	case errors.Is(e, errDAVPrecondition):
+		return http.StatusPreconditionFailed, e.Error()
+	case errors.Is(e, errDAVProperties):
+		return http.StatusUnsupportedMediaType, e.Error()
 	case errors.Is(e, errExpired), errors.Is(e, errAuth):
 		return 401, e.Error()
 	case errors.Is(e, loginguard.ErrDenied):
@@ -298,6 +310,8 @@ func status(e error) (int, string) {
 		return 409, "同名目标已存在"
 	case errors.Is(e, vault.ErrChanged), errors.Is(e, vault.ErrPolicy):
 		return 409, e.Error()
+	case errors.Is(e, vault.ErrQuota):
+		return 507, vault.ErrQuota.Error()
 	case errors.Is(e, vault.ErrSpace), errors.Is(e, syscall.ENOSPC):
 		return 507, "可用空间不足"
 	case errors.Is(e, vault.ErrBusy), errors.Is(e, vault.ErrPurgeBusy):
@@ -448,9 +462,17 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) (any, error) {
 	case "GET /api/sftp", "POST /api/sftp":
 		return s.shareAPI(w, r, a)
 	case "GET /api/theme", "PUT /api/theme", "DELETE /api/theme", "POST /api/theme/preview":
-		return s.themeAPI(w, r, a)
+		out, err := s.themeAPI(w, r, a)
+		if change && p == "/api/theme" {
+			s.audit.result(a.User, ip(r), "桌面外观", method, err)
+		}
+		return out, err
 	case "GET /api/avatar", "PUT /api/avatar", "DELETE /api/avatar":
-		return s.avatarAPI(w, r, a)
+		out, err := s.avatarAPI(w, r, a)
+		if change {
+			s.audit.result(a.User, ip(r), "个人头像", method, err)
+		}
+		return out, err
 	case "POST /api/account":
 		return s.account(w, r, a)
 	case "GET /api/overview":
@@ -458,38 +480,57 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) (any, error) {
 		if e != nil {
 			return nil, e
 		}
-		result := map[string]any{"volumes": volumes, "host": s.metrics.hostname, "events": s.audit.list(a.User, a.Admin, 8)}
+		result := map[string]any{"home": s.store.Snapshot().Home(a.User), "quota": s.store.Snapshot().Users[a.User].Quota, "volumes": volumes, "host": s.store.Snapshot().DeviceName(), "events": s.audit.list(a.User, a.Admin, 8)}
 		result["inbox"], result["unread"] = s.inbox.Inbox(a.User, a.Admin, 40)
 		if a.Admin {
 			result["alerts"] = s.notices(r.Context(), volumes)
 		}
 		if a.Admin {
+			result["hostname"] = s.metrics.hostname
 			result["history"] = s.metrics.series()
 			result["system"] = s.metrics.system
 			result["cores"] = s.metrics.cores
 		}
-		if s.demo && s.store.Snapshot().Users[a.User].CanDownload() {
-			result["sampleURL"] = transfer.SampleURL
-			result["sampleHash"] = secure.Digest(transfer.Sample)
+		if rows := s.metrics.series(); len(rows) > 0 {
+			now := rows[len(rows)-1]
+			memory := 0.0
+			if now.RAM > 0 {
+				memory = float64(now.Used) / float64(now.RAM) * 100
+			}
+			result["activity"] = map[string]any{"cpu": now.CPU, "memory": memory, "load": now.Load, "rx": now.Rx, "tx": now.Tx}
 		}
 		return result, nil
-	case "GET /api/downloads", "POST /api/downloads":
-		if !s.store.Snapshot().Users[a.User].CanDownload() {
+	case "GET /api/quota":
+		target := r.URL.Query().Get("user")
+		if target == "" {
+			target = a.User
+		}
+		if !a.Admin && target != a.User {
 			return nil, os.ErrPermission
 		}
-		if !s.downloads.Available() {
-			return nil, errors.New("下载队列不可用，请联系管理员核对系统状态")
+		d := s.store.Snapshot()
+		used, reserved, err := s.files.Usage(r.Context(), target)
+		if err != nil {
+			return nil, err
 		}
-		if method == "GET" {
-			return s.downloads.List(a.User, a.Admin), nil
+		if s.store.Snapshot() != d {
+			return nil, vault.ErrChanged
 		}
-		return s.download(w, r, a)
-	case "GET /api/store", "POST /api/store":
-		return s.storeAPI(w, r, a)
-	case "GET /api/app-data", "POST /api/app-data":
-		return s.personalAPI(w, r, a)
-	case "POST /api/apps":
-		return s.runApp(w, r, a)
+		return map[string]any{"home": d.Home(target), "quota": d.Users[target].Quota, "used": used, "reserved": reserved}, nil
+	case "GET /api/logs":
+		switch r.URL.Query().Get("view") {
+		case "", "user":
+			return s.audit.logbook(a.User, a.Admin, false), nil
+		case "system":
+			if a.Admin {
+				return s.systemLog(r.Context(), a.User), nil
+			}
+		case "sources":
+			if a.Admin {
+				return host.JournalUnits(), nil
+			}
+		}
+		return nil, os.ErrPermission
 	case "GET /api/events":
 		return s.audit.list(a.User, a.Admin, 500), nil
 	case "GET /api/uploads", "POST /api/uploads", "PUT /api/uploads":
@@ -497,10 +538,42 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) (any, error) {
 	case "GET /api/files", "GET /api/trash", "POST /api/files", "PUT /api/files", "GET /api/search", "GET /api/content", "HEAD /api/content", "GET /api/archive", "GET /api/stat":
 		return s.fileAPI(w, r, a)
 	}
+	if s.extra != nil && s.extra.handles(p) {
+		return s.extra.request(w, r, a)
+	}
 	if !a.Admin {
 		return nil, os.ErrPermission
 	}
 	switch method + " " + p {
+	case "GET /api/shares", "POST /api/shares":
+		return s.sharesAPI(w, r, a)
+	case "POST /api/device":
+		var in struct {
+			Name string `json:"name"`
+		}
+		if err := input(w, r, &in); err != nil {
+			return nil, err
+		}
+		if err := s.alive(a); err != nil {
+			return nil, err
+		}
+		name := strings.TrimSpace(in.Name)
+		if name == "" {
+			return nil, errors.New("请输入系统名称")
+		}
+		err := s.store.Update(func(d *model.State) error {
+			if u := d.Users[a.User]; u.Role != "admin" || u.Disabled || u.Revision != a.Revision {
+				return os.ErrPermission
+			}
+			d.SystemName = name
+			return nil
+		})
+		if err == nil {
+			s.audit.record(a.User, ip(r), "系统 · 修改名称", name, true)
+		} else {
+			s.audit.record(a.User, ip(r), "系统 · 修改名称", "", false)
+		}
+		return map[string]string{"name": s.store.Snapshot().DeviceName()}, err
 	case "GET /api/entrance", "POST /api/entrance":
 		return s.entranceAPI(w, r, a)
 	case "GET /api/remote", "POST /api/remote":
@@ -549,7 +622,7 @@ func (s *Server) hostAPI(w http.ResponseWriter, r *http.Request, a session) (any
 		q := r.URL.Query()
 		req := host.Request{Op: q.Get("op"), Name: q.Get("name")}
 		switch req.Op {
-		case "inventory", "monitor", "services", "smart", "logs", "vms":
+		case "inventory", "monitor", "services", "smart", "logs", "vms", "vm-network":
 			return s.host.Do(r.Context(), req)
 		default:
 			return nil, os.ErrPermission
@@ -563,16 +636,17 @@ func (s *Server) hostAPI(w http.ResponseWriter, r *http.Request, a session) (any
 		return nil, e
 	}
 	v := in.Request
-	if v.System != nil || v.Market != nil {
+	if v.System != nil || v.Exports != nil {
 		return nil, os.ErrPermission
 	}
 	switch v.Op {
-	case "plan", "delete-plan", "mount", "service", "vm", "smart-settings", "smart-scan", "disk-settings", "disk-test", "pool-maintenance":
+	case "plan", "delete-plan", "destroy-plan", "discover", "adopt", "unmount", "mount", "service", "vm", "vm-network", "smart-settings", "smart-scan", "disk-settings", "disk-test", "pool-maintenance":
 		if err := s.alive(a); err != nil {
 			return nil, err
 		}
-	case "commit", "delete":
+	case "commit", "delete", "destroy":
 		if e := s.confirm(a, in.Password); e != nil {
+			s.audit.result(a.User, ip(r), "主机 · "+v.Op, "存储操作未授权", e)
 			return nil, e
 		}
 	default:
@@ -585,13 +659,14 @@ func (s *Server) hostAPI(w http.ResponseWriter, r *http.Request, a session) (any
 	}
 	var out host.Reply
 	var e error
-	if v.Op == "delete-plan" || v.Op == "delete" {
-		s.marketMu.Lock()
-		defer s.marketMu.Unlock()
-		if s.downloads.Busy() {
-			e = errors.New("请先等待下载完成或暂停任务")
-		} else {
-			e = s.files.RemoveVolume(v.Name, func() error {
+	if v.Op == "delete-plan" || v.Op == "delete" || v.Op == "destroy-plan" || v.Op == "destroy" || v.Op == "unmount" || v.Op == "adopt" {
+		s.volumeMu.Lock()
+		defer s.volumeMu.Unlock()
+		if s.extra != nil {
+			e = s.extra.checkVolume(v.Name)
+		}
+		if e == nil {
+			e = s.files.ChangeVolume(v.Name, v.Op != "unmount", func() error {
 				if err := s.alive(a); err != nil {
 					return err
 				}
@@ -603,13 +678,13 @@ func (s *Server) hostAPI(w http.ResponseWriter, r *http.Request, a session) (any
 	} else {
 		out, e = s.host.Do(r.Context(), v)
 	}
-	if v.Op == "delete" || v.Op == "mount" || v.Op == "commit" || v.Op == "smart-settings" || v.Op == "smart-scan" || v.Op == "pool-maintenance" {
+	if v.Op == "delete" || v.Op == "destroy" || v.Op == "adopt" || v.Op == "unmount" || v.Op == "mount" || v.Op == "commit" || v.Op == "smart-settings" || v.Op == "smart-scan" || v.Op == "pool-maintenance" {
 		s.health.invalidate()
 	}
 	if out.Plan != nil {
 		target = out.Plan.Name + " " + strings.Join(v.Disks, ",") + " " + secure.Digest(out.Plan.Token)[:12]
 	}
-	s.audit.record(a.User, ip(r), "主机 · "+v.Op, target, e == nil)
+	s.audit.result(a.User, ip(r), "主机 · "+v.Op, target, e)
 	return out, e
 }
 
@@ -634,7 +709,7 @@ func (s *Server) installVM(w http.ResponseWriter, r *http.Request, a session) (a
 	}
 	in.VM.ISOSize = v.Size
 	e = s.host.Install(r.Context(), in.VM, f)
-	s.audit.record(a.User, ip(r), "安装虚拟机", in.VM.Name, e == nil)
+	s.audit.result(a.User, ip(r), "安装虚拟机", in.VM.Name, e)
 	return success, e
 }
 func (s *Server) configure(w http.ResponseWriter, r *http.Request, a session) (any, error) {
@@ -658,59 +733,9 @@ func (s *Server) configure(w http.ResponseWriter, r *http.Request, a session) (a
 	} else {
 		e = s.plugins.Configure(r.Context(), in.ID, in.Action, in.Grant)
 	}
-	s.audit.record(a.User, ip(r), "插件 · "+in.Action, in.ID, e == nil)
+	s.audit.result(a.User, ip(r), "插件 · "+in.Action, in.ID, e)
 	return success, e
 }
-func (s *Server) download(w http.ResponseWriter, r *http.Request, a session) (any, error) {
-	var in struct {
-		ID      string `json:"id"`
-		Action  string `json:"action"`
-		URL     string `json:"url"`
-		Path    string `json:"path"`
-		Hash    string `json:"sha256"`
-		Threads int    `json:"threads"`
-		Direct  bool   `json:"direct"`
-	}
-	if e := input(w, r, &in); e != nil {
-		return nil, e
-	}
-	if in.Action == "cancel" {
-		return success, s.downloads.Cancel(a.User, in.ID, a.Admin)
-	}
-	if in.Action != "add" || in.Direct && !a.Admin {
-		return nil, os.ErrPermission
-	}
-	s.networkMu.Lock()
-	defer s.networkMu.Unlock()
-	proxy := ""
-	var profile netcfg.Profile
-	if s.managed {
-		info, err := s.osCall(r.Context(), "proxy", a.User)
-		if err != nil {
-			return nil, err
-		}
-		if info.TrialID != "" {
-			return nil, errors.New("请先确认当前网络设置")
-		}
-		profile = info.Settings.NetworkProfile()
-		if in.Direct && profile.Required {
-			return nil, netcfg.ErrPolicy
-		}
-		if !in.Direct {
-			proxy = info.Settings.Download()
-		}
-	}
-	if in.Threads == 0 {
-		in.Threads = 4
-	}
-	id, e := s.downloads.AddManaged(a.User, in.URL, in.Path, in.Hash, in.Threads, proxy, profile, func() bool {
-		current := s.store.Snapshot().Users[a.User]
-		return current.CanDownload() && current.Revision == a.Revision
-	})
-	s.audit.record(a.User, ip(r), "提交下载", in.Path, e == nil)
-	return map[string]string{"id": id}, e
-}
-
 func (s *Server) consoleAPI(w http.ResponseWriter, r *http.Request, a session) (any, error) {
 	id := r.URL.Query().Get("id")
 	switch r.URL.Path {

@@ -11,7 +11,7 @@ import (
 
 // A pending request may coexist with downloads of existing files, but must
 // not race a file mutation, an app action, WebDAV PUT, or a new host task.
-func (s *Server) power(w http.ResponseWriter, r *http.Request, a session) (any, error) {
+func (s *Server) power(w http.ResponseWriter, r *http.Request, a session) (result any, err error) {
 	if !s.managed || !a.Admin {
 		return nil, os.ErrPermission
 	}
@@ -26,6 +26,7 @@ func (s *Server) power(w http.ResponseWriter, r *http.Request, a session) (any, 
 	if in.Action != "reboot" && in.Action != "poweroff" {
 		return nil, os.ErrPermission
 	}
+	defer func() { s.audit.result(a.User, ip(r), "系统 · "+in.Action, "", err) }()
 	if in.Confirm != strings.ToUpper(in.Action) {
 		return nil, errors.New("请输入正确的电源确认短语")
 	}
@@ -42,10 +43,8 @@ func (s *Server) power(w http.ResponseWriter, r *http.Request, a session) (any, 
 	if _, ok := s.valid(a.ID, false); !ok {
 		return nil, errExpired
 	}
-	for _, t := range s.downloads.List("", true) {
-		if t.Status == "waiting" || t.Status == "running" {
-			return nil, errors.New("请等待或取消所有下载任务")
-		}
+	if s.extra != nil && s.extra.busy() {
+		return nil, errors.New("请先等待正在运行的任务结束")
 	}
 	for _, p := range s.pluginStatus() {
 		if p.Status == "running" {
@@ -58,8 +57,7 @@ func (s *Server) power(w http.ResponseWriter, r *http.Request, a session) (any, 
 			return nil, err
 		}
 	}
-	_, err := s.host.Do(r.Context(), host.Request{Op: "power", Action: in.Action, Confirm: in.Confirm, Owner: a.ID})
-	s.audit.record(a.User, ip(r), "系统 · "+in.Action, "", err == nil)
+	_, err = s.host.Do(r.Context(), host.Request{Op: "power", Action: in.Action, Confirm: in.Confirm, Owner: a.ID})
 	if err != nil && watching {
 		s.reboot.clear()
 	}

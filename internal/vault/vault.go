@@ -38,6 +38,8 @@ const (
 )
 
 type FS struct {
+	quotas             map[string]*quotaAccount
+	scans              chan struct{}
 	dirVersions        map[string]uint64
 	dirEpoch, dirFloor uint64
 	changes            atomic.Uint32
@@ -56,7 +58,7 @@ type FS struct {
 func (fs *FS) ChangeID() uint32 { return fs.changes.Load() }
 
 func New(base string, s *model.Store) *FS {
-	return &FS{base: base, store: s, slots: make(chan struct{}, 8), prepared: map[string]os.FileInfo{}, watches: map[*TreeWatch]struct{}{}}
+	return &FS{scans: make(chan struct{}, 2), base: base, store: s, slots: make(chan struct{}, 8), prepared: map[string]os.FileInfo{}, watches: map[*TreeWatch]struct{}{}}
 }
 
 // NewManaged requires validation of each opened volume descriptor.
@@ -97,6 +99,15 @@ func split(p string) (string, string) {
 		sub = "."
 	}
 	return vol, sub
+}
+
+// OpenShareDir uses the same no-symlink, single-filesystem walk as the
+// web service, with the root agent's independent volume marker check.
+func OpenShareDir(base, p string, check func(string, *os.File) error) (*os.File, error) {
+	if check == nil || path.Dir(p) == "/" {
+		return nil, ErrPath
+	}
+	return (&FS{base: base, checkVolume: check}).open(p, true)
 }
 
 func (fs *FS) open(p string, dir bool) (*os.File, error) {
@@ -192,7 +203,7 @@ func (fs *FS) Policy(paths []string, dirs bool, update func(*model.State) error)
 		}
 		f.Close()
 	}
-	return fs.store.Update(update)
+	return fs.homePolicy(update)
 }
 
 func validTarget(p string) bool { return model.Clean(p) && path.Dir(p) != "/" }
@@ -221,7 +232,8 @@ func (fs *FS) MkdirAuthorized(who, p string, authorize func() bool) error {
 }
 
 type WriteOptions struct {
-	Limit int64
+	budget *charge
+	Limit  int64
 	// ETag is required for replacement. Empty means create only.
 	ETag     string
 	SHA256   string
@@ -300,6 +312,9 @@ func stream(ctx context.Context, f *os.File, r io.Reader, w WriteOptions) (int64
 				}
 				check = n + (4 << 20)
 			}
+			if err := w.budget.add(int64(l)); err != nil {
+				return n, err
+			}
 			if _, e := f.Write(buf[:l]); e != nil {
 				return n, e
 			}
@@ -342,6 +357,18 @@ func (fs *FS) Put(ctx context.Context, who, p string, r io.Reader, w WriteOption
 		return 0, err
 	}
 	defer d.Close()
+	w.budget, err = fs.capacity(ctx, p, false)
+	if err != nil {
+		return 0, err
+	}
+	defer w.budget.cancel()
+	if w.ETag != "" && w.budget.account != nil {
+		prior, e := fs.Stat(who, p)
+		if e != nil || prior.ETag != w.ETag {
+			return 0, ErrChanged
+		}
+		w.budget.credit = prior.Size
+	}
 	stage, err := fs.staging(p)
 	if err != nil {
 		return 0, err
@@ -378,8 +405,11 @@ func (fs *FS) Put(ctx context.Context, who, p string, r io.Reader, w WriteOption
 	if w.Authorize != nil && !w.Authorize() {
 		return n, os.ErrPermission
 	}
+	if err = fs.checkCharge(p, w.budget); err != nil {
+		return n, err
+	}
 	fs.invalidate(p)
-	return n, rename(stage, tmp, cur, path.Base(p), w.ETag != "")
+	return n, fs.published(w.budget, rename(stage, tmp, cur, path.Base(p), w.ETag != ""))
 }
 
 func (fs *FS) Move(who, p, to string) error {
@@ -389,9 +419,42 @@ func (fs *FS) Move(who, p, to string) error {
 // MoveIf compares the version under the same lock as the rename. An
 // unversioned client can pass an empty tag to operate on the current item.
 func (fs *FS) MoveIf(who, p, to, tag string) error {
+	s := fs.store.Snapshot()
+	source, _ := s.Capacity(p)
+	dest, limit := s.Capacity(to)
+	var budget *charge
+	var watch *TreeWatch
+	if source != dest && limit > 0 {
+		if !validTarget(p) || !s.Can(who, p, model.Delete|model.Browse|model.Read) || !canCreate(s, who, to) || s.Pinned(p) || s.Pinned(to) {
+			return os.ErrPermission
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		watch = fs.Watch(p)
+		defer watch.Close()
+		f, e := fs.open(p, false)
+		if e != nil {
+			return e
+		}
+		size, e := treeBytes(ctx, f, 0)
+		f.Close()
+		if e != nil {
+			return e
+		}
+		budget, e = fs.capacity(ctx, to, false)
+		if e != nil {
+			return e
+		}
+		defer budget.cancel()
+		if e = budget.add(size); e != nil {
+			return e
+		}
+	}
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
-	s := fs.store.Snapshot()
+	if s != fs.store.Snapshot() || watch != nil && watch.Changed() {
+		return ErrChanged
+	}
 	if !validTarget(p) || !s.Can(who, p, model.Delete|model.Browse|model.Read) || !canCreate(s, who, to) {
 		return os.ErrPermission
 	}
@@ -423,7 +486,19 @@ func (fs *FS) MoveIf(who, p, to, tag string) error {
 		return e
 	}
 	defer dst.Close()
+	if budget != nil {
+		if e = fs.checkCharge(to, budget); e != nil {
+			return e
+		}
+	}
 	fs.invalidate(p)
 	fs.invalidate(to)
-	return rename(src, path.Base(p), dst, path.Base(to), false)
+	if source != dest {
+		delete(fs.quotas, source)
+	}
+	e = rename(src, path.Base(p), dst, path.Base(to), false)
+	if budget != nil {
+		return fs.published(budget, e)
+	}
+	return e
 }

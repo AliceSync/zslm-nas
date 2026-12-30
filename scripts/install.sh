@@ -45,9 +45,7 @@ esac
     [ ! -e /usr/bin/zslm-nas ] || fail 'not a fresh installation, use the upgrade procedure'
 [ -s /usr/share/keyrings/debian-archive-keyring.gpg ] &&
     [ -s /etc/ssl/certs/ca-certificates.crt ] || fail 'Debian archive keyring and CA certificates are required'
-# A previous NAS release may have a different package name but still own
-# gnapp. Refuse the fresh-install path before changing APT, SSH or logins.
-for entry in /usr/bin/gnapp /etc/systemd/system-generators/systemd-ssh-generator \
+for entry in /etc/systemd/system-generators/systemd-ssh-generator \
     /etc/sudoers.d/zslm-nas-admin /etc/systemd/system/ssh.service.d/zslm-nas.conf \
     /etc/systemd/system/getty@.service.d/zslm-nas.conf \
     /etc/systemd/system/getty@tty[0-9]*.service.d/zslm-nas.conf; do
@@ -245,7 +243,7 @@ install -d -m 0755 /etc/systemd/system-generators
 ln -s /dev/null /etc/systemd/system-generators/systemd-ssh-generator
 printf 'debian-13-v1\n' >/etc/zslm-nas/appliance
 dpkg -i ./zslm-nas.deb
-units='zslm-nas-hostkeys.service zslm-nas-display.service ssh.service zslm-nas-agent.service zslm-nas.service zslm-nas-link.service zslm-nas-fetch.service zslm-nas-maintain.timer'
+units='zslm-nas-hostkeys.service zslm-nas-display.service ssh.service zslm-nas-agent.service zslm-nas.service zslm-nas-link.service zslm-nas-maintain.timer'
 if [ "$mode" = --dedicated ]; then
     # Baseline only. This list is never used as input to apt-get.
     dpkg-query -W -f='${binary:Package}\t${db:Status-Status}\t${Version}\n' > package-list

@@ -20,6 +20,12 @@ check_source() {
         echo 'unexpected package dependency' >&2
         return 1
     fi
+    # No dormant application runtime or download transport in the NAS.
+    nas_packages=$(go list -deps ./cmd/zslm-nas) || return 1
+    if printf '%s\n' "$nas_packages" | grep -Eq '/internal/(market|appsvc|transfer)(/|$)'; then
+        echo 'paused service linked into the NAS build' >&2
+        return 1
+    fi
     if ! cmp -s packaging/GO-LICENSE "$(go env GOROOT)/LICENSE"; then
         echo 'Go license changed, review bundled notices before building' >&2
         return 1

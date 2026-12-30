@@ -166,6 +166,7 @@ func TestNotificationRoutesAndRedaction(t *testing.T) {
 		{"系统 · 作死Nas 版本检查", "update", "system", "版本检查", true},
 		{"主机 · smart-scan", "storage", "storage", "扫描磁盘", true},
 		{"主机 · vm", "service", "vm", "虚拟机", true},
+		{"主机 · vm-network", "network", "vm", "虚拟网络", true},
 		{"远程访问 · connect", "network", "remote", "远程访问", true},
 		{"文件 · trash", "file", "trash", "回收站", false},
 		{"文件 · restore", "file", "files", "还原", false},

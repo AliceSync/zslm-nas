@@ -209,6 +209,11 @@ func (fs *FS) CopyIf(ctx context.Context, who, p, to, tag string, authorize func
 		return e
 	}
 	defer parent.Close()
+	budget, e := fs.capacity(ctx, to, false)
+	if e != nil {
+		return e
+	}
+	defer budget.cancel()
 	stage, e := fs.staging(to)
 	if e != nil {
 		return e
@@ -285,7 +290,7 @@ func (fs *FS) CopyIf(ctx context.Context, who, p, to, tag string, authorize func
 				if e != nil {
 					return e
 				}
-				_, e = stream(ctx, g, f, WriteOptions{Authorize: live})
+				_, e = stream(ctx, g, f, WriteOptions{Authorize: live, budget: budget})
 				return errors.Join(e, g.Close())
 			}()
 			if err != nil {
@@ -319,6 +324,9 @@ func (fs *FS) CopyIf(ctx context.Context, who, p, to, tag string, authorize func
 	if err = ctx.Err(); err != nil {
 		return err
 	}
+	if e := fs.checkCharge(to, budget); e != nil {
+		return e
+	}
 	fs.invalidate(to)
-	return rename(stage, tmp, d, path.Base(to), false)
+	return fs.published(budget, rename(stage, tmp, d, path.Base(to), false))
 }

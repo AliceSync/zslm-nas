@@ -1,6 +1,11 @@
 import {icon,tile} from './icons.js'
 export {icon,tile}
 
+// Plan expiry and idle time are measured by the NAS. A workstation may
+// have the wrong time even while the authenticated HTTPS session is valid.
+let serverOffset
+export const serverNow=()=>serverOffset===undefined?Date.now():performance.now()+serverOffset
+
 export const $=(selector,root=document)=>root.querySelector(selector)
 export const $$=(selector,root=document)=>[...root.querySelectorAll(selector)]
 export const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
@@ -18,7 +23,7 @@ export const date=(d,time=true)=>{
 }
 export function ago(d){
   if(!d)return '—'
-  const sec=Math.max(0,(Date.now()-new Date(d).getTime())/1000)
+  const sec=Math.max(0,(serverNow()-new Date(d).getTime())/1000)
   return sec<60?'刚刚':sec<3600?Math.floor(sec/60)+' 分钟前':sec<86400?Math.floor(sec/3600)+' 小时前':date(d,false)
 }
 export function pathURL(path){return encodeURIComponent(path)}
@@ -61,6 +66,8 @@ export async function api(path,body,opts={}){
     error.status=res.status
     throw error
   }
+  const stamp=Date.parse(res.headers.get('Date')||'')
+  if(Number.isFinite(stamp))serverOffset=stamp-performance.now()
   if(opts.response)return res
   return res.json()
 }
@@ -198,7 +205,7 @@ export const menuItem=(id,ico,label,extra='')=>`<button data-act="${id}" ${extra
 export function register(id,title,size,render,adminOnly=false){
   state.apps.set(id,{id,title,size,render,adminOnly})
 }
-const allowed=cfg=>!(cfg.id==='remote'&&state.me.remote)&&(admin()||!cfg.adminOnly||cfg.id==='downloads'&&state.me.downloads)
+const allowed=cfg=>!(cfg.id==='remote'&&state.me.remote)&&(admin()||!cfg.adminOnly)
 export function apps(){return [...state.apps.values()].filter(allowed)}
 export function mobile(){return innerWidth<=760}
 function front(w){
@@ -287,8 +294,14 @@ export function openApp(id,params){
  w={id,el,body,width:cfg.size[0],height:cfg.size[1],clean:[],closed:false,
    html(html){if(!this.closed)body.innerHTML=html},
    repeat(fn,ms){
-    const t=setInterval(()=>{if(!el.hidden&&!document.hidden&&!this.closed)Promise.resolve(fn()).catch(()=>{})},ms)
-    this.clean.push(()=>clearInterval(t))
+    let t
+    const tick=async()=>{
+     if(this.closed)return
+     try{if(!el.hidden&&!document.hidden)await fn()}catch{}
+     finally{if(!this.closed)t=setTimeout(tick,ms)}
+    }
+    t=setTimeout(tick,ms)
+    this.clean.push(()=>clearTimeout(t))
    },
    close(){
     this.closed=true

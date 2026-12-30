@@ -47,7 +47,11 @@ function space(v,idx){
 
 export function labelEvent(action){
  const [k,v]=action.split(' · ')
- const labels={mkdir:'新建文件夹',copy:'复制',move:'移动或重命名',trash:'移入回收站',restore:'还原',purge:'永久删除',sha256:'校验文件',plan:'预览存储计划',commit:'创建存储池',delete:'删除存储池',mount:'挂载存储卷',service:'系统服务',vm:'虚拟机操作',addUser:'新建用户',addGroup:'新建用户组',removeGroup:'移除用户组',updateUser:'调整用户',rule:'设置权限',removeRule:'移除规则',resetPassword:'重置密码',clearMFA:'重置二步验证',revokeApps:'撤销 WebDAV 设备授权',complete:'已完成',failed:'失败',cancelled:'已取消',save:'保存授权',run:'运行',accept:'采纳新基线',start:'启用',stop:'停用',remove:'移除',password:'更改密码',dav:'生成 WebDAV 令牌',revokeDAV:'撤销 WebDAV 令牌',enableMFA:'启用动态口令',disableMFA:'关闭动态口令',signoutOthers:'撤销其他会话'}
+ if(k==='共享协议'){
+  const op={add:'添加授权',update:'修改授权',delete:'撤销授权',disable:'停用',enable:'启用',rotate:'重置密码',retry:'重启服务'}[v]
+  if(typeof op==='string')return '共享协议 · '+op
+ }
+ const labels={discover:'扫描已有池','delete-plan':'预览空池删除','destroy-plan':'预览销毁','disk-settings':'设置休眠','disk-test':'磁盘自检','smart-scan':'扫描磁盘健康','smart-settings':'更改健康计划','pool-maintenance':'维护存储池',quota:'调整个人配额',homePool:'更改默认存储池',adopt:'接管存储池',unmount:'卸载存储池',destroy:'销毁存储池','stop-maintenance':'停止维护','package-plan':'生成软件包计划','package-apply':'安装软件包',check:'检查更新',upgrade:'安装更新',settings:'保存维护计划',driver:'安装驱动',reboot:'重启',poweroff:'关机',mkdir:'新建文件夹',copy:'复制',move:'移动或重命名',trash:'移入回收站',restore:'还原',purge:'永久删除',sha256:'校验文件',plan:'预览存储计划',commit:'创建存储池',delete:'删除存储池',mount:'挂载存储卷',service:'系统服务',vm:'虚拟机操作',addUser:'新建用户',addGroup:'新建用户组',removeGroup:'移除用户组',updateUser:'调整用户',rule:'设置权限',removeRule:'移除规则',resetPassword:'重置密码',clearMFA:'重置二步验证',revokeApps:'撤销 SFTP 设备授权',complete:'已完成',failed:'失败',cancelled:'已取消',save:'保存授权',run:'运行',accept:'采纳新基线',start:'启用',stop:'停用',remove:'移除',password:'更改密码',enableMFA:'启用动态口令',disableMFA:'关闭动态口令',signoutOthers:'撤销其他会话'}
  return v&&labels[v]?k+' · '+labels[v]:action
 }
 function eventRow(e){
@@ -85,7 +89,12 @@ export function showAlerts(){
   }
   const id=b.dataset.app
   closeNotices()
-  if(id)openApp(id,id==='settings'?{tab:b.dataset.tab||'account'}:undefined)
+  if(!id)return
+  if(b.dataset.job)return openApp('events',{tab:'maintenance',job:b.dataset.job})
+  if(id==='shares')return admin()?openApp('system',{tab:'shares',protocol:b.dataset.tab||'webdav'}):openApp('settings',{tab:'sftp'})
+  if(id==='system')return openApp('system',{tab:b.dataset.tab||'patch'})
+  if(id==='events')return openApp(id,{tab:admin()?'system':'user'})
+  openApp(id,id==='settings'?{tab:b.dataset.tab||'account'}:undefined)
  })
  document.addEventListener('pointerdown',e=>{
   if(!pane.contains(e.target)&&!e.target.closest('[data-do=notices],[data-act=notices]'))closeNotices?.()
@@ -112,7 +121,7 @@ function drawNotices(){
  const symbols={file:'folder',download:'download',security:'shield',storage:'disk',service:'services',network:'network',update:'refresh',app:'plugins'}
  const row=(a,recent=false,fresh=false)=>{
   const app=a.app||'events',i=a.level==='red'||a.level==='orange'?'warn':app==='trash'?'trash':symbols[a.category]||'bell'
-  return `<button type="button" class="health-row ${fresh?'fresh':''}" data-app="${esc(app)}">
+  return `<button type="button" class="health-row ${fresh?'fresh':''}" data-app="${esc(app)}" data-job="${esc(a.jobId)}" data-tab="${esc(a.tab||(a.category==='network'?'proxy':a.category==='security'&&app==='system'?'access':''))}">
    <span class="mini-icon ${a.level==='red'?'red':a.level==='orange'?'warm':''}">${icon(i,17)}</span>
    <span><strong>${esc(a.title)}</strong><small>${esc(a.detail)}</small></span>
    ${recent?`<time data-time="${esc(a.time)}" title="${esc(date(a.time))}">${ago(a.time)}</time>`:icon('right',15)}</button>`
@@ -129,9 +138,39 @@ function drawNotices(){
   <button data-app="settings" data-tab="notifications" class="btn compact flat">${icon('settings',15)}推送设置</button></footer>`
  if(offset)pane.querySelector('.notice-flow').scrollTop=offset
 }
+function drawWidget(data){
+ const widget=$('#desktop-widget')
+ if(!data||!widget)return
+ const name=data.host||'作死Nas'
+ if(state.me.systemName!==name||document.title!==name){
+  state.me.systemName=name
+  document.title=name
+  const label=$('.device-label')
+  if(label)label.textContent=name
+ }
+ if(widget.hidden){
+  widget.innerHTML=`<button class="widget-live" data-do="connect" aria-label="查看系统概览"></button>
+   <button class="widget-pools" data-app="${admin()?'storage':'files'}" aria-label="查看可用存储"></button>`
+  widget.hidden=false
+ }
+ const a=data.activity,volumes=[...(data.volumes||[])].sort((x,y)=>(x.name==='local')-(y.name==='local'))
+ const link=(dir,n)=>{const [amount,unit]=rate(n);return `<span>${icon(dir,15)}<b>${amount}</b> ${unit}</span>`}
+ const stat=(title,value)=>`<span>${title}<b>${value}</b></span>`
+ widget.classList.remove('offline')
+ $('.widget-live',widget).innerHTML=`<span class="widget-heading">${icon('activity',17)} 系统状态 <i></i>${icon('right',13)}</span>
+ ${a?`<span class="widget-stats">${stat('CPU',fmt(a.cpu,0)+'%')}${stat('内存',fmt(a.memory,0)+'%')}${stat('负载',fmt(a.load,2))}</span>
+  <span class="widget-speed">${link('down',a.rx)}${link('up',a.tx)}</span>`:'<small>正在采集系统状态…</small>'}`
+ $('.widget-pools',widget).innerHTML=`<span class="widget-heading">${icon('disk',16)} 存储池 <small>${volumes.length}</small>${icon('right',13)}</span>`+
+  (volumes.length?volumes.slice(0,2).map(v=>{
+    const {used,total,percent}=volumeUsage(v)
+    return `<span class="widget-volume"><b>${esc(humanPath('/'+v.name))}</b><small>${used} / ${total}</small><progress value="${percent}" max="100" aria-label="已用容量 ${percent}%"></progress></span>`
+   }).join(''):'<small>暂无可用存储</small>')
+}
+
 export function drawDashboard(){
  drawNotices()
  const data=state.overview
+ drawWidget(data)
  const w=state.windows.get('dashboard')
  const alerts=data?.alerts||[],bell=$('.bell')
  if(bell){
@@ -146,14 +185,14 @@ export function drawDashboard(){
  const rows=data.history||[],now=rows.at(-1)
  const volumes=[...data.volumes].sort((a,b)=>(a.name==='local')-(b.name==='local'))
  const [rx,rxUnit]=rate(now?.rx),[tx,txUnit]=rate(now?.tx)
- const title=demo()?'作死Nas':data.host
+ const title=data.host
  const hasMetrics=!!now
  const severity=alerts[0]?.level==='red'?'red':'orange'
  const status=alerts.length?`<button class="health-trigger" data-act="notices" title="${esc(alerts[0].title)}">${pill(alerts.length+' 条告警',severity)}</button>`:pill('已连接')
  w.html(`<div class="dash">
  <div class="hero"><img src="/device.svg" alt=""><div class="machine">
   <div><strong>${esc(title)}</strong>${status}</div>
-  <p>${hasMetrics?esc(data.system)+'<i></i>'+data.cores+' 核处理器':'作死Nas · 个人空间'}</p>
+  <p>${hasMetrics?esc(data.system)+'<i></i>'+data.cores+' 核处理器':esc(state.me.systemName)+' · 个人空间'}</p>
   <small>${icon('clock',14)}${hasMetrics?'已运行 '+upTime(now.uptime):esc(state.me.user)}</small></div>
   ${hasMetrics?`<div class="gauges">${gauge('CPU',now.cpu,'#3288fa',now.cpu+'%')}${gauge('内存',now.used/now.ram*100,'#20c6ab',bytes(now.used)+' / '+bytes(now.ram))}</div>`:''}
  </div>
@@ -185,6 +224,7 @@ export async function sync(background=false){
  }catch(e){
   if(e.name==='AbortError')return
   const status=$('#connectivity')
+  $('#desktop-widget')?.classList.add('offline')
   if(status){status.classList.add('offline');status.title='连接异常'}
   const w=state.windows.get('dashboard')
   if(w&&!w.closed)w.html(empty('暂时无法连接 NAS','wifi',e.message))
@@ -192,7 +232,7 @@ export async function sync(background=false){
  }finally{pollRunning=false}
 }
 export async function dashboard(w){
- w.act=(act,b)=>{if(act==='notices')return showAlerts();if(act==='folder')openApp('files',{path:b.dataset.path})}
+ w.act=(act,b)=>{if(act==='notices')return showAlerts();if(act==='folder')openApp(admin()?'adminfiles':'files',{path:b.dataset.path})}
  w.refresh=()=>sync()
  if(state.overview)drawDashboard()
  else await sync()

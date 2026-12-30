@@ -51,11 +51,14 @@ def verify_installed(disk, certificate):
         return result.stdout
 
     users = {}
+    expected = {"zslm-nas", "zslm-nas-net", "zslm-nas-link", "zslm-nas-sftp", "zslm-nas-sftp-key",
+                "gn-index", "gn-dedup", "gn-verify"}
     for line in inspect("cat /etc/passwd").splitlines():
         name, _, uid, gid, *_ = line.split(":")
-        if name in ("zslm-nas", "zslm-nas-link", "zslm-nas-sftp", "zslm-nas-sftp-key", "zslm-nas-fetch"):
+        require(name != "zslm-nas-fetch", "unexpected retired service identity")
+        if name in expected:
             users[name] = int(uid), int(gid)
-    require(len({uid for uid, _ in users.values()}) == 5 and
+    require(set(users) == expected and len({uid for uid, _ in users.values()}) == len(expected) and
             all(uid > 0 and gid > 0 for uid, gid in users.values()), "invalid service accounts")
 
     def private(path, owner, directory=True):

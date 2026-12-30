@@ -41,6 +41,9 @@ func (r zfsRunner) run(_ context.Context, _ time.Duration, _ io.Reader, cmd stri
 	case cmd == zpool && args[0] == "get":
 		return []byte(r.pool), nil
 	case cmd == zfs && args[0] == "list":
+		if slices.Equal(args, []string{"list", "-H", "-r", "-t", "filesystem,volume", "-o", "name", "zslm_bay"}) {
+			return []byte(strings.Split(r.datasets, "\nzslm_bay@")[0]), nil
+		}
 		if !slices.Equal(args, []string{"list", "-H", "-r", "-t", "all", "-o", "name", "zslm_bay"}) {
 			return nil, os.ErrPermission
 		}
@@ -124,6 +127,9 @@ func TestZFSResilverAndRetirementChecks(t *testing.T) {
 		_, err := m.zfsCheck(t.Context(), v, v.Disks)
 		if (err == nil) != tc.publish {
 			t.Errorf("publish %#v: %v", tc, err)
+		}
+		if err := m.zfsIdle(t.Context(), v, v.Disks, true); (err == nil) != (tc.retire || tc.extra == "zslm_bay@daily") {
+			t.Errorf("export %#v: %v", tc, err)
 		}
 		if err := m.zfsCanRetire(t.Context(), v, v.Disks); (err == nil) != tc.retire {
 			t.Errorf("retire %#v: %v", tc, err)

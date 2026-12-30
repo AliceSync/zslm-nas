@@ -4,7 +4,6 @@ import (
 	"github.com/AliceSync/zslm-nas/cloud/link"
 	"github.com/AliceSync/zslm-nas/internal/plugin"
 	"github.com/AliceSync/zslm-nas/internal/sftp"
-	"github.com/AliceSync/zslm-nas/internal/transfer"
 	"github.com/AliceSync/zslm-nas/internal/web"
 )
 
@@ -12,7 +11,7 @@ import (
 // ambiguous UID, disable every interface that would authorize that UID.
 func peers(cfg *web.Config, webID int, lookup func(string) (int, int, error)) {
 	const relay = "zslm-nas-link"
-	names := []string{relay, "zslm-nas-net", transfer.Account, sftp.Login, sftp.KeyAccount}
+	names := []string{relay, "zslm-nas-net", sftp.Login, sftp.KeyAccount}
 	for _, id := range plugin.IDs {
 		names = append(names, "gn-"+id)
 	}
@@ -29,7 +28,6 @@ func peers(cfg *web.Config, webID int, lookup func(string) (int, int, error)) {
 			delete(ids, name)
 		}
 	}
-	cfg.FetchUID = ids[transfer.Account]
 	if uid := ids[relay]; uid > 0 {
 		cfg.Link = &link.Socket{Path: link.ControlPath, UID: uid}
 		cfg.Ingress = link.IngressPath

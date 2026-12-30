@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from urllib.parse import quote
 
 
 def binding(name, result, *args):
@@ -19,7 +20,7 @@ def binding(name, result, *args):
 
 def decode(pixels, scale):
     # Keep the grayscale bytes alive until the native image is released.
-    size = 53 * scale
+    size = len(pixels) * scale
     buf = b"".join(b"".join(bytes([v])*scale for v in row)*scale for row in pixels)
     image = create()
     assert image and len(buf) == size*size
@@ -35,12 +36,12 @@ def decode(pixels, scale):
         release(image)
 
 
-def check(path, issuer, label, key):
+def check(path, issuer, label, key, side=53):
     assert re.fullmatch(r"(?:M\d+ \d+h\d+v1h-\d+z)+", path)
-    pixels = [bytearray([255])*53 for _ in range(53)]
+    pixels = [bytearray([255])*side for _ in range(side)]
     for record in re.findall(r"M(\d+) (\d+)h(\d+)v1h-(\d+)z", path):
         x, y, width, back = map(int, record)
-        assert 4 <= x <= 49-width and 4 <= y <= 48 and width == back
+        assert 4 <= x <= side-4-width and 4 <= y <= side-5 and width == back
         pixels[y][x:x+width] = b"\0"*width
     for scale in (3, 4, 6):
         assert decode(pixels, scale) == f"otpauth://totp/{issuer}:{label}?secret={key}&issuer={issuer}"
@@ -54,13 +55,18 @@ def exercise():
                              "./tools/lab/otpcheck"], cwd=root, env=env, text=True,
                             stdout=subprocess.PIPE, check=True)
     paths = result.stdout.splitlines()
-    assert len(paths) == 200
+    assert len(paths) == 220
+    lines = iter(paths)
     for i in range(100):
         seed = hashlib.sha256(f"public-lab-{i}".encode("ascii")).digest()[:20]
         key = base64.b32encode(seed).decode("ascii")
-        check(paths[2*i], "ZSLM-NAS", "a"+"x"*(i % 31)+"@0123ABCD", key)
-        check(paths[2*i+1], "ZSLM-Server", "admin@test"+"a"*(i % 19)+".org", key)
-    print("PASS  200 local TOTP symbols at three display scales, independent ZBar decoding")
+        check(next(lines), "ZSLM-NAS", "a"+"x"*(i % 31)+"@0123ABCD", key)
+        check(next(lines), "ZSLM-Server", "admin@test"+"a"*(i % 19)+".org", key)
+        if not i % 10:
+            for name in ["仓库 3", "家"*24]:
+                n, path = next(lines).split(" ", 1)
+                check(path, quote(name), "alice@0123ABCD", key, int(n))
+    print("PASS  220 local TOTP symbols at three display scales, independent ZBar decoding")
 
 
 if __name__ == "__main__":

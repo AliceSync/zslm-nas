@@ -1,0 +1,43 @@
+[Unit]
+Description=ZSLM NAS isolated Samba SMB3 service
+BindsTo=zslm-nas.service zslm-nas-agent.service
+After=zslm-nas.service zslm-nas-agent.service network.target
+ConditionPathExists=/etc/zslm-nas/appliance
+
+[Service]
+Type=exec
+TimeoutStartSec=25s
+TimeoutStopSec=20s
+KillMode=control-group
+Restart=no
+LimitCORE=0
+LimitNOFILE=4096
+UMask=0077
+TasksMax=128
+MemoryMax=384M
+CPUQuota=150%
+RootDirectory=/run/zslm-nas-exports/smb/box
+BindReadOnlyPaths=/usr
+MountAPIVFS=yes
+ReadWritePaths=+/state
+PrivateDevices=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectHostname=yes
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectProc=invisible
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+SystemCallErrorNumber=EPERM
+SystemCallFilter=~@reboot @swap @mount @module @raw-io @obsolete
+SystemCallFilter=chroot
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_CHOWN CAP_FOWNER CAP_SETUID CAP_SETGID CAP_SYS_CHROOT CAP_NET_BIND_SERVICE CAP_KILL
+ExecStart=/usr/sbin/smbd --foreground --no-process-group --debug-stdout --configfile=/etc/samba/smb.conf

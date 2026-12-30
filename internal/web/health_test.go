@@ -65,7 +65,7 @@ func TestNotices(t *testing.T) {
 	vols[0].Free = 750 << 20
 	vols[1].Free = vault.MinReserve
 	rows := assess(host.Reply{}, true, vols, []plugin.Status{{ID: "dedup", Status: "error"}, {ID: "verify", Status: "idle", Last: &plugin.Report{Alerts: 1}}}, now, now.Add(24*time.Hour), false)
-	if len(rows) != 6 || rows[0].Level != "red" || rows[1].Level != "red" || rows[2].Level != "orange" || rows[5].App != "settings" {
+	if len(rows) != 6 || rows[0].Level != "red" || rows[1].Level != "red" || rows[2].Level != "orange" || rows[5].App != "system" || rows[5].Tab != "access" {
 		t.Fatal(rows)
 	}
 	if got := assess(host.Reply{}, false, vols, nil, now, now.Add(31*24*time.Hour), true); len(got) != 0 {

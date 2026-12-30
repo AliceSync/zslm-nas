@@ -109,6 +109,7 @@ func (m *Machine) protect(ctx context.Context, v Volume, reason string) {
 	if err := m.registry.Revoke(v.Name); err != nil {
 		log.Printf("撤销卷 %s 发布失败: %v", v.Name, err)
 	}
+	m.withdrawExports(ctx, v.Name)
 	if err := secure.Save(m.guardFile(v.Name), protection{reason, time.Now().UTC()}); err != nil {
 		log.Printf("记录保护 %s 失败: %v", v.Name, err)
 	}

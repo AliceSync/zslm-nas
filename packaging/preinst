@@ -6,10 +6,6 @@ mark=/run/zslm-nas-package-install
 [ -d /run/systemd/system ] || exit 0
 case "$1" in
     install)
-        if [ -e /usr/bin/gnapp ] || [ -L /usr/bin/gnapp ]; then
-            echo 'Existing /usr/bin/gnapp. Check the installed NAS version and back up data before proceeding.' >&2
-            exit 1
-        fi
         if [ ! -e "$mark" ]; then
             mkdir -m 0700 "$mark"
         fi

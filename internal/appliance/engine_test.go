@@ -211,11 +211,11 @@ func TestAutomaticCheckAndFailure(t *testing.T) {
 }
 func TestProxyTransaction(t *testing.T) {
 	m := harness(t)
-	if e := m.changeSettings(Settings{Mode: "auto", Proxy: "http://proxy.lan:8888", UseSystem: true}); e != nil {
+	if e := m.changeSettings(Settings{Mode: "auto", Proxy: "http://proxy.lan:8888"}); e != nil {
 		t.Fatal(e)
 	}
 	cfg, e := m.settings()
-	if e != nil || cfg.Download() != "http://proxy.lan:8888" {
+	if e != nil || cfg.NetworkProfile().Proxy != "http://proxy.lan:8888" {
 		t.Fatal(cfg, e)
 	}
 	aptPath := m.path("/etc/apt/apt.conf.d/90zslm-nas-proxy")
@@ -436,4 +436,70 @@ func TestZFSImportPolicyBeforeUpgrade(t *testing.T) {
 	if m.plan != "" || job.Changed != 1 {
 		t.Fatal("guarded upgrade did not run")
 	}
+}
+
+func TestZFSPostInstallLoader(t *testing.T) {
+	m := harness(t)
+	ctx := t.Context()
+	job := Report{Kind: "package-apply", Plan: &PackagePlan{Selection: Selection{Names: []string{"other"}}}}
+	check := func(want string, commands int) {
+		t.Helper()
+		m.calls = nil
+		job.zfsNote = ""
+		if err := m.activateZFS(ctx, &job); err != nil || !strings.Contains(job.zfsNote, want) || len(m.calls) != commands {
+			t.Fatalf("want %q, got %q, commands %v, error %v", want, job.zfsNote, m.calls, err)
+		}
+	}
+	check("", 0)
+	job.Plan.Selection.Names = []string{"zfs-dkms"}
+	job.Kind = "package-plan"
+	check("", 0)
+	job.Kind = "package-apply"
+	check("保护异常", 0)
+	generator := m.path(zfsGenerator)
+	if err := os.MkdirAll(filepath.Dir(generator), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/dev/null", generator); err != nil {
+		t.Fatal(err)
+	}
+	for _, unit := range zfsUnits {
+		if err := publicFile(m.path("/etc/systemd/system/"+unit+".service.d/90-zslm-nas.conf"), []byte(zfsCondition)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("未找到", 1)
+	module := m.path("/sys/module/zfs")
+	original := m.run
+	activated := false
+	m.run = func(ctx context.Context, timeout time.Duration, in io.Reader, bin string, args ...string) (string, error) {
+		s, err := original(ctx, timeout, in, bin, args...)
+		if err != nil {
+			return s, err
+		}
+		switch bin {
+		case "/usr/sbin/modinfo":
+			if !slices.Equal(args, []string{"-F", "filename", "zfs"}) {
+				t.Fatalf("bad module probe: %v", args)
+			}
+			return "/lib/modules/test/updates/dkms/zfs.ko.xz", nil
+		case systemctl:
+			if !slices.Equal(args, []string{"start", "zfs-load-module.service"}) {
+				t.Fatalf("unexpected unit command: %v", args)
+			}
+			if activated {
+				err = os.MkdirAll(module, 0755)
+			}
+		default:
+			t.Fatalf("unexpected command %q", bin)
+		}
+		return s, err
+	}
+	m.fail = systemctl
+	check("未确认加载", 2)
+	m.fail = ""
+	check("未确认加载", 2) // exit status alone is insufficient
+	activated = true
+	check("已加载", 2)
+	check("", 0) // never reload an active module
 }

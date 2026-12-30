@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/AliceSync/zslm-nas/internal/appliance"
@@ -106,6 +107,29 @@ func (s *Server) systemAPI(w http.ResponseWriter, r *http.Request, a session) (a
 		return nil, errors.New("请使用专用系统安装脚本启用此功能")
 	}
 	if r.Method == http.MethodGet {
+		if view := r.URL.Query().Get("view"); view == "progress" || view == "history" {
+			st, e := s.osCall(r.Context(), view, a.User)
+			if view == "history" {
+				if e != nil {
+					return nil, e
+				}
+				// An interrupted task can leave a current report without an entry
+				// in the archive. Never expose plans, ownership proofs or live tokens.
+				if now, err := s.osCall(r.Context(), "progress", a.User); err == nil && now.Report.Status != "" {
+					latest := now.Report
+					if len(st.History) == 0 || latest.ID != st.History[0].ID || !latest.Started.Equal(st.History[0].Started) {
+						st.History = append([]appliance.Report{latest}, st.History...)
+					}
+				}
+				for i := range st.History {
+					st.History[i].Plan = nil
+					st.History[i].Pending = nil
+					st.History[i].BootID = ""
+				}
+				return st.History, nil
+			}
+			return publicReport(st, a).Report, e
+		}
 		if r.URL.Query().Get("view") == "packages" {
 			st, e := s.osCall(r.Context(), "packages", a.User)
 			if e == nil && st.Inventory == nil {
@@ -120,6 +144,7 @@ func (s *Server) systemAPI(w http.ResponseWriter, r *http.Request, a session) (a
 		return publicReport(st, a), e
 	}
 	var in struct {
+		JobID     string              `json:"jobId"`
 		PlanID    string              `json:"planId"`
 		Selection appliance.Selection `json:"selection"`
 		Action    string              `json:"action"`
@@ -141,6 +166,11 @@ func (s *Server) systemAPI(w http.ResponseWriter, r *http.Request, a session) (a
 	var out appliance.Status
 	var err error
 	switch in.Action {
+	case "stop-maintenance":
+		if in.Confirm != "STOP" || !secure.Hex(in.JobID, 16) {
+			return nil, os.ErrPermission
+		}
+		out, err = s.system(r.Context(), appliance.Request{Action: in.Action, User: a.User, JobID: in.JobID})
 	case "network-test":
 		if s.demo {
 			return nil, errors.New("本机演示不发起外部连接")
@@ -157,7 +187,7 @@ func (s *Server) systemAPI(w http.ResponseWriter, r *http.Request, a session) (a
 	case "network", "network-keep", "network-restore":
 		s.networkMu.Lock()
 		defer s.networkMu.Unlock()
-		if in.Action == "network" && s.downloads.Busy() {
+		if in.Action == "network" && s.extra != nil && s.extra.busy() {
 			return nil, errors.New("请等待下载任务结束，或先取消任务再更改网络")
 		}
 		ctx, done := context.WithTimeout(context.Background(), 90*time.Second)
@@ -178,6 +208,26 @@ func (s *Server) systemAPI(w http.ResponseWriter, r *http.Request, a session) (a
 	default:
 		return nil, os.ErrPermission
 	}
-	s.audit.record(a.User, ip(r), "系统 · "+in.Action, in.Driver, err == nil)
+	detail := in.Driver
+	if in.Action == "stop-maintenance" {
+		detail = in.JobID
+	}
+	if in.Action == "package-plan" {
+		detail = strings.Join(in.Selection.Names, ", ")
+	}
+	job := ""
+	if err == nil {
+		switch in.Action {
+		case "check", "upgrade", "driver", "package-plan", "package-apply":
+			if out.Report.Kind == in.Action {
+				job = out.Report.ID
+			}
+		case "stop-maintenance":
+			if out.Report.ID == in.JobID {
+				job = in.JobID
+			}
+		}
+	}
+	s.audit.operation(a.User, ip(r), "系统 · "+in.Action, detail, job, err)
 	return publicReport(out, a), err
 }

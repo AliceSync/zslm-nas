@@ -62,6 +62,7 @@ const tiles = {
   dashboard:['#4acfff','#2362f0',`<path d="M8 37Q17 11 33 15T56 37" fill="none" stroke="#b5ecff" stroke-width="3" opacity=".6"/>
   <path d="M9 37h9l5-11 8 20 7-25 5 16h12" stroke="#fff" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`],
   grid:['#88c3ff','#4469e5',`<rect x="13" y="13" width="16" height="16" rx="5" fill="white"/><rect x="35" y="13" width="16" height="16" rx="5" fill="#ffe193"/><rect x="13" y="35" width="16" height="16" rx="5" fill="#83f3da"/><rect x="35" y="35" width="16" height="16" rx="5" fill="#ede4ff"/>`],
+  adminfiles:['#69bdfc','#3053be',`<path d="M6 22Q6 14 13 14H26L32 19H51Q58 19 58 26V44Q58 49 53 49H12Q6 49 6 43Z" fill="#174798"/><rect x="11" y="22" width="42" height="22" rx="4" fill="#eefcff"/><path d="M5 31Q5 27 11 27H53Q59 27 59 32L57 45Q56 51 49 51H14Q8 51 7 45Z" fill="#96dfff"/><path d="M41 34 51 38V44Q51 52 41 56 31 52 31 44V38Z" fill="#2360bf" stroke="#fff" stroke-width="2"/><path d="m36 44 4 4 6-7" fill="none" stroke="white" stroke-linecap="round" stroke-width="2.5"/>`],
   files:['#ffe28a','#ff9a25',`<path d="M7 21a6 6 0 016-6h12l6 5h19q7 0 7 6v20q0 6-6 6H13q-6 0-6-6Z" fill="#ee870f"/>
   <rect x="12" y="22" width="40" height="24" rx="3" fill="#ffe9b7"/><rect x="10" y="25" width="44" height="24" rx="4" fill="white"/>
   <path d="M5 33q-.4-5 5-5h44q5 0 5 5l-2 13q-1 6-7 6H14q-6 0-7-6Z" fill="url(#front)" stroke="#fff7b5" stroke-width="1"/><path d="M37 44h12" stroke="#fff" stroke-width="3" stroke-linecap="round"/>`],

@@ -131,7 +131,17 @@
 @media(max-width:560px){#notice-center{right:8px;width:calc(100vw - 16px);top:calc(var(--bar) + 6px)}.setting .toolbar{flex-wrap:wrap;max-width:48%;justify-content:end}}
 
 .change-list{max-height:min(40vh,350px);overflow:auto;overflow-wrap:anywhere}
+.job-info:empty{display:none}
+.job-info.stack{gap:8px;min-width:0;align-items:stretch}
+.job-info .line{margin:0;min-width:0}
+.job-info progress{flex:1;min-width:0;min-height:10px}
+.job-info .mono{overflow-wrap:anywhere;font-size:12px}
+.job-info [data-act=stopMaintenance]{align-self:flex-start}
+.job-trace{min-width:0}
+.job-trace summary{cursor:pointer;color:var(--blue2);padding:4px 0}
+.job-trace pre{margin:6px 0 0;line-height:1.6}
+.os-pane .job-trace pre{max-height:clamp(112px,24dvh,215px)}
 .os-pane .change-list strong{overflow-wrap:anywhere}
 .os-pane a.btn{text-decoration:none}
 
-.otp-qr{display:block;width:min(212px,100%);height:auto;aspect-ratio:1;margin:10px auto;stroke:none;shape-rendering:crispEdges}
+.otp-qr{display:block;width:min(315px,100%);height:auto;aspect-ratio:1;margin:10px auto;stroke:none;shape-rendering:crispEdges}

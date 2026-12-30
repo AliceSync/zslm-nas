@@ -40,6 +40,14 @@ func TestStorageAuthLifecycle(t *testing.T) {
 	commit := host.Request{Op: "commit", Token: p.Token, Confirm: p.Phrase}
 	post(401, commit, "")
 	post(200, commit, testPW)
+	post(200, host.Request{Op: "discover"}, "")
+	post(403, host.Request{Op: "unmount", Name: "local"}, "")
+	post(200, host.Request{Op: "unmount", Name: "bay"}, "")
+	off := post(200, host.Request{Op: "smart-scan"}, "")
+	if !slices.ContainsFunc(off.Volumes, func(v host.Volume) bool { return v.Name == "bay" && !v.Mounted && v.Stage == "offline" }) {
+		t.Fatal("manual unmount lost")
+	}
+	post(200, host.Request{Op: "mount", Name: "bay"}, "")
 	preview := host.Request{Op: "delete-plan", Name: "bay"}
 	if e := s.store.Update(func(st *model.State) error {
 		st.Rules = append(st.Rules, model.Rule{Path: "/bay/photos", Subject: "user:tester", Allow: model.All})

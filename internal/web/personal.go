@@ -1,3 +1,5 @@
+//go:build nasprototype
+
 package web
 
 import (
@@ -10,7 +12,7 @@ import (
 
 // Application data is private even in the admin UI. There is no user selector.
 // Access remains possible after the publisher, package or grant is removed.
-func (s *Server) personalAPI(w http.ResponseWriter, r *http.Request, a session) (result any, err error) {
+func (s *labComponent) personalAPI(w http.ResponseWriter, r *http.Request, a session) (result any, err error) {
 	req := market.Request{Action: "personal", User: a.User}
 	if r.Method == http.MethodPost {
 		var in struct {
@@ -34,8 +36,8 @@ func (s *Server) personalAPI(w http.ResponseWriter, r *http.Request, a session) 
 		req.Action, req.ID, req.Digest, req.Confirm = in.Action, in.ID, in.Revision, in.Confirm
 		defer func() { s.audit.record(a.User, ip(r), "个人应用数据 · "+in.Action, in.ID, err == nil) }()
 	}
-	s.marketMu.RLock()
-	defer s.marketMu.RUnlock()
+	s.volumeMu.RLock()
+	defer s.volumeMu.RUnlock()
 	if _, ok := s.valid(a.ID, false); !ok {
 		return nil, errExpired
 	}
