@@ -62,7 +62,7 @@ func (m *Machine) knownVM(ctx context.Context, name string) (VM, error) {
 	return v, nil
 }
 
-func saveISO(dst string, r io.Reader, digest string, size int64) (string, error) {
+func saveISO(dst string, r io.Reader, size int64) (string, error) {
 	if size < 32774 || size > MaxISO {
 		return "", errors.New("ISO 大小不符合要求")
 	}
@@ -77,8 +77,8 @@ func saveISO(dst string, r io.Reader, digest string, size int64) (string, error)
 		return "", e
 	}
 	sum := hex.EncodeToString(h.Sum(nil))
-	if n != size || digest != "" && !strings.EqualFold(sum, digest) {
-		return "", errors.New("ISO 大小或 SHA-256 不符合要求")
+	if n != size {
+		return "", errors.New("ISO 大小发生变化或传输不完整")
 	}
 	var magic [5]byte
 	if _, e = f.ReadAt(magic[:], 32769); e != nil || string(magic[:]) != "CD001" {
@@ -92,8 +92,7 @@ func saveISO(dst string, r io.Reader, digest string, size int64) (string, error)
 	if e = f.Sync(); e != nil {
 		return "", e
 	}
-	// Check the exact staged bytes rather than relying on the source digest
-	// alone. A user-supplied publisher digest is optional and independent.
+	// Read back the private copy and verify it against the source stream.
 	if _, e = f.Seek(0, io.SeekStart); e != nil {
 		return "", e
 	}
@@ -190,6 +189,9 @@ func (m *Machine) Install(ctx context.Context, input VM, iso io.Reader) error {
 	if slices.Contains(strings.Fields(names), "zslmnas-"+v.Name) {
 		return errors.New("同名虚拟机已存在")
 	}
+	if v.Firmware == "uefi" && !firmwareReady() {
+		return errors.New("请先从系统软件包安装 Debian ovmf 固件")
+	}
 	if e = m.networkReady(ctx, v); e != nil {
 		return e
 	}
@@ -214,7 +216,7 @@ func (m *Machine) Install(ctx context.Context, input VM, iso io.Reader) error {
 	}
 	boot := filepath.Join(dir, "boot.iso")
 	plan.files = append(plan.files, boot)
-	if v.SHA256, e = saveISO(boot, iso, v.SHA256, v.ISOSize); e != nil {
+	if v.SHA256, e = saveISO(boot, iso, v.ISOSize); e != nil {
 		return e
 	}
 	if e = m.allocateDisks(ctx, v, slots, gid, plan); e != nil {
@@ -368,8 +370,16 @@ func (m *Machine) deleteDetached(v VM, req Request, folders imageFolders) error 
 		if e = dir.root.Remove(tmp); e != nil {
 			return e
 		}
-		if len(dir.files) == 1 && d.Pool != "local" {
-			return os.Remove(dir.path)
+		local := filepath.Join(m.images, v.Name)
+		remaining := guestFolders(next, local, m.volumes)
+		base := v.diskBase(d, local, m.volumes)
+		for p := dir.path; remaining[p] == nil; p = filepath.Dir(p) {
+			if err := os.Remove(p); err != nil {
+				return err
+			}
+			if p == base {
+				break
+			}
 		}
 		return nil
 	}
@@ -377,7 +387,7 @@ func (m *Machine) deleteDetached(v VM, req Request, folders imageFolders) error 
 }
 
 func (m *Machine) vmAction(ctx context.Context, req Request) (Reply, error) {
-	if req.Op == "vms" || req.Op == "vm-network" && req.Action == "" {
+	if req.Op == "vms" || req.Op == "vm-networks" || req.Op == "vm-network" && req.Action == "" {
 		if !m.vmMu.TryRLock() {
 			return Reply{}, errors.New("已有虚拟机任务正在运行")
 		}
@@ -387,6 +397,9 @@ func (m *Machine) vmAction(ctx context.Context, req Request) (Reply, error) {
 			return Reply{}, errors.New("已有虚拟机任务正在运行")
 		}
 		defer m.vmMu.Unlock()
+	}
+	if req.Op == "vm-networks" {
+		return Reply{VMNets: m.networkList(ctx)}, nil
 	}
 	if req.Op == "vm-network" {
 		return m.vmNetwork(ctx, req)
@@ -479,11 +492,18 @@ func (m *Machine) vmAction(ctx context.Context, req Request) (Reply, error) {
 		if req.Action == "delete-disk" {
 			return Reply{}, m.deleteDetached(v, req, folders)
 		}
-		if _, e = m.virsh(ctx, "undefine", v.UUID); e != nil {
+		args := []string{"undefine", v.UUID}
+		if v.Firmware == "uefi" {
+			args = append(args, "--nvram")
+		}
+		if _, e = m.virsh(ctx, args...); e != nil {
 			return Reply{}, e
 		}
 		for _, dir := range folders {
-			for name := range dir.files {
+			for name, disk := range dir.files {
+				if disk.Format == imageDirectory {
+					continue
+				}
 				if e = dir.root.Remove(name); e != nil {
 					return Reply{}, e
 				}

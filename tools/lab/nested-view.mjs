@@ -35,8 +35,11 @@ await signedInGuest(async ({js,shot,show,until,click,send,input})=>{
   const confirm=async fields=>{
     await show('dialog[open] button[type=submit]')
     await js(`const f=document.querySelector("dialog[open] form")
-      for(const [k,v] of Object.entries(arguments[0]))f.elements[k].value=v
-      if(!f.checkValidity()||f.elements.password||f.elements.sha256?.value)throw Error("invalid lab form")
+      for(const [k,v] of Object.entries(arguments[0])){
+        f.elements[k].value=v
+        f.elements[k].dispatchEvent(new Event("change",{bubbles:true}))
+      }
+      if(!f.checkValidity()||f.elements.password||f.elements.sha256)throw Error("invalid lab form")
       f.requestSubmit()`,fields||{})
     await until('return !document.querySelector("dialog[open] button[type=submit]") || !!document.querySelector("dialog[open] .form-error")?.innerText','VM operation',200)
     const error=await js('return document.querySelector("dialog[open] .form-error")?.innerText')
@@ -73,13 +76,16 @@ await signedInGuest(async ({js,shot,show,until,click,send,input})=>{
     await click('#dock [data-do=launch]')
     await click('#popup [data-act=vm]')
     await click('.app-vm [data-act=new]')
-    await show('dialog[open] [name=sha256]')
+    await show('dialog[open] [name=path]')
     await confirm({name:'nested',path:'/local/install.iso',cpus:2,memory:1536,net:'none',
       disk:16,pool0:'vmdata',format0:'qcow2',bus0:'virtio'})
     await verify(true,'running')
-    await action('console')
+    await click('.app-vm [data-act=console]')
     await show(canvas)
     await expect('welcome',400)
+    await click('.app-vnc [data-act=minimize]')
+    await click('#dock [data-app=vnc-nested]')
+    await show(canvas)
     await keys(enter)
     await expect('network',100)
     await keys(enter)
@@ -91,7 +97,7 @@ await signedInGuest(async ({js,shot,show,until,click,send,input})=>{
     await expect('finish',900)
     await keys(left,enter)
     await wait(1200)
-    await click('dialog.vnc-dialog [data-act=close]')
+    await click('.app-vnc [data-act=closeWin]')
     for(let n=0;n<70&&await verify(true)!=='shut off';n++)await wait(1800)
     await verify(true,'shut off')
     await show('.app-vm [data-act=start]')
@@ -106,6 +112,7 @@ await signedInGuest(async ({js,shot,show,until,click,send,input})=>{
     await confirm({netAction:'start'})
     assert((await network()).active)
     await click('.app-vm [data-act=edit]')
+    await click('dialog[open] [data-vtab=network]')
     await show('dialog[open] [name=net]')
     await confirm({net:'virtio'})
     await verify(false,'shut off',true)
@@ -113,10 +120,10 @@ await signedInGuest(async ({js,shot,show,until,click,send,input})=>{
     await verify(false,'running',true)
     assert.equal((await network()).ports,1)
     console.log('OK attached VirtIO Ethernet via the Web editor after offline installation')
-    await action('console')
+    await click('.app-vm [data-act=console]')
     await show(canvas)
     await expect('console',420)
-    await click('dialog.vnc-dialog [data-act=close]')
+    await click('.app-vnc [data-act=closeWin]')
   } catch(error) {
     await shot('guest-diagnostic')
     throw error

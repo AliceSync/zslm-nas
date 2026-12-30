@@ -17,6 +17,7 @@ import (
 )
 
 const minDisk = 16 << 30
+const poolMember = "阵列或存储池成员"
 
 var (
 	diskName   = regexp.MustCompile(`^(?:sd[a-z]+|vd[a-z]+|xvd[a-z]+|nvme[0-9]+n[0-9]+|mmcblk[0-9]+)$`)
@@ -26,6 +27,7 @@ var (
 
 type block struct {
 	Name, Type, Serial, Model, WWN, Tran, FSType string
+	UUID, PartUUID, Label                        string
 	Size                                         uint64
 	Sector                                       int    `json:"log-sec"`
 	Number                                       string `json:"maj:min"`
@@ -37,7 +39,8 @@ type block struct {
 
 type disk struct {
 	block
-	Blocked string
+	Blocked         string
+	memberConfirmed bool
 }
 
 func (b block) path() string { return "/dev/" + b.Name }
@@ -110,10 +113,10 @@ func eligibility(b block, source string, holders func(string) bool) string {
 		return "不支持的扇区"
 	case b.Size < minDisk:
 		return "小于 16 GiB"
-	case b.member():
-		return "阵列或存储池成员"
 	case b.occupied(source, holders):
 		return "已挂载或正在使用"
+	case b.member():
+		return poolMember
 	}
 	return ""
 }
@@ -128,7 +131,7 @@ func hasHolders(name string) bool {
 
 func disks(source string) ([]disk, error) {
 	out, err := run(12*time.Second, "", "lsblk", "--json", "--bytes", "--tree", "--output",
-		"NAME,TYPE,SIZE,RO,RM,LOG-SEC,TRAN,SERIAL,MODEL,WWN,MAJ:MIN,DISK-SEQ,MOUNTPOINTS,FSTYPE")
+		"NAME,TYPE,SIZE,RO,RM,LOG-SEC,TRAN,SERIAL,MODEL,WWN,MAJ:MIN,DISK-SEQ,MOUNTPOINTS,FSTYPE,UUID,PARTUUID,LABEL")
 	if err != nil {
 		return nil, err
 	}
@@ -141,7 +144,7 @@ func disks(source string) ([]disk, error) {
 		if b.Type != "disk" || strings.HasPrefix(b.Name, "ram") || strings.HasPrefix(b.Name, "zram") {
 			continue
 		}
-		list = append(list, disk{b, eligibility(b, source, hasHolders)})
+		list = append(list, disk{block: b, Blocked: eligibility(b, source, hasHolders)})
 	}
 	sort.Slice(list, func(i, j int) bool {
 		if (list[i].Blocked == "") != (list[j].Blocked == "") {
@@ -152,12 +155,19 @@ func disks(source string) ([]disk, error) {
 	return list, nil
 }
 
+func (d disk) available(allowMembers bool) bool {
+	if d.member() {
+		return allowMembers && d.Blocked == poolMember
+	}
+	return d.Blocked == ""
+}
+
 func verifySelection(picked disk, typed string, fresh []disk) error {
-	if picked.Blocked != "" || !diskName.MatchString(picked.Name) || typed != picked.Name {
+	if !picked.available(picked.memberConfirmed) || !diskName.MatchString(picked.Name) || typed != picked.Name {
 		return errChanged
 	}
 	for _, d := range fresh {
-		if d.Blocked == "" && reflect.DeepEqual(d.block, picked.block) {
+		if d.Blocked == picked.Blocked && d.available(picked.memberConfirmed) && reflect.DeepEqual(d.block, picked.block) {
 			return nil
 		}
 	}
@@ -196,14 +206,64 @@ func (b block) check(path string, exclusive bool) error {
 		ioctl(f.Fd(), 0x80081272, unsafe.Pointer(&size)) != nil || size == 0 {
 		return errChanged
 	}
-	if path == b.path() {
-		if number(st.Rdev) != b.Number || size != b.Size {
-			return errChanged
-		}
-	} else if path != b.part(2) && path != b.part(3) {
+	// Old partitions are checked against their own snapshot, even if the
+	// installer will reuse that partition number for the ESP or root.
+	if !b.acceptNode(path, number(st.Rdev), size) {
 		return errChanged
 	}
 	return nil
+}
+
+func (b block) acceptNode(path, dev string, size uint64) bool {
+	if path == b.path() {
+		return dev == b.Number && size == b.Size && size > 0
+	}
+	if b.Type != "disk" || dev == b.Number || b.Size < minDisk {
+		return false
+	}
+	// Only the two new partitions from layout are formatted.
+	switch path {
+	case b.part(2):
+		return size == 300<<20
+	case b.part(3):
+		return size > b.Size-(1<<30) && size <= b.Size-(302<<20)
+	}
+	return false
+}
+
+func (b block) memberPartition(child block) bool {
+	if child.Type != "part" || !child.member() || len(child.Children) != 0 || !majorMinor.MatchString(child.Number) {
+		return false
+	}
+	for i := 1; i <= 256; i++ {
+		if child.path() == b.part(i) {
+			return true
+		}
+	}
+	return false
+}
+
+// A whole-disk wipe removes the partition table but can leave member
+// signatures inside old partitions. Only pass descendants of this disk.
+func (d disk) memberTargets() ([]block, error) {
+	if !d.member() {
+		return nil, nil
+	}
+	if !d.available(d.memberConfirmed) {
+		return nil, errChanged
+	}
+	var targets []block
+	for _, child := range d.Children {
+		if child.member() {
+			if !d.memberPartition(child) || child.Size == 0 || child.Size > d.Size || child.Number == d.Number {
+				return nil, errChanged
+			}
+			// BLKGETDISKSEQ on a partition returns the parent disk's sequence.
+			child.Seq = d.Seq
+			targets = append(targets, child)
+		}
+	}
+	return append(targets, d.block), nil
 }
 
 const layout = "label: gpt\n" +

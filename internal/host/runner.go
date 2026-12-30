@@ -89,6 +89,7 @@ func features() Features {
 	_, e := os.Stat("/dev/kvm")
 	ext4 := available(mkfs) && available(wipefs) && available(blkid)
 	f := Features{Single: ext4, RAID: ext4 && available(mdadm), SMART: available(smartctl), Libvirt: available(virsh), KVM: e == nil}
+	f.UEFI = firmwareReady()
 	f.detectZFS()
 	return f
 }

@@ -1,6 +1,7 @@
 package appliance
 
 import (
+	"context"
 	"os"
 	"strings"
 	"testing"
@@ -32,6 +33,25 @@ func advanced() Settings {
 	v.Proxy = "socks5://gw.test:1080"
 	v.Network = netcfg.Profile{DNS: "doh", DoHProxy: true, Required: true, User: "user", Password: "do-not-print-this", Resolvers: []string{"https://dns.test/dns-query"}, Hosts: map[string][]string{"dns.test": {"192.0.2.12", "2001:db8::3"}, "gw.test": {"192.0.2.3"}}}
 	return v
+}
+func TestInterfaceAndProxyTrialsAreExclusive(t *testing.T) {
+	m := networkHarness(t)
+	stage := func() error { return publicFile(m.path(LinkTrial), []byte("networkd trial\n")) }
+	if err := m.StageInterface(context.Background(), stage); err != nil {
+		t.Fatal(err)
+	}
+	if m.noTrial() == nil || m.configure(advanced(), true) == nil || m.StageInterface(context.Background(), stage) == nil {
+		t.Fatal("overlap with interface trial")
+	}
+	if err := os.Remove(m.path(LinkTrial)); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.configure(advanced(), true); err != nil {
+		t.Fatal(err)
+	}
+	if m.StageInterface(context.Background(), stage) == nil {
+		t.Fatal("overlap with proxy trial")
+	}
 }
 func TestNetworkTrial(t *testing.T) {
 	m := networkHarness(t)

@@ -21,7 +21,7 @@ func TestHardwareRulesAndDiskIdentity(t *testing.T) {
 	input := v
 	input.UUID = newID()
 	input.Disks = []VMDisk{{Size: 32}}
-	input.SHA256 = ""
+	input.SHA256 = "client data must not set the measured digest"
 	initial, slots, e := (VM{Engine: "qemu"}).configure(input, true)
 	if e != nil || !slices.Equal(slots, []int{1}) || initial.UUID == input.UUID || initial.Revision != 1 || initial.SHA256 != "" || !initial.ISO {
 		t.Fatal(initial, e)
@@ -209,5 +209,126 @@ func TestRejectQCOWBackingAndForeignImageDirectory(t *testing.T) {
 	}
 	if st, e := os.Stat(path); e != nil || st.Mode().Perm() != 0700 {
 		t.Fatal("unexpected mode change", e)
+	}
+}
+
+func TestAdvancedVMDevices(t *testing.T) {
+	v := sampleGuest()
+	v.Firmware = "uefi"
+	v.Disks[0].Image = "发行版/主盘"
+	v.Disks = append(v.Disks, VMDisk{Slot: 2, Size: 4, Pool: "local", Format: "qcow2", Image: "发行版/数据/资料 02", Bus: "scsi", Cache: "none", IO: "native", LimitMiB: 30, Discard: true})
+	v.Clock, v.Boot, v.USB, v.Sockets, v.Threads = "localtime", "cdrom", "qemu-xhci", 1, 2
+	v.Serial, v.Agent = true, true
+	doc, e := domainXML(v, "/managed/vm", "/srv")
+	if e != nil || verifySources(v, doc, "/managed/vm", "/srv") != nil {
+		t.Fatal(doc, e)
+	}
+	for _, expect := range []string{`io="native"`, `discard="unmap"`, "31457280", `<boot dev="cdrom"/><boot dev="hd"/>`, `cores="1" threads="2"`, "/managed/vm/发行版/数据/资料 02.qcow2", "qemu-xhci", "guest_agent.0", "<serial type=", uefiCode, uefiTemplate, v.nvram()} {
+		if !strings.Contains(doc, expect) {
+			t.Fatalf("%s missing in %s", expect, doc)
+		}
+	}
+	for _, bad := range []string{v.nvram(), uefiCode, uefiTemplate, "/managed/vm/发行版/数据/资料 02.qcow2"} {
+		if verifySources(v, strings.Replace(doc, bad, "/tmp/other", 1), "/managed/vm", "/srv") == nil {
+			t.Fatal("external source accepted", bad)
+		}
+	}
+	for _, p := range []string{"a/b/c/d/e/f", "/etc/shadow", "../x", "x/..", "/abs", "aa//bb", "back/", "/", "a/ b", "a\\b", "a:", "|", "a\tb", "x.raw", "管理\u202e", strings.Repeat("x", 81)} {
+		if validImage(p) {
+			t.Error("unsafe disk path", p)
+		}
+	}
+	for _, mutate := range []func(*VM){
+		func(g *VM) { g.Threads = 4 },
+		func(g *VM) { g.Sockets = 3 },
+		func(g *VM) { g.CPUs = 3 },
+		func(g *VM) { g.Clock = "other" },
+		func(g *VM) { g.Boot = "network" },
+		func(g *VM) { g.Tablet = true; g.USB = "none" },
+		func(g *VM) { g.Disks[1].IO = "command" },
+		func(g *VM) { g.Disks[1].LimitMiB = -1 },
+		func(g *VM) { g.Disks[1].Cache = "writeback" },
+		func(g *VM) { g.Disks[0].ReadOnly = true },
+		func(g *VM) { g.Disks[1].ReadOnly = true },
+		func(g *VM) { g.Disks[0].Discard = true },
+		func(g *VM) { g.Disks[1].Image = g.Disks[0].Image; g.Disks[0].Format = "qcow2" },
+	} {
+		other := v
+		other.Disks = slices.Clone(v.Disks)
+		mutate(&other)
+		if _, e := domainXML(other, "/managed/vm", "/srv"); e == nil {
+			t.Error("invalid config accepted", other)
+		}
+	}
+	for _, repath := range []bool{true, false} {
+		other := v
+		other.Disks = slices.Clone(v.Disks)
+		if repath {
+			other.Disks[0].Image = "发行版/other"
+		} else {
+			other.Firmware = "bios"
+		}
+		if _, _, err := v.configure(other, false); err == nil {
+			t.Fatal("edited immutable image or firmware")
+		}
+	}
+}
+
+func TestManagedSubdirectories(t *testing.T) {
+	v := sampleGuest()
+	v.Disks[0].Image = "production/db/test"
+	v.Disks = append(v.Disks, VMDisk{Pool: "local", Slot: 2, Size: 1, Image: "production/other", Format: "raw"})
+	root := t.TempDir()
+	tree := guestFolders(v, root, "/srv")
+	if len(tree) != 3 || tree[root]["production"].Format != imageDirectory || tree[root+"/production/db"]["test.raw"].Slot != 1 {
+		t.Fatal(tree)
+	}
+	mkdir := func(p string) {
+		if e := os.MkdirAll(p, 0710); e != nil {
+			t.Fatal(e)
+		}
+		if e := os.Chmod(p, 0710); e != nil {
+			t.Fatal(e)
+		}
+	}
+	mkdir(root)
+	mkdir(root + "/production")
+	mkdir(root + "/production/db")
+	for dir, files := range tree {
+		for name, d := range files {
+			if d.Format == imageDirectory {
+				continue
+			}
+			file := filepath.Join(dir, name)
+			size := int64(d.Size) << 30
+			if name == "boot.iso" {
+				size = v.ISOSize
+			}
+			if e := os.WriteFile(file, nil, 0600); e != nil {
+				t.Fatal(e)
+			}
+			if e := os.Truncate(file, size); e != nil {
+				t.Fatal(e)
+			}
+		}
+		handle, e := checkImageDir(dir, files, v.ISOSize)
+		if e != nil {
+			t.Fatal(dir, e)
+		}
+		handle.Close()
+	}
+	if e := os.Rename(root+"/production/db", root+"/hidden"); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.Symlink(root+"/hidden", root+"/production/db"); e != nil {
+		t.Fatal(e)
+	}
+	if handle, e := checkImageDir(root+"/production", tree[root+"/production"], v.ISOSize); e == nil {
+		handle.Close()
+		t.Fatal("symlink folder accepted")
+	}
+	line := `1 2 8:1 / /srv/data/vm-images/uuid/other\040item rw - ext4 /dev/vda1 rw`
+	if checkMediaMountTable(line, map[string]bool{"/srv/data/vm-images": true}) == nil || checkMediaMountTable(line, map[string]bool{"/srv/data/vm": true}) != nil {
+		t.Fatal("same-device bind mount")
 	}
 }

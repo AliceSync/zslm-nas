@@ -11,8 +11,12 @@
 | 选盘、RAID、健康检查和休眠 | [存储管理](USER-GUIDE.md#存储管理) |
 | 自建中继安装、升级和管理账户恢复 | [服务端手册](../cloud/README.md) |
 | 设备绑定、Token 轮换、证书与远程访问 | [接入指南](CLOUD.md) |
-| 虚拟机安装、硬件编辑和默认 NAT | [虚拟机](USER-GUIDE.md#通过网页安装虚拟机) |
-| 代理、DNS、DoH、静态映射与回滚 | [网络设置](NETWORK.md) |
+| 虚拟机、虚拟磁盘、DHCP、网桥和端口映射 | [虚拟机](USER-GUIDE.md#通过网页安装虚拟机) |
+| 网卡、代理、DNS、DoH、静态映射与回滚 | [网络设置](NETWORK.md) |
+| 同步状态、取消与分块续传 | [文件管理](USER-GUIDE.md#文件管理和回收站) |
+| 应用目录授权、索引、重复检查和完整性校验 | [存储工具](USER-GUIDE.md#存储工具) |
+| SSH 与网页放行、来源和端口规则 | [入站防火墙](NETWORK.md#入站防火墙) |
+| 供电监测与自动关机 | [UPS 不间断电源](SYSTEM.md#ups-不间断电源) |
 | SSH、系统更新和驱动 | [系统设置](SYSTEM.md) |
 | 台账、备份、恢复与故障处理 | [恢复指南](RECOVERY.md) |
 | 编译 Go、生成安装包、制作 ISO、离线构建 | [构建指南](BUILD.md) |
@@ -24,4 +28,4 @@
 | 桌面与服务端的数据接口 | [HTTP API](API.md) |
 | 已验证的配置和未覆盖的情形 | [验证记录](VALIDATION.md) |
 
-[项目首页](../README.md) · [贡献指南](../CONTRIBUTING.md) · [安全报告](../SECURITY.md)
+[开发验收清单](PLAN-0.8.md) · [项目首页](../README.md) · [贡献指南](../CONTRIBUTING.md) · [安全报告](../SECURITY.md)

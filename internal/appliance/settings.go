@@ -121,7 +121,32 @@ func (m *Engine) pending() (*networkTrial, error) {
 	}
 	return &n, nil
 }
+
+// LinkTrial is staged by networkd's controller. The independent maintenance
+// process checks the same file under the cross-process maintenance lock.
+const LinkTrial = "/run/systemd/network/01-zslm-nas-trial.network"
+
+func (m *Engine) StageInterface(ctx context.Context, stage func() error) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	lock, err := m.exclusive()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err = m.noTrial(); err != nil {
+		return err
+	}
+	r, err := m.readReport(ctx, true)
+	if err != nil || r.Status == "running" || r.Status == "queued" || m.stopping() {
+		return errors.New("请等待维护或电源任务完成后再试用网卡设置")
+	}
+	return stage()
+}
 func (m *Engine) noTrial() error {
+	if _, err := os.Lstat(m.path(LinkTrial)); !os.IsNotExist(err) {
+		return errors.New("请先确认或还原网卡设置")
+	}
 	if t, e := m.pending(); e != nil || t != nil {
 		return errors.New("请先确认或还原本次网络设置")
 	}

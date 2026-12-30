@@ -74,15 +74,45 @@ func (s *Server) notices(ctx context.Context, visible []vault.Entry) []alert {
 	if s.managed {
 		rows = s.maintenance.appendTo(rows)
 		rows = s.shareAlerts.appendTo(rows)
+		if u := h.UPS; u != nil {
+			var title, detail string
+			level := "orange"
+			switch {
+			case u.Warning != "":
+				title = "UPS 需要检查"
+				detail = u.Warning
+			case u.Pending != "":
+				level = "red"
+				title = "UPS 已触发关机"
+				detail = u.Pending
+			case u.Reading != nil && u.Reading.Battery:
+				title = "市电中断，UPS 使用电池供电"
+				if u.Reading.Low {
+					level = "red"
+					title = "UPS 电量不足"
+				}
+				if u.Policy.Shutdown && !u.Reading.Inhibit {
+					detail = "自动关机策略已启用。"
+				} else {
+					detail = "请检查供电并及时保存工作。"
+				}
+			case u.Reading != nil && u.Reading.Replace:
+				title = "UPS 提示更换电池"
+				detail = "请检查电池状态。"
+			}
+			if title != "" {
+				rows = append(rows, alert{Level: level, Title: title, Detail: detail, App: "system", Tab: "ups"})
+			}
+		}
 	}
 	if update := s.releases.view(); update.Available {
 		detail := "请在系统设置中查看发行说明。暂未找到包含安装包和校验清单的新版本。"
 		if update.InstallerURL != "" {
 			detail = "可查看 v" + update.Installer + " 的安装包。请在系统设置中查看发行说明，独立核验后再升级。"
 		}
-		rows = append(rows, alert{Level: "blue", Title: "作死Nas " + update.Latest + " 已发布", Detail: detail, App: "system"})
+		rows = append(rows, alert{Level: "blue", Title: "作死Nas " + update.Latest + " 已发布", Detail: detail, App: "system", Tab: "release"})
 	} else if update.Problem != "" {
-		rows = append(rows, alert{Level: "orange", Title: "作死Nas 版本检查未完成", Detail: update.Problem, App: "system"})
+		rows = append(rows, alert{Level: "orange", Title: "作死Nas 版本检查未完成", Detail: update.Problem, App: "system", Tab: "release"})
 	}
 	if share := s.store.Snapshot().Media; share != nil && !s.demo {
 		if m := s.media.Status(); m.Share != nil && (!m.Running || !m.Discovery || m.Warning != "") {
@@ -179,7 +209,7 @@ func assess(h host.Reply, offline bool, visible []vault.Entry, plugins []plugin.
 	}
 	for _, p := range plugins {
 		if p.Status == "error" {
-			add("orange", "插件 "+p.ID+" 运行失败", "请核对授权范围、源目录与报告目录的可用性。", "plugins")
+			add("orange", "存储工具 "+p.ID+" 运行失败", "请核对授权范围、源目录与报告目录的可用性。", "plugins")
 		} else if p.ID == "verify" && p.Status != "disabled" && p.Last != nil && p.Last.Alerts > 0 && !p.Last.Accepted {
 			add("orange", "完整性检查发现变化", fmt.Sprintf("最近一次检查发现 %d 项变化，请对照预期修改与备份。", p.Last.Alerts), "plugins")
 		}

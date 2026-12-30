@@ -240,3 +240,100 @@ func TestPowerChoices(t *testing.T) {
 		}
 	}
 }
+
+func TestMemberMustOptInAndConfirm(t *testing.T) {
+	empty := func(string) bool { return false }
+	for _, typ := range []string{"linux_raid_member", "zfs_member", "LVM2_member"} {
+		b := candidate()
+		b.Children = []block{{Name: "vda1", Number: "252:1", Size: 4 << 30, Type: "part", FSType: typ, UUID: "old"}}
+		d := disk{block: b, Blocked: eligibility(b, "11:0", empty)}
+		if d.available(false) || !d.available(true) || verifySelection(d, "vda", []disk{d}) == nil {
+			t.Fatal("unguarded member", typ)
+		}
+		a := app{picked: d, page: storage}
+		a.checkDisk()
+		if a.page != storage {
+			t.Fatal("guarded by default")
+		}
+		a.allowMembers = true
+		a.checkDisk()
+		if a.page != memberWarning || a.focus != "back" || a.agree {
+			t.Fatal("missing extra confirmation")
+		}
+		a.acceptMember()
+		if a.page != confirm || a.agree || a.typed != "" || verifySelection(a.picked, "vda", []disk{d}) != nil {
+			t.Fatal("confirmation not bound")
+		}
+		p, e := a.picked.memberTargets()
+		if e != nil || len(p) != 2 || p[0].path() != "/dev/vda1" || p[1].path() != "/dev/vda" {
+			t.Fatal(p, e)
+		}
+		a.page = storage
+		a.checkDisk()
+		if a.picked.memberConfirmed {
+			t.Fatal("member bypass on second visit")
+		}
+		a.acceptMember()
+		changed := d
+		changed.Children = append([]block{}, d.Children...)
+		changed.Children[0].UUID = "other"
+		if verifySelection(a.picked, "vda", []disk{changed}) == nil {
+			t.Fatal("changed member identity")
+		}
+		for _, edit := range []func(*block){
+			func(b *block) { b.RO = true },
+			func(b *block) { b.Children[0].Mountpoints = []string{"/data"} },
+			func(b *block) { b.Children[0].Number = "11:0" },
+			func(b *block) { b.Children[0].Children = []block{{Type: "raid1"}} },
+		} {
+			q := b
+			q.Children = append([]block{}, b.Children...)
+			edit(&q)
+			bad := disk{block: q, Blocked: eligibility(q, "11:0", empty)}
+			if bad.available(true) {
+				t.Fatal("bypassed active member", bad)
+			}
+		}
+		unsafe := a.picked
+		unsafe.Children = append([]block{}, unsafe.Children...)
+		unsafe.Children[0].Name = "vdb1"
+		if _, e := unsafe.memberTargets(); e == nil {
+			t.Fatal("foreign device")
+		}
+	}
+	b := candidate()
+	b.FSType = "linux_raid_member"
+	d := disk{block: b, Blocked: eligibility(b, "11:0", func(string) bool { return true })}
+	if d.available(true) {
+		t.Fatal("assembled member")
+	}
+	d.Blocked = eligibility(b, "11:0", empty)
+	d.memberConfirmed = true
+	targets, e := d.memberTargets()
+	if e != nil || len(targets) != 1 || targets[0].path() != "/dev/vda" {
+		t.Fatal(targets, e)
+	}
+}
+
+func TestOldMemberCannotMatchNewPartitions(t *testing.T) {
+	drive := candidate()
+	drive.Children = []block{
+		{Name: "vda2", Number: "252:2", Size: 2 << 30, Type: "part", FSType: "linux_raid_member"},
+		{Name: "vda3", Number: "252:3", Size: 4 << 30, Type: "part", FSType: "zfs_member"},
+	}
+	d := disk{block: drive, Blocked: poolMember, memberConfirmed: true}
+	targets, err := d.memberTargets()
+	if err != nil || len(targets) != 3 {
+		t.Fatal(targets, err)
+	}
+	for _, b := range targets[:2] {
+		if b.Seq != drive.Seq || !b.acceptNode(b.path(), b.Number, b.Size) || b.acceptNode(b.path(), drive.Number, b.Size) ||
+			b.acceptNode(b.path(), b.Number, b.Size+512) || drive.acceptNode(b.path(), b.Number, b.Size) {
+			t.Fatal("partition identity lost", b.Name)
+		}
+	}
+	if !drive.acceptNode(d.part(2), "252:2", 300<<20) || !drive.acceptNode(d.part(3), "252:3", drive.Size-(304<<20)) ||
+		drive.acceptNode(d.part(1), "252:1", 2<<20) || drive.acceptNode(d.part(3), "252:0", drive.Size-(304<<20)) {
+		t.Fatal("unexpected post-partition geometry")
+	}
+}

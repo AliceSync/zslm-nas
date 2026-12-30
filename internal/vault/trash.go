@@ -267,6 +267,18 @@ func (fs *FS) binBatch(ctx context.Context, b *os.File, s *model.State, who, vol
 }
 
 func (fs *FS) Restore(who, token string, permanent bool) error {
+	_, err := fs.RestorePath(who, token, permanent)
+	return err
+}
+
+// Report the authorized original path for the file activity feed. Never
+// disclose the internal trash token or accept a path supplied by a client.
+func (fs *FS) RestorePath(who, token string, permanent bool) (string, error) {
+	var name string
+	err := fs.restore(who, token, permanent, &name)
+	return name, err
+}
+func (fs *FS) restore(who, token string, permanent bool, original *string) error {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	vol, id, _ := strings.Cut(token, ":")
@@ -279,6 +291,7 @@ func (fs *FS) Restore(who, token string, permanent bool) error {
 	if e != nil {
 		return e
 	}
+	*original = t.Path
 	from, e := directory(b, id)
 	if e != nil {
 		return e

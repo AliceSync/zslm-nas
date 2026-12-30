@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -174,22 +176,34 @@ func (m *Machine) createDisk(ctx context.Context, file string, d VMDisk, p *imag
 // removing an older virtual disk.
 func (m *Machine) allocateDisks(ctx context.Context, v VM, slots []int, gid int, p *imagePlan) error {
 	local := filepath.Join(m.images, v.Name)
-	checked := map[string]bool{}
+	if err := checkImageMounts(v, local, m.volumes); err != nil {
+		return err
+	}
+	// Create parents first. Every new directory is reserved exclusively
+	// within its guest, including branches shared by several new drives.
+	before := v
+	before.Disks = slices.DeleteFunc(slices.Clone(v.Disks), func(d VMDisk) bool { return slices.Contains(slots, d.Slot) })
+	old := guestFolders(before, local, m.volumes)
+	all := guestFolders(v, local, m.volumes)
+	for _, dir := range slices.Sorted(maps.Keys(all)) {
+		if old[dir] != nil {
+			continue
+		}
+		if all[filepath.Dir(dir)] == nil {
+			// The per-pool vm-images directory can contain other guests.
+			if err := p.mkdir(filepath.Dir(dir), gid, false); err != nil {
+				return err
+			}
+		}
+		if err := p.mkdir(dir, gid, true); err != nil {
+			return err
+		}
+	}
 	for _, d := range v.Disks {
 		if !slices.Contains(slots, d.Slot) {
 			continue
 		}
 		dir := v.diskDir(d, local, m.volumes)
-		if !checked[dir] && d.Pool != "local" {
-			if e := p.mkdir(filepath.Dir(dir), gid, false); e != nil {
-				return e
-			}
-			existing := slices.ContainsFunc(v.Disks, func(old VMDisk) bool { return old.Pool == d.Pool && !slices.Contains(slots, old.Slot) })
-			if e := p.mkdir(dir, gid, !existing); e != nil {
-				return e
-			}
-		}
-		checked[dir] = true
 		if e := m.createDisk(ctx, filepath.Join(dir, v.diskName(d)), d, p); e != nil {
 			return e
 		}
@@ -223,12 +237,55 @@ func (folders imageFolders) close() {
 		d.root.Close()
 	}
 }
+
+// Device numbers alone cannot distinguish a same-filesystem bind mount.
+func checkImageMounts(v VM, local, volumes string) error {
+	raw, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		return err
+	}
+	roots := map[string]bool{local: true}
+	for _, d := range v.Disks {
+		if d.Pool != "local" {
+			roots[filepath.Dir(v.diskBase(d, local, volumes))] = true
+		}
+	}
+	return checkMediaMountTable(string(raw), roots)
+}
+func checkMediaMountTable(raw string, roots map[string]bool) error {
+	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 10 {
+			return errGuestFiles
+		}
+		for base := range roots {
+			path := strings.ReplaceAll(base, " ", `\040`)
+			if fields[4] == path || strings.HasPrefix(fields[4], path+"/") {
+				return errGuestFiles
+			}
+		}
+	}
+	return nil
+}
+
+const imageDirectory = "subdirectory"
+
 func guestFolders(v VM, local, volumes string) map[string]map[string]VMDisk {
 	folders := map[string]map[string]VMDisk{local: {"boot.iso": {}}}
 	for _, d := range v.Disks {
-		dir := v.diskDir(d, local, volumes)
+		dir := v.diskBase(d, local, volumes)
 		if folders[dir] == nil {
 			folders[dir] = map[string]VMDisk{}
+		}
+		for _, component := range strings.Split(filepath.Dir(d.Image), "/") {
+			if component == "." {
+				continue
+			}
+			folders[dir][component] = VMDisk{Format: imageDirectory}
+			dir = filepath.Join(dir, component)
+			if folders[dir] == nil {
+				folders[dir] = map[string]VMDisk{}
+			}
 		}
 		folders[dir][v.diskName(d)] = d
 	}
@@ -268,7 +325,16 @@ func checkImageDir(dir string, files map[string]VMDisk, isoSize int64) (*os.Root
 	for _, file := range names {
 		disk, found := files[file]
 		f, e := root.Lstat(file)
-		if !found || e != nil || !f.Mode().IsRegular() || f.Mode().Perm()&0077 != 0 || f.Sys().(*syscall.Stat_t).Nlink != 1 || f.Sys().(*syscall.Stat_t).Dev != info.Sys().(*syscall.Stat_t).Dev {
+		if !found || e != nil {
+			return nil, errGuestFiles
+		}
+		if disk.Format == imageDirectory {
+			if !f.IsDir() || f.Mode() != os.ModeDir|0710 || f.Sys().(*syscall.Stat_t).Dev != info.Sys().(*syscall.Stat_t).Dev || f.Sys().(*syscall.Stat_t).Uid != info.Sys().(*syscall.Stat_t).Uid {
+				return nil, errGuestFiles
+			}
+			continue
+		}
+		if !f.Mode().IsRegular() || f.Mode().Perm()&0077 != 0 || f.Sys().(*syscall.Stat_t).Nlink != 1 || f.Sys().(*syscall.Stat_t).Dev != info.Sys().(*syscall.Stat_t).Dev {
 			return nil, errGuestFiles
 		}
 		size := int64(disk.Size) << 30
@@ -293,8 +359,13 @@ func (m *Machine) verifyGuest(v VM) (imageFolders, error) {
 		return nil, e
 	}
 	local := filepath.Join(m.images, v.Name)
+	if err := checkImageMounts(v, local, m.volumes); err != nil {
+		return nil, err
+	}
 	var folders imageFolders
-	for dir, files := range guestFolders(v, local, m.volumes) {
+	tree := guestFolders(v, local, m.volumes)
+	for _, dir := range slices.Sorted(maps.Keys(tree)) {
+		files := tree[dir]
 		if (dir != local && managedImageDir(filepath.Dir(dir), gid) != nil) || managedImageDir(dir, gid) != nil {
 			folders.close()
 			return nil, errGuestFiles
@@ -306,5 +377,7 @@ func (m *Machine) verifyGuest(v VM) (imageFolders, error) {
 		}
 		folders = append(folders, imageFolder{dir, root, files})
 	}
+	// Children are removed before their parents. Parent handles stay open.
+	slices.Reverse(folders)
 	return folders, nil
 }

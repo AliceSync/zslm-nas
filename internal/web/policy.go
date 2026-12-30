@@ -76,6 +76,7 @@ func (s *Server) policy(w http.ResponseWriter, r *http.Request, a session) (any,
 	if _, ok := s.valid(a.ID, false); !ok {
 		return nil, errExpired
 	}
+	prior := s.store.Snapshot()
 	e := s.files.Policy(paths, false, func(d *model.State) error {
 		if d.Revision != in.Revision {
 			return errors.New("策略已更新，请刷新后重试")
@@ -215,6 +216,16 @@ func (s *Server) policy(w http.ResponseWriter, r *http.Request, a session) (any,
 			s.extra.revoke(in.Name)
 		}
 	}
+	if s.plugins != nil {
+		s.plugins.Reconcile(r.Context(), prior)
+		next := s.store.Snapshot()
+		for id, g := range prior.Plugins {
+			after, ok := next.Plugins[id]
+			if ok && g.Enabled && !after.Enabled && after.Generation == g.Generation {
+				s.audit.record(a.User, ip(r), "应用权限 · 自动停用", id+" · "+g.User, true)
+			}
+		}
+	}
 	s.pruneShares()
 	s.sweep()
 	return s.policyInfo(), nil
@@ -229,8 +240,7 @@ func (s *Server) access(r *http.Request) (any, error) {
 	if personal && (!exists || account.Role != "admin") {
 		return nil, os.ErrNotExist
 	}
-	id, plugin := strings.CutPrefix(who, "plugin:")
-	if !model.Clean(p) || !exists && (!plugin || !model.Plugin(id)) {
+	if !model.Clean(p) || !exists {
 		return nil, os.ErrNotExist
 	}
 	decision := d.Explain(who, p)
@@ -239,4 +249,36 @@ func (s *Server) access(r *http.Request) (any, error) {
 		User string `json:"user"`
 		model.Decision
 	}{p, who, decision}, nil
+}
+
+// This administrator-only picker has no path for requesting a different
+// user's content. It lists only directories visible in their personal view.
+func (s *Server) applicationDirectories(r *http.Request) (any, error) {
+	q := r.URL.Query()
+	name, p := q.Get("user"), q.Get("path")
+	snap := s.store.Snapshot()
+	u, ok := snap.Users[name]
+	if !ok || u.Disabled || !model.Name(name) || !model.Clean(p) {
+		return nil, os.ErrPermission
+	}
+	page, e := s.files.Page(r.Context(), "personal:"+name, p, q.Get("cursor"), 300)
+	if e != nil {
+		return nil, e
+	}
+	type directory struct {
+		Name   string       `json:"name"`
+		Path   string       `json:"path"`
+		Dir    bool         `json:"dir"`
+		Rights model.Access `json:"rights"`
+	}
+	dirs := make([]directory, 0, len(page.Items))
+	for _, entry := range page.Items {
+		if entry.Dir {
+			dirs = append(dirs, directory{entry.Name, entry.Path, true, entry.Rights})
+		}
+	}
+	if snap != s.store.Snapshot() {
+		return nil, errors.New("用户权限已更新，请重新选择")
+	}
+	return map[string]any{"items": dirs, "next": page.Next, "current": directory{page.Current.Name, p, true, page.Current.Rights}}, nil
 }

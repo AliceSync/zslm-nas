@@ -3,11 +3,22 @@
 for (const gallery of document.querySelectorAll('[data-gallery]')) {
   const buttons = [...gallery.querySelectorAll('button[data-img]')]
   const image = gallery.querySelector('figure img')
-  for (const button of buttons) {
-    button.addEventListener('click', () => {
-      for (const other of buttons) other.setAttribute('aria-pressed', String(other === button))
-      image.alt = button.dataset.alt
-      image.src = 'assets/' + button.dataset.img + '.png'
+  const categories = [...gallery.querySelectorAll('button[data-category]')]
+  const panels = [...gallery.querySelectorAll('.view-options')]
+  const last = new Map()
+  function select(button) {
+    for (const other of buttons) other.setAttribute('aria-pressed', String(other === button))
+    last.set(button.parentElement, button)
+    image.alt = button.dataset.alt
+    image.src = 'assets/' + button.dataset.img + '.png'
+  }
+  for (const button of buttons) button.addEventListener('click', () => select(button))
+  for (const category of categories) {
+    category.addEventListener('click', () => {
+      const view = gallery.querySelector('#' + category.getAttribute('aria-controls'))
+      for (const other of categories) other.setAttribute('aria-pressed', String(other === category))
+      for (const panel of panels) panel.hidden = panel !== view
+      select(last.get(view) || view.querySelector('button[data-img]'))
     })
   }
 }

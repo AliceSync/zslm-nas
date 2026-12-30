@@ -28,3 +28,9 @@ button.member-summary:hover{background:var(--blue-bg);box-shadow:inset 0 0 0 1px
  .pool-view,.system-dir>.stack{grid-template-columns:minmax(0,1fr)}
  .pool-members{border:0;padding:0}
 }
+
+.layout-grid{grid-template-columns:repeat(auto-fit,minmax(min(176px,100%),1fr));gap:7px}
+.layout-card{padding:10px;gap:6px}
+.layout-card>span{gap:2px}
+[data-explain]:empty{display:none}
+[data-explain]{font-size:13px;color:var(--blue2);line-height:1.6}

@@ -70,7 +70,45 @@ func (n node) disk() Disk {
 		d.Blocked = "缺少稳定硬件标识"
 	}
 	d.candidate = n.candidate(d)
+	d.reclaimKind = n.reclaimShape(d)
 	return d
+}
+
+// Reformat accepts only whole data drives and the precise OpenZFS 1+9
+// partition layout. An unreadable signature on a recorded disk is allowed,
+// unknown partitions, live children, removable or system disks are not.
+func (n node) reclaimShape(d Disk) string {
+	if n.Kind != "disk" || !driveName.MatchString(d.Name) || !validIdentity(d) || n.RO == nil || *n.RO || n.RM == nil || *n.RM || n.Bus == "usb" || len(d.Mounts) > 0 {
+		return ""
+	}
+	if n.PT == "" && len(n.Children) == 0 {
+		switch n.FS {
+		case "", "ext4", "linux_raid_member", "zfs_member":
+			return "whole"
+		}
+	}
+	if n.PT == "" && n.FS == "linux_raid_member" && len(n.Children) == 1 {
+		c := n.Children[0]
+		if mdName.MatchString(c.Name) && c.PT == "" && len(c.Children) == 0 && (c.FS == "" || c.FS == "ext4") {
+			return c.Name
+		}
+	}
+	if n.PT == "gpt" && len(n.Children) == 2 {
+		a, b := n.Children[0], n.Children[1]
+		if a.Name > b.Name {
+			a, b = b, a
+		}
+		first := zfsPartition(n.Name)
+		if a.Name == first && b.Name == strings.TrimSuffix(first, "1")+"9" && a.Kind == "part" && b.Kind == "part" && a.PT == "" && b.PT == "" && b.FS == "" && len(a.Children) == 0 && len(b.Children) == 0 {
+			if a.FS == "zfs_member" {
+				return "zfs"
+			}
+			if a.FS == "" {
+				return "missing-label"
+			}
+		}
+	}
+	return ""
 }
 
 // Only the three complete layouts produced by our installer are eligible.
@@ -181,11 +219,23 @@ func readArrays() []Array {
 			a.Disks = append(a.Disks, s.Name())
 		}
 		sort.Strings(a.Disks)
+		normalizeStripe(&a, md("raid_disks"))
 		out = append(out, a)
 	}
 	return out
 }
 
+// RAID0 does not expose the redundancy sysfs group (sync_action,
+// degraded, mismatch_cnt). Only normalize a complete, active stripe.
+func normalizeStripe(a *Array, count string) {
+	if a.Level != "raid0" || !a.OnlineState() || len(a.Disks) < 2 || strconv.Itoa(len(a.Disks)) != count || a.Size <= 0 {
+		return
+	}
+	if a.Degraded == -1 && a.Sync == "" {
+		a.Degraded = 0
+		a.Sync = "idle"
+	}
+}
 func noSignatures(ctx context.Context, r runner, dev string) error {
 	raw, e := r.run(ctx, 15*time.Second, nil, wipefs, "--no-act", "--json", "--output", "TYPE,OFFSET", dev)
 	if e != nil {

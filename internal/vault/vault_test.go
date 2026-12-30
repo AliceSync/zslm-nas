@@ -338,3 +338,38 @@ func TestRevocationBeforePublishStopsLongWrite(t *testing.T) {
 		t.Fatal("uncommitted payload visible", err)
 	}
 }
+
+func TestVolumeInspectionIsReadOnlyAndStopsAtActiveTool(t *testing.T) {
+	fs := setup(t)
+	watch := fs.Watch("/one/input")
+	defer watch.Close()
+	noop := func() error { return nil }
+	if err := fs.CheckVolume("one", false, noop); err != nil || watch.Changed() {
+		t.Fatal("preview invalidated an active operation", err)
+	}
+	if err := fs.store.Update(func(d *model.State) error {
+		d.Plugins["index"] = model.Grant{User: "bob", Source: "/one/input", Enabled: true, Generation: secure.Random(16)}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range []func(string, bool, func() error) error{fs.CheckVolume, fs.ChangeVolume} {
+		if err := op("one", false, func() error { t.Fatal("unmounted under live tool"); return nil }); err == nil || watch.Changed() {
+			t.Fatal("did not block", err)
+		}
+	}
+	if err := fs.store.Update(func(d *model.State) error {
+		g := d.Plugins["index"]
+		g.Enabled = false
+		d.Plugins["index"] = g
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.ChangeVolume("one", false, noop); err != nil || !watch.Changed() {
+		t.Fatal("stopped tool prevented offline", err)
+	}
+	if !errors.Is(fs.RemoveVolume("one", noop), ErrPolicy) {
+		t.Fatal("offline grant was orphaned")
+	}
+}

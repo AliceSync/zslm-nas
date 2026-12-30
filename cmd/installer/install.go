@@ -106,6 +106,28 @@ func (d disk) partition() error {
 	if err := d.check(d.path(), true); err != nil {
 		return err
 	}
+	targets, err := d.memberTargets()
+	if err != nil {
+		return err
+	}
+	if len(targets) > 0 {
+		paths := make([]string, 0, len(targets))
+		for _, target := range targets {
+			paths = append(paths, target.path())
+			if err := target.check(target.path(), true); err != nil {
+				return err
+			}
+		}
+		if err := command("wipefs", append([]string{"--lock=yes", "--all", "--"}, paths...)...); err != nil {
+			return err
+		}
+		if err := command("udevadm", "settle", "--timeout=30"); err != nil {
+			return err
+		}
+		if err := d.check(d.path(), true); err != nil {
+			return err
+		}
+	}
 	if _, err := run(time.Minute, layout, "sfdisk", "--lock=yes", "--wipe", "always", "--wipe-partitions", "always", d.path()); err != nil {
 		return err
 	}

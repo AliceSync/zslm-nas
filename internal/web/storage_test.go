@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -48,6 +49,28 @@ func TestStorageAuthLifecycle(t *testing.T) {
 		t.Fatal("manual unmount lost")
 	}
 	post(200, host.Request{Op: "mount", Name: "bay"}, "")
+	if _, e := s.uploads.Begin("private-job", "tester", "/bay/hold", 30); e != nil {
+		t.Fatal(e)
+	}
+	post(400, host.Request{Op: "unmount", Name: "bay"}, "")
+	p = post(200, host.Request{Op: "force-unmount-plan", Name: "bay"}, "").Plan
+	if p == nil || !strings.HasPrefix(p.Phrase, "OFFLINE bay ") {
+		t.Fatal(p)
+	}
+	force := host.Request{Op: "force-unmount", Name: "bay", Token: p.Token, Confirm: "no"}
+	post(400, force, "")
+	force.Confirm = p.Phrase
+	post(400, force, "")
+	if len(s.uploads.List("private-job")) != 1 {
+		t.Fatal("bad confirmation discarded a job")
+	}
+	p = post(200, host.Request{Op: "force-unmount-plan", Name: "bay"}, "").Plan
+	force.Token, force.Confirm = p.Token, p.Phrase
+	post(200, force, "")
+	if len(s.uploads.List("private-job")) != 0 {
+		t.Fatal("job still open")
+	}
+	post(200, host.Request{Op: "mount", Name: "bay"}, "")
 	preview := host.Request{Op: "delete-plan", Name: "bay"}
 	if e := s.store.Update(func(st *model.State) error {
 		st.Rules = append(st.Rules, model.Rule{Path: "/bay/photos", Subject: "user:tester", Allow: model.All})
@@ -90,5 +113,97 @@ func TestPoolHealthNotices(t *testing.T) {
 	got := check()
 	if len(got) != 4 || got[0].Level != "red" || got[2].Level != "red" || got[3].Level != "orange" {
 		t.Fatal(got)
+	}
+}
+
+func TestDrainInterruptAndAdmission(t *testing.T) {
+	var x volumeIO
+	req := httptest.NewRequest("GET", "/read", nil)
+	w := httptest.NewRecorder()
+	r, leave, err := x.enter(w, req, "/one/sub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, closeOther, err := x.enter(w, req, "/one_more/file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeOther()
+	go func() { <-r.Context().Done(); leave() }()
+	live := x.streams("one", true)
+	if len(live) != 1 {
+		t.Fatal(len(live))
+	}
+	if _, _, e := x.enter(w, req, "/other", "/one/target"); e == nil {
+		t.Fatal("accepted copy to draining pool")
+	}
+	if e := x.stop(t.Context(), live); e != nil || other.Context().Err() != nil {
+		t.Fatal(e)
+	}
+	x.resume()
+	r, leave, err = x.enter(w, req, "/one/file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	leave()
+	ticket, e := x.preview("actor", "one", "id", []string{"a"}, time.Now())
+	if e != nil {
+		t.Fatal(e)
+	}
+	v := host.Request{Owner: "actor", Name: "one", Confirm: ticket.Plan.Phrase, Token: ticket.Plan.Token}
+	if x.consume(v, "id", []string{"b"}, time.Now()) == nil {
+		t.Fatal("fresh upload discarded")
+	}
+	ticket, e = x.preview("actor", "one", "id", nil, time.Now())
+	if e != nil {
+		t.Fatal(e)
+	}
+	v.Token, v.Confirm = ticket.Plan.Token, ticket.Plan.Phrase
+	fresh, end, err := x.enter(w, req, "/one/new-file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer end()
+	if x.consume(v, "id", nil, time.Now()) == nil || fresh.Context().Err() != nil {
+		t.Fatal("newer download interrupted")
+	}
+}
+
+func TestReclaimUnpublishedVolume(t *testing.T) {
+	_, _, b := fixture(t, true)
+	act := func(code int, op, name, pass string, disks []string, p *host.Plan) *host.Plan {
+		t.Helper()
+		req := host.Request{Op: op, Name: name, Level: "1", Disks: disks}
+		if p != nil {
+			req.Token = p.Token
+			req.Confirm = p.Phrase
+		}
+		data := b.call(code, "POST", "/api/host", map[string]any{"request": req, "password": pass})
+		if code != 200 {
+			return nil
+		}
+		var out host.Reply
+		if err := json.Unmarshal(data, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Plan
+	}
+	ds := []string{"sdc", "sdd", "sde"}
+	p := act(200, "plan", "cold", "", ds, nil)
+	act(200, "commit", "", testPW, nil, p)
+	act(400, "reclaim-plan", "cold", "", ds, nil)
+	act(200, "unmount", "cold", "", nil, nil)
+	p = act(200, "reclaim-plan", "cold", "", ds[1:], nil)
+	if p == nil || len(p.Disks) != 2 {
+		t.Fatal(p)
+	}
+	act(401, "reclaim", "cold", "", ds[1:], p)
+	act(200, "reclaim", "cold", testPW, ds[1:], p)
+	act(400, "reclaim", "cold", testPW, ds[1:], p)
+	act(400, "plan", "new", "", ds, nil)
+	p = act(200, "reclaim-plan", "", "", ds[:1], nil)
+	act(200, "reclaim", "", testPW, ds[:1], p)
+	if act(200, "plan", "new", "", ds, nil) == nil {
+		t.Fatal("drives still reserved")
 	}
 }

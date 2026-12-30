@@ -28,6 +28,17 @@ ln -sf mawk /usr/bin/awk
 [[ $(cat /sys/class/dmi/id/sys_vendor) == QEMU ]]
 [[ " $(cat /proc/cmdline) " == *' zslmnas_build=1 '* ]]
 hostname zslmnas-builder
+if [[ -x /storage-test ]]; then
+    [[ " $(cat /proc/cmdline) " == *' zslmnas_disk_lab=1 '* ]]
+    for module in virtio_pci virtio_blk ext4 raid0 raid1 raid10 raid456; do modprobe "$module"; done
+    mkdir -p /run/udev /run/mdadm /etc/mdadm /var/lib/zslm-nas-agent /run/zslm-nas-agent /srv/zslm-nas
+    echo 'AUTO -all' >/etc/mdadm/mdadm.conf
+    /usr/lib/systemd/systemd-udevd --daemon
+    udevadm trigger --subsystem-match=block
+    udevadm settle --timeout=20
+    /storage-test -test.v -test.run '^TestIsolatedDrives$' -test.timeout 45m
+    exit 0
+fi
 if [[ -x /wifi-test ]]; then
     modprobe mac80211_hwsim radios=2
     /wifi-test -test.v -test.run '^TestVirtualWiFi$' -test.timeout 150s

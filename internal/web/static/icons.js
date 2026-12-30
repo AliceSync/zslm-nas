@@ -29,6 +29,7 @@ const shapes = {
   undo:'M3 10h12a6 6 0 010 12h-4M8 5l-5 5 5 5',
   edit:'M4 16L17 3l4 4L8 20l-5 1 1-5ZM14 6l4 4',
   download:'M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5',
+  sync:'M3 10a9 9 0 0 1 15.3-4.5L21 9m0-6v6h-6m6 5a9 9 0 0 1-15.3 4.5L3 15m0 6v-6h6',
   upload:'M12 16V4m-5 5 5-5 5 5M4 16v4h16v-4',
   cloud:'M7 18a5 5 0 01-1-10 7 7 0 0113 2 4 4 0 01-1 8ZM12 19V9m-3 3 3-3 3 3',
   warn:'M12 3L2 20h20L12 3ZM12 9v5m0 3h.01',
@@ -62,6 +63,7 @@ const tiles = {
   dashboard:['#4acfff','#2362f0',`<path d="M8 37Q17 11 33 15T56 37" fill="none" stroke="#b5ecff" stroke-width="3" opacity=".6"/>
   <path d="M9 37h9l5-11 8 20 7-25 5 16h12" stroke="#fff" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`],
   grid:['#88c3ff','#4469e5',`<rect x="13" y="13" width="16" height="16" rx="5" fill="white"/><rect x="35" y="13" width="16" height="16" rx="5" fill="#ffe193"/><rect x="13" y="35" width="16" height="16" rx="5" fill="#83f3da"/><rect x="35" y="35" width="16" height="16" rx="5" fill="#ede4ff"/>`],
+  sync:['#51dfce','#1477da',`<path d="M11 29A21 21 0 0 1 46 17L52 24M52 11V24H39M53 35A21 21 0 0 1 18 47L12 40M12 53V40H25" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="32" cy="32" r="5" fill="#abffff"/>`],
   adminfiles:['#69bdfc','#3053be',`<path d="M6 22Q6 14 13 14H26L32 19H51Q58 19 58 26V44Q58 49 53 49H12Q6 49 6 43Z" fill="#174798"/><rect x="11" y="22" width="42" height="22" rx="4" fill="#eefcff"/><path d="M5 31Q5 27 11 27H53Q59 27 59 32L57 45Q56 51 49 51H14Q8 51 7 45Z" fill="#96dfff"/><path d="M41 34 51 38V44Q51 52 41 56 31 52 31 44V38Z" fill="#2360bf" stroke="#fff" stroke-width="2"/><path d="m36 44 4 4 6-7" fill="none" stroke="white" stroke-linecap="round" stroke-width="2.5"/>`],
   files:['#ffe28a','#ff9a25',`<path d="M7 21a6 6 0 016-6h12l6 5h19q7 0 7 6v20q0 6-6 6H13q-6 0-6-6Z" fill="#ee870f"/>
   <rect x="12" y="22" width="40" height="24" rx="3" fill="#ffe9b7"/><rect x="10" y="25" width="44" height="24" rx="4" fill="white"/>
@@ -79,6 +81,7 @@ const tiles = {
   'gn-gn-notes':['#ffe39c','#ed9c52',`<path d="M15 10h34v35l-9 9H15Z" fill="#fff9ed"/><path d="M22 21h20M22 29h20M22 37h12" stroke="#e39b52" stroke-width="3.5" stroke-linecap="round"/><path d="M40 54V44h9" fill="#ffe0a2"/>`],
   'gn-gn-tasks':['#78e4cd','#1899a8',`<rect x="14" y="12" width="36" height="42" rx="5" fill="white"/><rect x="24" y="8" width="16" height="8" rx="4" fill="#b2f8e3"/><path d="M21 31l8 8 14-15" fill="none" stroke="#22b099" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>`],
   'gn-gn-shelf':['#afb9ff','#7659dc',`<path d="M11 49h42M16 16v28m10-32v32m11-26 10 24" stroke="white" stroke-width="6" stroke-linecap="round"/>`],
+  appaccess:['#a58cff','#5053db',`<path d="M32 8 52 16v15q0 17-20 25Q12 48 12 31V16Z" fill="#f4f5ff"/><rect x="21" y="28" width="22" height="16" rx="5" fill="#7660dc"/><path d="M25 28v-3a7 7 0 0 1 14 0v3" stroke="#7660dc" stroke-width="4" fill="none"/><circle cx="32" cy="36" r="2.5" fill="white"/>`],
   plugins:['#c19aff','#7350e2',`<g stroke-linejoin="round" stroke-width="2">
   <path d="M32 9 51 19 32 29 13 19Z" fill="#fff" stroke="#fff"/><path d="M12 24 29 33v20L12 43Z" fill="#eadfff" stroke="#eadfff"/>
   <path d="M52 24 35 33v20l17-10Z" fill="#c9bcff" stroke="#c9bcff"/><path d="M22 14 42 25" stroke="#ac85ff" stroke-width="3"/></g>`],

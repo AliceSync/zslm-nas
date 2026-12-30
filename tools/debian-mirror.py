@@ -153,9 +153,12 @@ def main():
     p.add_argument("--builder", action="store_true", help="also cache Debian image building tools")
     p.add_argument("--seed", type=Path, help="extract a verified Debian root for the QEMU builder")
     p.add_argument("--zfs-lab", action="store_true", help="include Debian contrib and OpenZFS/DKMS for an isolated storage lab only")
+    p.add_argument("--infrastructure-lab", action="store_true", help="test UPS monitoring, virtual networking and firewall rules with signed Debian tools")
     p.add_argument("--sharing-lab", action="store_true", help="include the signed Debian SMB, NFS and FTPS daemons and test clients")
+    p.add_argument("--installer-tools", type=Path, metavar="NEW_DIR", help="extract signed Python, Pillow and Noto CJK files for an unprivileged Debian 13 build")
     p.add_argument("--browser-lab", action="store_true", help="cache Chromium, driver, fonts, OVMF and ISO tools for UI tests only")
     p.add_argument("--browser-tools", type=Path, metavar="NEW_DIR", help="extract only the verified browser lab dependencies into a private Debian 13 directory")
+    p.add_argument("--disk-lab", action="store_true", help="seed a minimal private QEMU test for MD and ext4 operations")
     p.add_argument("--wifi-lab", action="store_true", help="include hostapd for isolated virtual wireless tests")
     p.add_argument("--verify-only", action="store_true", help="never use the network")
     p.add_argument("--use-indexes", action="store_true", help="reuse signed unexpired local indexes")
@@ -195,6 +198,8 @@ def main():
 
     base = base_names(packages)
     packages = BUILDER_PACKAGES
+    if args.disk_lab:
+        packages = "mdadm,util-linux,mount,e2fsprogs,kmod,udev,busybox-static,linux-image-amd64"
     if args.wifi_lab:
         packages += ",hostapd,wpasupplicant,iw,wireless-regdb,rfkill,iproute2"
     builder = base_names(packages) if args.builder or args.seed else set()
@@ -214,6 +219,8 @@ def main():
         wanted += re.search(r"(?m)common\).*?install (firmware-.+?) ;;", script)[1].split()
     if args.wifi_lab and not builder:
         wanted.append("hostapd")
+    if args.infrastructure_lab:
+        wanted += ["nut-client", "nut-server", "nftables", "ovmf", "dnsmasq-base", "iproute2", "netcat-openbsd", "python3", "openssl"]
     if args.sharing_lab:
         wanted += ["samba", "samba-common-bin", "smbclient", "nfs-kernel-server", "nfs-common", "vsftpd", "openssl", "python3"]
     if args.zfs_lab:
@@ -228,6 +235,7 @@ def main():
         return resolved
     resolve(wanted)
     seed = resolve(sorted(builder)) if builder else []
+    installer = resolve(["python3-pil", "fonts-noto-cjk"]) if args.installer_tools else []
     browser = resolve(["chromium", "chromium-driver", "fonts-noto-cjk", "xorriso", "ovmf"]) if args.browser_lab or args.browser_tools else []
     print(len(files), "packages,", sum(x[2] for x in files.values())//1048576, "MiB", flush=True)
     if args.plan:
@@ -241,7 +249,7 @@ def main():
         for i, _ in enumerate(pool.map(acquire, files.values()), 1):
             if i % 30 == 0:
                 print("verified", i, flush=True)
-    for directory, selected in ((args.seed, seed), (args.browser_tools, browser)):
+    for directory, selected in ((args.seed, seed), (args.installer_tools, installer), (args.browser_tools, browser)):
         if not directory:
             continue
         dest = directory.absolute()

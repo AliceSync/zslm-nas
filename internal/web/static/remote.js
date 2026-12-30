@@ -1,4 +1,4 @@
-import {$,api,action,field,check,dialog,esc,copyText,tool,icon,hint,pill,state,demo,openApp,notice} from './core.js'
+import {$,api,action,field,check,esc,copyText,tool,icon,hint,pill,state,demo,openApp,notice} from './core.js'
 
 import {sendCode} from './profile.js'
 const stamp=t=>t?new Date(t*1000).toLocaleString('zh-CN',{hour12:false}):'—'
@@ -9,17 +9,20 @@ const otp=()=>state.me.mfa?field(state.me.emailOTP?'邮件验证码':'动态口�
 const labels={bind:'连接服务端',stage:'预存备用凭据',switch:'切换凭据',start:'重新连接',stop:'暂停连接',forget:'解除绑定',authorize:'确认访问入口'}
 const area=(label,name)=>`<label class="field"><span>${label}</span><textarea spellcheck="false" autocomplete="off" name="${name}" rows="4" maxlength="44000"></textarea></label>`
 
-export async function remote(w){
+export function relayPane(w,refresh){
+ const {dialog}=w
  if(demo()||state.me.remote){
-   w.html(`<div class="page"><div class="relay-banner"><h2>远程访问</h2><p>通过自建中继连接你的 NAS</p></div>
+   return {load:async()=>{},act:async()=>{},html:()=>`<div class="relay-banner"><h2>远程访问</h2><p>通过自建中继连接你的 NAS</p></div>
    ${hint(demo()?'演示环境不保存凭据或建立外部连接。请在安装后的 NAS 上绑定设备。':'请从本地管理地址修改远程访问设置。')}
-   <div class="card stack"><h2>连接步骤</h2><p>1　服务端管理员添加设备，生成客户端 ID 和 Token。</p><p>2　在 NAS 核对服务端地址和证书，申请绑定。</p><p>3　服务端批准设备指纹后，在 NAS 确认外部入口。</p></div></div>`);return
+   <div class="card stack"><h2>连接步骤</h2><p>1　服务端管理员添加设备，生成客户端 ID 和 Token。</p><p>2　在 NAS 核对服务端地址和证书，申请绑定。</p><p>3　服务端批准设备指纹后，在 NAS 确认外部入口。</p></div>`}
  }
- let data,revision=0
- const render=()=>{
+ let data,revision=0,warning=''
+ const html=()=>{
+   if(warning)return hint(warning,'warning')
+   if(!data)return hint('正在读取连接状态…')
    const d=data.link,ready=d.state==='online'&&data.active
    const features=[data.features.ssh?'Web SSH':'',data.features.vnc?'虚拟机控制台':'',data.features.dav?'WebDAV':''].filter(Boolean)
-   let text=`<div class="page os-pane">
+   let text=`
     <div class="relay-banner">
      <div class="line">${icon('cloud',23)}<h2>自建中继</h2>${pill(states[d.state]||'未知',ready?'green':d.state==='blocked'?'red':'blue')}</div>
      <p>${esc(d.detail||'连接自己的 作死Nas Server，从外部访问这台 NAS。')}</p>
@@ -45,15 +48,22 @@ export async function remote(w){
       <div class="line wrap">${action('预存备用 Token','stage','key')}${d.standby?action('切换到备用','switch','refresh'):''}${action('解除绑定','forget','trash','danger')}</div>
       </div></details>`
    }
-   const scroll=w.body.scrollTop
-   w.html(text+'</div>')
-   w.body.scrollTop=scroll
+   return text
  }
- const load=async()=>{const r=++revision,next=await api('remote',undefined,{background:true});if(r===revision&&JSON.stringify(data)!==JSON.stringify(next)){data=next;render()}}
- w.act=async(op,b)=>{
+ const load=async()=>{
+  if(demo()||state.me.remote)return
+  const r=++revision
+  try{
+   const next=await api('remote',undefined,{background:true})
+   if(r!==revision||w.closed)return
+   if(!warning&&JSON.stringify(data)===JSON.stringify(next))return
+   data=next;warning='';refresh()
+  }catch(e){if(r===revision&&!w.closed){warning=e.message;refresh()}}
+ }
+ const act=async(op,b)=>{
    if(op==='network')return openApp('system',{tab:'proxy'})
    if(op==='copy')return copyText(b.dataset.value)
-   if(!(op in labels))return
+   if(!data||!Object.hasOwn(labels,op))return
    const d=data.link
    let body=''
    if(op==='bind'){
@@ -89,9 +99,7 @@ export async function remote(w){
      }
      return api('remote',input)
    }})
-   if(result){revision++;data=result;render();notice('已更新远程访问设置')}
+   if(result){revision++;data=result;warning='';refresh();notice('已更新远程访问设置')}
  }
- w.refresh=load
- w.repeat(()=>!$('dialog[open]')&&data?.link.enabled?load():undefined,3200)
- await load()
+ return {html,load,act,tick:()=>data?.link.enabled?load():undefined}
 }

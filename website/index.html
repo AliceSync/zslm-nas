@@ -36,39 +36,62 @@
   <div class="wrap benefits">
     <article><div class="symbol">
       <svg viewBox="0 0 28 28" aria-hidden="true"><rect x="3.5" y="5" width="21" height="8" rx="3"/><rect x="3.5" y="15" width="21" height="8" rx="3"/><path d="M8 9h5m-5 10h5M20 9h.1M20 19h.1"/></svg>
-    </div><h2>磁盘与阵列</h2><p>先选磁盘，再比较 RAID 或 ZFS 的容量和容错能力。定期采样 SMART，发现降级时限制写入并预警。</p></article>
+    </div><h2>磁盘与阵列</h2><p>先选磁盘，再比较 RAID 或 ZFS 的容量和容错能力。检查磁盘健康和占用，接管已有存储池或复用离线盘。</p></article>
     <article><div class="symbol">
       <svg viewBox="0 0 28 28" aria-hidden="true"><path d="M3 10V7a2 2 0 0 1 2-2h6l3 3h8a2 2 0 0 1 2 2v3M5 23a2 2 0 0 1-2-2V10h9l2 2h10a1.5 1.5 0 0 1 1.5 2l-2 7a3 3 0 0 1-3 2H5Z"/></svg>
-    </div><h2>文件与共享</h2><p>通过 WebDAV、SMB、NFS、FTPS 或 SFTP 共享目录。电视可用 DLNA 播放指定媒体。</p></article>
+    </div><h2>文件与共享</h2><p>后台上传可暂停、续传和取消。用 WebDAV、SMB、NFS、FTPS 或 SFTP 共享目录，用 DLNA 在电视上播放。</p></article>
     <article><div class="symbol">
       <svg viewBox="0 0 28 28" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="2"/><rect x="16" y="16" width="8" height="8" rx="2"/><rect x="4" y="16" width="8" height="8" rx="2"/><path d="M20 4v8m-4-4h8"/></svg>
-    </div><h2>用户与权限</h2><p>每人都有自己的目录。可设置容量上限，按用户和组共享家庭相册或工作文件。</p></article>
+    </div><h2>用户管理</h2><p>每人都有自己的目录和配额。按用户和组共享文件，为内置应用单独指定可访问的目录。</p></article>
     <article><div class="symbol">
       <svg viewBox="0 0 28 28" aria-hidden="true"><rect x="3.5" y="4" width="21" height="16" rx="3"/><path d="m9 10 2.5 2.5L9 15m5 0h4m-8 9h8m-4-4v4"/></svg>
-    </div><h2>系统与虚拟机</h2><p>安排 Debian 更新，在日志中心查看执行详情。为虚拟机选择磁盘、网卡和驱动，在浏览器中完成安装。</p></article>
+    </div><h2>系统与虚拟机</h2><p>安排 Debian 更新，配置 UPS 和入站防火墙。在浏览器中安装虚拟机、设置 DHCP 和映射端口。</p></article>
   </div>
 
   <section class="showcase" id="desktop" aria-labelledby="preview-title" data-gallery>
     <div class="wrap">
       <p class="section-label">浏览器桌面</p>
       <h2 id="preview-title">一张桌面，管理整台 NAS</h2>
-      <div class="choices" aria-label="切换产品截图">
-        <button type="button" aria-pressed="true" data-img="desktop" data-alt="作死Nas 桌面、负载和存储池小组件">系统桌面</button>
-        <button type="button" aria-pressed="false" data-img="storage" data-alt="存储池容量、卷状态和成员盘温度">存储管理</button>
-        <button type="button" aria-pressed="false" data-img="health" data-alt="SMART 定时采样、健康历史和磁盘自检">磁盘健康</button>
-        <button type="button" aria-pressed="false" data-img="protection" data-alt="四类图形验证码、失败计数、封禁期限和 IP 规则">登录防护</button>
-        <button type="button" aria-pressed="false" data-img="appearance" data-alt="主题预览、个人壁纸、主色和导入导出">桌面外观</button>
-        <button type="button" aria-pressed="false" data-img="profile" data-alt="设置个人头像、共用密码与二步验证">账户安全</button>
-        <button type="button" aria-pressed="false" data-img="notifications" data-alt="从桌面右上角打开通知中心">系统通知</button>
-        <button type="button" aria-pressed="false" data-img="system" data-alt="系统概览、电源控制和维护分类">系统设置</button>
-        <button type="button" aria-pressed="false" data-img="progress" data-alt="通过系统代理安装 OpenZFS，显示安装进度、编译状态、累计 CPU 用时和操作详情">维护进度</button>
-        <button type="button" aria-pressed="false" data-img="sharing" data-alt="按协议、目录和设备分配访问权限">共享协议</button>
-        <button type="button" aria-pressed="false" data-img="homes" data-alt="用户个人目录与容量上限">个人目录</button>
+      <div class="choices" role="group" aria-label="产品截图分类">
+        <button type="button" data-category="desktop" aria-controls="views-desktop" aria-pressed="true">桌面</button>
+        <button type="button" data-category="storage" aria-controls="views-storage" aria-pressed="false">文件与存储</button>
+        <button type="button" data-category="access" aria-controls="views-access" aria-pressed="false">用户与安全</button>
+        <button type="button" data-category="admin" aria-controls="views-admin" aria-pressed="false">系统维护</button>
+        <button type="button" data-category="virtual" aria-controls="views-virtual" aria-pressed="false">虚拟机</button>
+        <button type="button" data-category="network" aria-controls="views-network" aria-pressed="false">网络与远程</button>
+      </div>
+      <div class="view-options" role="group" aria-label="桌面截图" id="views-desktop">
+        <button type="button" aria-pressed="true" data-img="desktop" data-alt="桌面快捷方式、负载和存储池小组件">系统桌面</button>
+        <button type="button" aria-pressed="false" data-img="appearance" data-alt="预览壁纸、主色和窗口样式，导入或导出主题">桌面外观</button>
+        <button type="button" aria-pressed="false" data-img="notifications" data-alt="桌面右侧的系统通知">通知中心</button>
+        <button type="button" aria-pressed="false" data-img="profile" data-alt="设置个人头像、登录密码和二步验证">账户安全</button>
+      </div>
+      <div class="view-options" role="group" aria-label="文件与存储截图" id="views-storage" hidden>
+        <button type="button" aria-pressed="false" data-img="storage" data-alt="卷状态、容量和成员盘">存储池</button>
+        <button type="button" aria-pressed="false" data-img="health" data-alt="SMART 采集计划、历史记录和自检">磁盘健康</button>
+        <button type="button" aria-pressed="false" data-img="transfers" data-alt="后台上传、暂停、取消和已完成任务">同步状态</button>
+        <button type="button" aria-pressed="false" data-img="sharing" data-alt="按协议、目录与设备授权共享服务">共享协议</button>
+      </div>
+      <div class="view-options" role="group" aria-label="用户与安全截图" id="views-access" hidden>
+        <button type="button" aria-pressed="false" data-img="homes" data-alt="默认池、个人目录和容量上限">用户管理</button>
+        <button type="button" aria-pressed="false" data-img="app-permissions" data-alt="为存储工具指定用户、输入目录、排除项和报告目录">应用权限</button>
+        <button type="button" aria-pressed="false" data-img="protection" data-alt="验证码、失败封禁和 IP 规则">登录防护</button>
+        <button type="button" aria-pressed="false" data-img="firewall" data-alt="管理端口放行和自定义入站规则">防火墙</button>
+      </div>
+      <div class="view-options" role="group" aria-label="系统维护截图" id="views-admin" hidden>
+        <button type="button" aria-pressed="false" data-img="system" data-alt="主机概览和分类设置">系统设置</button>
+        <button type="button" aria-pressed="false" data-img="ups" data-alt="查看供电状态和掉电保护设置">UPS 电源</button>
+        <button type="button" aria-pressed="false" data-img="progress" data-alt="通过代理安装 OpenZFS，显示执行进度和编译详情">维护进度</button>
         <button type="button" aria-pressed="false" data-img="events" data-alt="按结果、账户和操作筛选日志">日志中心</button>
-        <button type="button" aria-pressed="false" data-img="hardware" data-alt="设置虚拟机磁盘、存储池、总线与硬件驱动">虚拟硬件</button>
-        <button type="button" aria-pressed="false" data-img="linux-guest" data-alt="通过网页图形控制台完成虚拟机安装">图形控制台</button>
-        <button type="button" aria-pressed="false" data-img="cloud-remote" data-alt="NAS 设备地址、证书与远程功能设置">远程访问</button>
-        <button type="button" aria-pressed="false" data-img="cloud-network" data-alt="系统代理、DoH 与域名映射">网络设置</button>
+      </div>
+      <div class="view-options" role="group" aria-label="虚拟机截图" id="views-virtual" hidden>
+        <button type="button" aria-pressed="false" data-img="hardware" data-alt="逐盘设置存储位置、格式和硬件驱动">虚拟硬件</button>
+        <button type="button" aria-pressed="false" data-img="linux-guest" data-alt="通过网页 VNC 窗口完成虚拟机安装">图形控制台</button>
+      </div>
+      <div class="view-options" role="group" aria-label="网络与远程截图" id="views-network" hidden>
+        <button type="button" aria-pressed="false" data-img="network" data-alt="网络接口、IPv4、路由和 MTU">网卡</button>
+        <button type="button" aria-pressed="false" data-img="cloud-network" data-alt="配置代理、DNS 解析和域名映射">代理与 DNS</button>
+        <button type="button" aria-pressed="false" data-img="cloud-remote" data-alt="自建中继、设备地址和远程功能授权">远程访问</button>
       </div>
       <figure class="product"><img src="assets/desktop.png" loading="lazy" alt="作死Nas 桌面、负载和存储池小组件"></figure>
     </div>

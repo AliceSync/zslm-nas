@@ -93,11 +93,11 @@
 .relay-banner p{max-width:76%;font-size:13px;overflow-wrap:anywhere}
 .net-row{display:grid;grid-template-columns:minmax(85px,auto) minmax(0,1fr) auto;align-items:center;gap:12px;font-size:13px}
 .net-row strong{justify-self:end;text-align:right}
-.app-remote .net-row:has(.tool) strong{font:13px/1.4 ui-monospace,monospace;word-break:break-all}
-.app-remote .identity summary{color:var(--blue2);font-weight:600;font-size:14px;cursor:pointer}
-.app-remote .identity[open] summary{margin-bottom:14px}
-.app-remote a[download]{color:var(--blue2);font-size:13px;text-decoration:none}
-.app-remote a[download]:hover{text-decoration:underline}
+.os-pane:has(.relay-banner) .net-row:has(.tool) strong{font:13px/1.4 ui-monospace,monospace;word-break:break-all}
+.os-pane:has(.relay-banner) .identity summary{color:var(--blue2);font-weight:600;font-size:14px;cursor:pointer}
+.os-pane:has(.relay-banner) .identity[open] summary{margin-bottom:14px}
+.os-pane:has(.relay-banner) a[download]{color:var(--blue2);font-size:13px;text-decoration:none}
+.os-pane:has(.relay-banner) a[download]:hover{text-decoration:underline}
 .net-row .tool{height:28px;width:28px}
 .net-group{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(225px,100%),1fr));gap:15px}
 .net-form textarea,.net-group input{width:100%;min-width:0}
@@ -145,3 +145,32 @@
 .os-pane a.btn{text-decoration:none}
 
 .otp-qr{display:block;width:min(315px,100%);height:auto;aspect-ratio:1;margin:10px auto;stroke:none;shape-rendering:crispEdges}
+
+/* Grouped settings stay usable when the window, not the screen, narrows. */
+.app-system>.content{container:system-content / inline-size}
+.os-pane .os-tabs,.os-pane .form-nav,.net-form .form-nav{display:flex;flex-wrap:wrap;gap:4px;align-self:stretch}
+.os-pane .os-tabs button,.os-pane .form-nav button,.net-form .form-nav button{flex:1 0 auto}
+.net-device .net-row strong,.ordered-rules .grow,.relay-banner p{overflow-wrap:anywhere;min-width:0}
+.ordered-rules{max-height:clamp(180px,35dvh,390px);overflow:auto;scrollbar-gutter:stable}
+.fw-rule{padding:7px 2px;border-bottom:1px solid var(--line)}
+.fw-rule .grow{flex:1 1 12em}
+.fw-rule>span:first-child{width:2em;font-size:12px;text-align:center;color:var(--muted)}
+.os-pane .guard-config .section-title{flex-wrap:wrap}
+@container system-content (max-width:680px){
+ .split.system-prefs{display:flex;flex-direction:column}
+ .system-prefs>.os-pane{flex:1;min-height:0}
+ .system-prefs>.nav{flex-direction:row;gap:4px;flex-shrink:0;overflow-x:auto;border:0;border-bottom:1px solid var(--line);padding:8px}
+ .system-prefs>.nav button{padding:7px 9px}
+ .system-prefs>.nav button .glyph{display:none}
+ .system-prefs>.os-pane{padding:14px;grid-column:1/-1;gap:12px}
+ .os-pane .line,.os-pane .toolbar{flex-wrap:wrap}
+ .os-pane .grid2,.os-pane .grid3{grid-template-columns:minmax(0,1fr)}
+}
+.ups-values>div{display:grid;gap:6px;grid-template-columns:auto 1fr;align-items:center;border-radius:12px;padding:12px;background:#e8f3ff9c;color:var(--text);font-size:12px}
+.ups-values>div>strong{font-size:16px;grid-column:1/-1;color:var(--ink)}
+.ups-values .glyph{color:var(--blue)}
+
+.tool-tabs,.grant-editor .form-nav{display:flex;flex-wrap:wrap;align-self:stretch}
+.tool-tabs button,.grant-editor .form-nav button{flex:1 0 auto}
+.grant-editor textarea{width:100%;resize:vertical;line-height:1.6;font-family:ui-monospace,monospace}
+.plugin-card .net-row strong,.plugin-card details p{overflow-wrap:anywhere;min-width:0}

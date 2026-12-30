@@ -34,5 +34,5 @@ qemu-system-x86_64 -nodefaults -nographic -no-reboot -nic none -serial stdio -mo
     -drive if=virtio,format=raw,file=stage.fs,discard=unmap \
     -virtfs "local,path=$mirror,mount_tag=archive,security_model=none,readonly=on" \
     -virtfs "local,path=$input,mount_tag=inputs,security_model=none,readonly=on" \
-    "${args[@]}" | tr -d '\r' | tee guest.log
+    "${args[@]}" </dev/null | tr -d '\r' | tee guest.log
 grep -qx 'ZSLM-NAS-BUILDER-EXIT=0' guest.log

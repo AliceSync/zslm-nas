@@ -31,11 +31,11 @@ func preview(dir string) error {
 		names: []string{"Blue Coast", "Studio 5G", "海边的家"}}
 	a.drives = []disk{
 		{block: block{Name: "nvme0n1", Size: 256 << 30, Serial: "NAS-0001", Tran: "nvme", Model: "NVMe SSD"}},
-		{block: block{Name: "sda", Size: 4 << 40, Serial: "NAS-0002", Tran: "sata", Model: "Data HDD", Children: []block{{}}}},
+		{block: block{Name: "sda", Size: 4 << 40, Serial: "NAS-0002", Tran: "sata", Model: "Data HDD", FSType: "linux_raid_member", Label: "archive"}, Blocked: poolMember},
 		{block: block{Name: "sdb", Size: 32 << 30, Model: "USB Flash Drive", Tran: "usb"}, Blocked: "安装介质"},
 	}
 	a.picked = a.drives[0]
-	for i, name := range []string{"welcome", "network", "wifi", "ipv4", "disk", "confirm", "progress", "finish", "failure"} {
+	for i, name := range []string{"welcome", "network", "wifi", "ipv4", "disk", "confirm", "progress", "finish", "failure", "member"} {
 		a.show(page(i), "next")
 		a.profile = network{Card: lan}
 		switch a.page {
@@ -47,6 +47,9 @@ func preview(dir string) error {
 			a.focus = "address"
 		case confirm:
 			a.focus = "typed"
+		case memberWarning:
+			a.picked = a.drives[1]
+			a.focus = "back"
 		case writing:
 			a.stage = 2
 		case failure:

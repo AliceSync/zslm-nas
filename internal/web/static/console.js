@@ -1,4 +1,4 @@
-import {$,state,demo,api,esc,icon,action,field,hint,dialog,attempt,notice,openApp} from './core.js'
+import {$,state,demo,api,esc,icon,action,field,hint,attempt,notice,openApp} from './core.js'
 
 import {RFBKeyboard,packet,typeKeys,guestPoint} from './rfb-input.js'
 
@@ -229,7 +229,7 @@ export class Screen{
 const termKeys={Enter:'\r',Escape:'\x1b',Backspace:'\x7f',Delete:'\x1b[3~',Tab:'\t',Insert:'\x1b[2~',Home:'\x1b[H',End:'\x1b[F',PageUp:'\x1b[5~',PageDown:'\x1b[6~',F1:'\x1bOP',F2:'\x1bOQ',F3:'\x1bOR',F4:'\x1bOS',F5:'\x1b[15~',F6:'\x1b[17~',F7:'\x1b[18~',F8:'\x1b[19~',F9:'\x1b[20~',F10:'\x1b[21~',F11:'\x1b[23~',F12:'\x1b[24~'}
 const arrows={ArrowUp:'A',ArrowDown:'B',ArrowRight:'C',ArrowLeft:'D'}
 export async function terminal(w){
- let link=null,observer,screen
+ let link=null,observer,screen,connecting=false
  function stop(){
   link?.stop();link=null;observer?.disconnect()
   if(screen)screen.send=()=>{}
@@ -242,12 +242,17 @@ export async function terminal(w){
    ${action(demo()?'打开终端':'连接 SSH','connect','terminal','primary')}</div></div>`)
  }
  async function start(){
-  if(link)return
+  if(link||connecting||w.closed)return
+  connecting=true
+  try{await connect()}finally{connecting=false}
+ }
+ async function connect(){
   if(!demo()){
    if(!state.me.managed)throw Error('请使用专用系统安装脚本启用管理员身份绑定')
    const identity=await api('system?view=identity')
    if(!identity.activated){notice('请先激活自己的系统登录账户');openApp('system',{tab:'ssh'});return}
   }
+  if(w.closed)return
   const conn=await api('console',{kind:'ssh',name:state.me.ssh||'',cols:88,rows:24})
   const session=streamSession(conn.id)
   if(w.closed){session.stop();return}
@@ -289,7 +294,7 @@ export async function terminal(w){
    send(vt.bracket?'\x1b[200~'+s+'\x1b[201~':s)
   }
   input.oninput=e=>{if(!e.isComposing&&input.value){send(input.value);input.value=''}}
-  input.focus({preventScroll:true});size()
+  if(state.top===w&&!w.el.hidden)input.focus({preventScroll:true});size()
   try{
    const reader=await session.stream(),decoder=new TextDecoder()
    while(!session.stopped){
@@ -321,6 +326,7 @@ export async function terminal(w){
   }
  }
  w.refresh=()=>{if(!link)initial();else $('.term-input',w.body)?.focus()}
+ w.focus=()=>$('.term-input',w.body)?.focus({preventScroll:true})
  w.clean.push(stop)
  w.html('<div class="term-start">正在连接终端…</div>')
  start().then(()=>{if(!link&&!w.closed&&!screen)initial()}).catch(e=>{if(!w.closed){initial();notice(e.message,true)}})
@@ -391,7 +397,8 @@ export async function rfb(link,canvas,label,ready){
  }
  canvas.onpointermove=canvas.onpointerup=canvas.onpointerdown=canvas.onwheel=pointer
  canvas.onpointercancel=()=>{if(mouse){send(mouse).catch(()=>{});mouse=null}}
- canvas.oncontextmenu=e=>e.preventDefault();canvas.focus()
+ canvas.oncontextmenu=e=>e.preventDefault()
+ if(!canvas.closest||canvas.closest('.win.active:not([hidden])'))canvas.focus()
  let full=true
  const update=()=>send([3,full?0:1,0,0,0,0,...u16(canvas.width),...u16(canvas.height)])
  await update();ready?.()
@@ -417,26 +424,71 @@ export async function rfb(link,canvas,label,ready){
  }
 }
 
-export async function openVNC(name){
- const conn=await dialog('图形控制台 · '+name,hint('在画面内单击后可使用键盘和鼠标。关闭此窗口不影响虚拟机运行。'),{
-  ok:'连接',submit:x=>api('console',{kind:'vnc',name})})
- if(!conn)return
- const link=streamSession(conn.id)
- try{
-  await dialog('虚拟机 · '+name,`<div class="vnc-view"><canvas tabindex="0"></canvas></div>
-   <div class="space-between"><small class="vnc-state">正在连接…</small><div class="toolbar">${action('键入文本','text','','compact','disabled')+action('Ctrl + Alt + Del','send','','compact','disabled')+action('全屏','full','full','compact')}</div></div>`,
-   {className:'vnc-dialog',cancel:'断开',ok:'',ready:form=>{
-    const canvas=$('canvas',form),label=$('.vnc-state',form)
-    $('[data-act=full]',form).onclick=()=>attempt(()=>canvas.requestFullscreen())
-    const text=$('[data-act=text]',form),special=$('[data-act=send]',form)
-    text.onclick=()=>attempt(async()=>{
-     await dialog('模拟键盘输入',field('文本','text','','password','required maxlength="128"')+
-       hint('按美式键盘逐键发送可打印字符，不包含回车。请先确认来宾系统中的输入焦点与键盘布局。'),{
-        ok:'发送',submit:async x=>{if(link.stopped)throw Error('连接已断开');await link.send(Uint8Array.from(typeKeys(x.text)))}})
-     canvas.focus()
-    })
-    special.onclick=()=>attempt(()=>link.send(Uint8Array.from([0xffe3,0xffe9,0xffff,0xffff,0xffe9,0xffe3].flatMap((k,i)=>packet(k,i<3)))))
-    rfb(link,canvas,label,()=>{text.disabled=special.disabled=false}).catch(e=>{text.disabled=special.disabled=true;if(!link.stopped)label.textContent=e.message;link.stop()})
-   }})
- }finally{link.stop()}
+export function openVNC(name){
+ return openApp('vnc',{name})
+}
+
+export async function vncWindow(w,{name}){
+ if(demo()){
+  w.html(`<div class="term-start"><div>${icon('vm',42)}<h2>${esc(name)}</h2><p>演示模式没有运行虚拟机。正式安装会在此显示虚拟机画面。</p>${action('关闭控制台','closeWin','close','compact')}</div></div>`)
+  return
+ }
+ let link,opening=false
+ const stop=()=>{
+  link?.stop()
+  link=null
+ }
+ w.clean.push(stop)
+ const start=async()=>{
+  if(opening||w.closed||link&&!link.stopped)return
+  opening=true
+  w.html(`<div class="vnc-window">
+   <div class="vnc-view"><canvas tabindex="0" aria-label="${esc(name)} 的控制台"></canvas></div>
+   <div class="vnc-controls"><small class="vnc-state" role="status">正在连接…</small>
+    <div class="toolbar wrap">${action('键入文本','text','','compact','disabled')+action('Ctrl + Alt + Del','send','','compact','disabled')+action('全屏','full','full','compact')+action('断开','disconnect','','compact')}</div>
+   </div>
+  </div>`)
+  const canvas=$('canvas',w.body),label=$('.vnc-state',w.body)
+  const text=$('[data-act=text]',w.body),special=$('[data-act=send]',w.body),disconnect=$('[data-act=disconnect]',w.body)
+  let session
+  w.focus=()=>canvas.focus({preventScroll:true})
+  w.act=async act=>{
+   if(act==='full')return canvas.requestFullscreen()
+   if(act==='connect')return start()
+   if(act==='disconnect'){stop();return}
+   if(!session||session.stopped)return
+   if(act==='text'){
+    await w.dialog('模拟键盘输入',field('文本','text','','password','required maxlength="128" autocomplete="off"')+
+     hint('按美式键盘逐键发送可打印字符，不包含回车。请先确认来宾系统中的输入焦点与键盘布局。'),{
+     ok:'发送',submit:async x=>{if(session.stopped)throw Error('连接已断开');await session.send(Uint8Array.from(typeKeys(x.text)))}})
+    if(!w.closed&&state.top===w)w.focus()
+   }
+   if(act==='send')await session.send(Uint8Array.from([0xffe3,0xffe9,0xffff,0xffff,0xffe9,0xffe3].flatMap((k,i)=>packet(k,i<3))))
+  }
+  let message='控制台已断开。虚拟机状态由虚拟机管理页显示。'
+  disconnect.disabled=true
+  try{
+   const conn=await api('console',{kind:'vnc',name})
+   session=streamSession(conn.id)
+   if(w.closed)return
+   link=session
+   disconnect.disabled=false
+   await rfb(session,canvas,label,()=>{text.disabled=special.disabled=false})
+  }catch(err){
+   if(!session?.stopped)message=err.message||'无法连接图形控制台'
+  }finally{
+   session?.stop()
+   opening=false
+   if(link===session)link=null
+   if(!w.closed){
+    text.disabled=special.disabled=true
+    label.textContent=message
+    disconnect.disabled=false
+    disconnect.dataset.act='connect'
+    disconnect.textContent='重新连接'
+   }
+  }
+ }
+ w.refresh=()=>link&&!link.stopped?w.focus():start()
+ start().catch(e=>notice(e.message,true))
 }

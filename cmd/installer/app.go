@@ -22,6 +22,7 @@ const (
 	writing
 	success
 	failure
+	memberWarning
 )
 
 type control struct {
@@ -45,16 +46,17 @@ type app struct {
 	done          bool
 	reboot        bool
 
-	interfaces []nic
-	profile    network
-	names      []string
-	password   string
-	drives     []disk
-	picked     disk
-	offset     int
-	typed      string
-	agree      bool
-	stage      int
+	interfaces   []nic
+	profile      network
+	names        []string
+	password     string
+	drives       []disk
+	picked       disk
+	offset       int
+	typed        string
+	agree        bool
+	allowMembers bool
+	stage        int
 }
 
 func (a *app) show(p page, focus string) {
@@ -75,6 +77,8 @@ func (a *app) loadCards() {
 
 func (a *app) loadDisks() {
 	a.picked = disk{}
+	a.allowMembers = false
+	a.drives = nil
 	a.show(storage, "")
 	a.busy = "正在检查磁盘…"
 	go func() {
@@ -88,7 +92,7 @@ func (a *app) loadDisks() {
 			if len(list) > 0 && list[0].Blocked == "" {
 				a.focus = "disk0"
 			} else {
-				a.focus = "refresh"
+				a.focus = "members"
 			}
 		}
 	}()
@@ -164,9 +168,28 @@ func (a *app) leave() {
 	a.show(adapters, "next")
 }
 
+func (a *app) checkDisk() {
+	a.picked.memberConfirmed = false
+	if a.page != storage || a.picked.Name == "" || !a.picked.available(a.allowMembers) {
+		return
+	}
+	if a.picked.member() {
+		a.show(memberWarning, "back")
+		return
+	}
+	a.show(confirm, "typed")
+}
+func (a *app) acceptMember() {
+	if a.page != memberWarning || !a.allowMembers || !a.picked.member() || !a.picked.available(true) {
+		return
+	}
+	a.picked.memberConfirmed = true
+	a.show(confirm, "typed")
+}
+
 func (a *app) start() {
 	d, n, typed := a.picked, a.profile, a.typed
-	if a.preview || !a.agree || d.Name == "" || d.Blocked != "" || typed != d.Name || a.page != confirm {
+	if a.preview || !a.agree || d.Name == "" || !d.available(a.allowMembers && d.memberConfirmed) || typed != d.Name || a.page != confirm {
 		return
 	}
 	a.show(writing, "")
@@ -367,7 +390,7 @@ func (a *app) footer(back func(), label string, forward func()) {
 		a.text(348, 604, 17, blue, a.busy)
 	}
 	bg := blue
-	if a.page == confirm {
+	if a.page == confirm || a.page == memberWarning {
 		bg = danger
 	}
 	a.button("next", label, 784, 675, 194, 50, bg, forward)

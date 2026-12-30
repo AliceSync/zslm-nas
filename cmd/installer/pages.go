@@ -22,7 +22,7 @@ func (a *app) render() {
 	a.box(0, 0, width, height, 0, paper)
 	draw.Draw(a.RGBA, a.side.Bounds(), a.side, image.Point{}, draw.Src)
 	a.logo(30, 33, true)
-	step := map[page]int{adapters: 1, wifi: 1, addressing: 1, storage: 2, confirm: 3, writing: 4, failure: 4, success: 5}[a.page]
+	step := map[page]int{adapters: 1, wifi: 1, addressing: 1, storage: 2, memberWarning: 3, confirm: 3, writing: 4, failure: 4, success: 5}[a.page]
 	for i, title := range []string{"网络连接", "选择系统盘", "确认安装", "写入系统", "安装完成"} {
 		y := 454 + i*52
 		bg, fg := 0x244971, white
@@ -50,6 +50,8 @@ func (a *app) render() {
 		a.diskPage()
 	case confirm:
 		a.confirmPage()
+	case memberWarning:
+		a.memberPage()
 	case writing, success, failure:
 		a.resultPage()
 	}
@@ -153,7 +155,10 @@ func (a *app) diskPage() {
 		d := a.drives[i]
 		info := d.info()
 		var choose func()
-		if d.Blocked == "" {
+		if d.available(a.allowMembers) {
+			if d.member() {
+				info = "将破坏原存储池    /    " + info
+			}
 			choose = func() { a.picked = d; a.focus = "next" }
 		} else {
 			info = d.Blocked + "   /   " + info
@@ -164,9 +169,26 @@ func (a *app) diskPage() {
 		a.text(348, 298, 20, soft, "未检测到磁盘，请检查控制器、驱动和接线。")
 	}
 	a.pager(len(a.drives), 4, 550)
+	label, color := "允许选择存储池成员盘", white
+	if a.allowMembers {
+		label, color = "已允许成员盘 · 关闭", danger
+	}
+	a.button("members", label, 493, 550, 238, 38, color, func() {
+		a.allowMembers = !a.allowMembers
+		a.picked = disk{}
+		a.offset = 0
+		a.focus = "members"
+		for i, d := range a.drives {
+			if d.available(a.allowMembers) {
+				a.offset = (i / 4) * 4
+				a.focus = fmt.Sprint("disk", i)
+				break
+			}
+		}
+	})
 	var next func()
-	if a.picked.Name != "" && a.picked.Blocked == "" {
-		next = func() { a.show(confirm, "typed") }
+	if a.picked.Name != "" && a.picked.available(a.allowMembers) {
+		next = a.checkDisk
 	}
 	a.button("refresh", "重新扫描", 474, 675, 128, 50, white, a.loadDisks)
 	a.footer(func() {
@@ -176,6 +198,27 @@ func (a *app) diskPage() {
 			a.show(addressing, "next")
 		}
 	}, "检查安装选项", next)
+}
+
+func (a *app) memberPage() {
+	d := a.picked
+	a.heading("确认使用存储池成员盘", "此磁盘带有阵列、逻辑卷或存储池签名。")
+	a.box(348, 209, 630, 137, 17, white)
+	a.text(370, 228, 20, ink, a.fit(20, d.title(), 590, false))
+	a.text(370, 269, 17, soft, a.fit(17, d.info(), 590, false))
+	sig := d.block
+	for _, c := range d.Children {
+		if c.member() {
+			sig = c
+			break
+		}
+	}
+	a.text(370, 305, 17, blue, a.fit(17, sig.FSType+"   "+sig.Label+"   "+sig.UUID, 590, false))
+	a.box(348, 375, 630, 177, 16, warm)
+	for i, line := range []string{"安装会清除此盘上的成员签名和所有分区。", "原存储池可能因此降级或永久丢失全部数据。", "如要保留原有文件，请返回并选择其他磁盘。", "只有已做好独立备份并接受损失时才继续。"} {
+		a.text(370, 395+35*i, 17, danger, line)
+	}
+	a.footer(func() { a.show(storage, "members") }, "仍使用此磁盘", a.acceptMember)
 }
 
 func (a *app) confirmPage() {
@@ -215,7 +258,7 @@ func (a *app) confirmPage() {
 	if a.typed == d.Name && a.agree {
 		next = a.start
 	}
-	a.footer(func() { a.show(storage, "next") }, "清空并安装", next)
+	a.footer(func() { a.picked.memberConfirmed = false; a.show(storage, "next") }, "清空并安装", next)
 }
 
 func (a *app) resultPage() {

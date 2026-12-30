@@ -1,6 +1,7 @@
-import {$,state,api,icon,esc,date,action,tool,pill,select,view,pre,hint,empty,loading,openApp,hostInfo,localDownload,admin} from './core.js'
+import {prompts,$,state,api,icon,esc,date,action,tool,pill,select,pre,hint,empty,loading,openApp,hostInfo,localDownload,admin} from './core.js'
 import {labelEvent} from './overview.js'
 import {jobLabel,stages,liveReport} from './appliance.js'
+const {view}=prompts('events')
 
 export async function events(w,params={}){
  const tabs={user:'用户日志'}

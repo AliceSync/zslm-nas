@@ -102,7 +102,7 @@ func TestPoolIdentityAndTopology(t *testing.T) {
 	if err := backendAvailable("zfs-mirror", Features{ZFS: true, ZFSBlocked: true}); err == nil || !strings.Contains(err.Error(), "自动导入") {
 		t.Fatal("ignored missing import controls", err)
 	}
-	if backendAvailable("zfs", Features{RAID: true}) == nil || backendAvailable("single", Features{Single: true}) != nil || backendAvailable("0", Features{RAID: true}) == nil {
+	if backendAvailable("zfs", Features{RAID: true}) == nil || backendAvailable("single", Features{Single: true}) != nil || backendAvailable("0", Features{RAID: true}) != nil || backendAvailable("99", Features{RAID: true}) == nil {
 		t.Fatal("unsupported backend")
 	}
 }

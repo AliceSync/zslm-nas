@@ -2,7 +2,7 @@
 
 作死Nas（`zslm-nas`）是非盈利组织[作死联萌](https://zslm.org/)基于 Debian 13 amd64 构建的开源 NAS 系统。通过浏览器管理存储池、个人目录、共享服务和虚拟机。核心 Go 服务仅使用标准库，桌面资源随程序分发。
 
-[下载安装](https://github.com/AliceSync/zslm-nas/releases) · [安装指南](docs/INSTALL.md) · [用户手册](docs/USER-GUIDE.md) · [自建中继](cloud/README.md) · [代理与 DNS](docs/NETWORK.md) · [本地构建](docs/BUILD.md) · [QEMU 测试](docs/QEMU.md) · [手动发行](docs/RELEASE.md) · [实测范围](docs/VALIDATION.md)
+[下载安装](https://github.com/AliceSync/zslm-nas/releases) · [安装指南](docs/INSTALL.md) · [用户手册](docs/USER-GUIDE.md) · [自建中继](cloud/README.md) · [网络与防火墙](docs/NETWORK.md) · [本地构建](docs/BUILD.md) · [QEMU 测试](docs/QEMU.md) · [手动发行](docs/RELEASE.md) · [实测范围](docs/VALIDATION.md)
 
 ![作死Nas 桌面与程序坞](docs/images/desktop.png)
 
@@ -17,7 +17,7 @@
 | 独立公网服务器 | `server-v*` 下的 `zslm-nas-server-*-linux-{amd64,arm64}.tar.gz` | 安装[自建中继](cloud/README.md)，使用 NAS 内置的远程访问客户端 |
 | 开发或 fork | `*-source.tar.gz` 或 Git 工作树 | 源码内包含制镜、测试、发行和官网构建工具 |
 
-**安装前备份并断开数据盘。** 图形安装会清空所选系统盘。专用安装接管 APT、系统维护和 SSH。首次启动后核对设备屏幕上的 HTTPS 地址和证书指纹，立即在可信网络创建管理员。首个成功提交的人取得管理权，无访问码或来源 IP 限制。默认 HTTPS 443，HTTP 80 跳转。
+**安装前备份并断开数据盘。** 图形安装会清空所选系统盘。旧存储池成员默认受保护。只有确认可以丢弃旧池数据时，才启用「允许选择存储池成员盘」并再次确认。专用安装接管 APT、系统维护和 SSH。首次启动后核对设备屏幕上的 HTTPS 地址和证书指纹，立即在可信网络创建管理员。首个成功提交的人取得管理权，无访问码或来源 IP 限制。默认 HTTPS 443，HTTP 80 跳转。
 
 管理员在网页、TTY、SSH 和 Web SSH 使用相同用户名，例如 `ssh alice@主机地址`。注册时检查系统保留名、账户和组。网页、SSH 和 sudo 默认共用至少 8 个字符的密码，支持独立系统密码。普通用户没有主机登录权限。禁止远程 root 登录。
 
@@ -42,7 +42,7 @@ go build -mod=readonly -trimpath -buildvcs=false -o zslm-nas ./cmd/zslm-nas
 ![中继管理页的两台设备与独立授权](docs/images/cloud-server.png)
 
 1. 在服务端管理页创建管理员并启用动态口令，添加设备，保存客户端 ID 和 Token。
-2. 在 NAS 本地桌面选择「应用 → 远程访问」，填写中继域名或 IP、客户端 ID 和 Token。使用自签名证书时核对公开页指纹。
+2. 在 NAS 本地桌面选择「系统设置 → 远程访问」，填写中继域名或 IP、客户端 ID 和 Token。使用自签名证书时核对公开页指纹。
 3. 在服务端核对设备公钥并批准，回到 NAS 确认访问地址和浏览器证书。使用访问 ID 或书签打开设备，登录 NAS。
 
 每台设备最多四枚 Token，同时只接受一枚和一条隧道。HTTP/2 在同一隧道上承载多路访问。NAS 与中继之间强制 TLS 1.3 混合密钥交换。Web SSH、虚拟机控制台和 WebDAV 的远程入口默认关闭。
@@ -51,36 +51,41 @@ go build -mod=readonly -trimpath -buildvcs=false -o zslm-nas ./cmd/zslm-nas
 | --- | --- |
 | ![NAS 绑定、地址与证书](docs/images/cloud-remote.png) | ![公开入口仅需访问 ID](docs/images/cloud-portal.png) |
 
-「系统设置 → 代理与 DNS」支持 HTTP、HTTPS、SOCKS5、手动 DNS、DoH 和域名映射。网络变更须在 120 秒内确认。详见[联网与恢复](docs/NETWORK.md)和[设备接入与换证](docs/CLOUD.md)。
+「系统设置 → 网络」支持 HTTP、HTTPS、SOCKS5、手动 DNS、DoH 和域名映射。网络变更须在 120 秒内确认。详见[联网与恢复](docs/NETWORK.md)和[设备接入与换证](docs/CLOUD.md)。
 
 <details>
 <summary>查看系统网络设置</summary>
 
-![代理、DoH 与引导 IP 设置](docs/images/cloud-network.png)
+| 网卡与地址 | 系统代理与域名解析 |
+| --- | --- |
+| ![网卡设置](docs/images/network.png) | ![代理、DoH 与引导 IP 设置](docs/images/cloud-network.png) |
 
 </details>
 
 ## 网页功能
 
-登录后直接进入桌面。右下角小组件显示网络速率、负载和存储池。管理员可从「头像 → 系统操作」关机、重启，在「系统设置 → 关于系统」更改名称。
+登录后直接进入桌面。右下角小组件显示网络速率、负载和存储池。拖动标题栏移动窗口。确认框只锁定发起操作的窗口。管理员可从「头像 → 系统操作」关机、重启，在「系统设置 → 关于系统」更改名称。
 
 | 入口 | 主要功能 |
 | --- | --- |
-| [存储管理](docs/USER-GUIDE.md#存储管理) | 整盘 ext4、MD RAID 1/5/6/10、可选 OpenZFS。支持挂载、卸载、[接管旧池与释放成员](docs/USER-GUIDE.md#卸载接管和重新建池)，销毁需密码及确认短语 |
+| [存储管理](docs/USER-GUIDE.md#存储管理) | 整盘 ext4、MD RAID 0/1/4/5/6/10、可选 ZFS 单盘、镜像、条带、RAIDZ1/2/3。按盘数比较容量与容错，支持[安全卸载、旧池接管与离线复用](docs/USER-GUIDE.md#卸载接管和重新建池) |
 | 磁盘维护 | SMART 计划与自检、MD 一致性检查、ZFS Scrub、降级保护。休眠计时限符合条件的直连 ATA 机械数据盘 |
-| 我的文件 / 文件管理 | 个人视图与管理员应用分开。搜索、拖放上传、分块续传、媒体播放、编辑、校验、回收站和 ZIP |
-| [用户与权限](docs/USER-GUIDE.md#将两个家庭成员的目录隔开) | 默认池自动建立个人目录，按目录计量配额。用户与组分别授权浏览、读取、新建、修改、删除，拒绝优先 |
+| 我的文件 / 文件管理 | 个人视图与管理员应用分开。搜索、拖放上传、媒体播放、编辑、校验、回收站和 ZIP |
+| [同步状态](docs/USER-GUIDE.md#文件管理和回收站) | 上传可转入后台、保留分块暂停或取消并丢弃。查看最近文件活动 |
+| [用户管理](docs/USER-GUIDE.md#将两个家庭成员的目录隔开) | 默认池自动建立个人目录，按目录计量配额。用户与组分别授权浏览、读取、新建、修改、删除，拒绝优先 |
 | [共享协议](docs/SHARING.md) | 独立 WebDAV 支持读写和仅投递。SMB 3、NFSv4、显式 FTPS 与 DLNA 当前只读。SFTP 可用设备公钥读取和新建 |
-| 存储工具 | 文件索引、重复检测、完整性基线和报告。分别控制输入、输出与拒绝规则 |
-| [系统设置](docs/SYSTEM.md) | Debian 更新、软件包预览、驱动与固件、真实进度与停止、代理与 DNS、管理入口、SSH 及 GitHub 版本检查 |
+| [应用权限与存储工具](docs/USER-GUIDE.md#存储工具) | 为索引、重复检测和完整性校验分别指定用户、输入和排除目录。只在获准的报告目录新建文件 |
+| [系统设置](docs/SYSTEM.md) | Debian 更新、软件包预览、驱动与固件、真实进度与停止、管理入口、多窗口 Web SSH 及 GitHub 版本检查 |
+| [网络与安全](docs/NETWORK.md) | 网卡、代理、DNS、DoH、域名映射、登录防护与默认关闭的入站防火墙 |
+| [电源与 UPS](docs/SYSTEM.md#ups-不间断电源) | 重启后自动等待上线，支持 USB HID 或网络 NUT 监测及可选掉电关机 |
 | 系统服务 / [日志中心](docs/USER-GUIDE.md#日志中心) | 按白名单启停服务。查看用户活动、系统事件、维护记录和服务日志，失败通知直达对应任务 |
-| [虚拟机](docs/USER-GUIDE.md#通过网页安装虚拟机) | x86-64 QEMU / KVM、图形控制台、1 至 8 块 RAW 或 QCOW2 虚拟盘、按池选址、关机编辑外设和驱动、[默认 NAT 管理](docs/USER-GUIDE.md#让虚拟机联网)。发布方 SHA-256 可选 |
+| [虚拟机](docs/USER-GUIDE.md#通过网页安装虚拟机) | QEMU / KVM、BIOS 或 UEFI、独立 VNC 窗口、逐盘选择目录与驱动、[虚拟网络和端口映射](docs/USER-GUIDE.md#让虚拟机联网) |
 
 应用中心与下载中心已暂停。当前版本不开放应用包安装、远程下载任务或对应网页接口。
 
 ## 桌面、账户和通知
 
-「个人设置 → 桌面外观」可实时预览壁纸、主色和窗口样式，导入或导出个人主题。管理员在「用户与权限 → 登录防护」设置随机验证码、失败窗口、封禁时长和 IP 地址规则。支持滑块、点击、识别和计算四种题型。默认 10 分钟内失败 8 次封禁 30 分钟。
+「个人设置 → 桌面外观」可实时预览壁纸、主色和窗口样式，导入或导出个人主题。管理员在「系统设置 → 安全 → 登录防护」设置随机验证码、失败窗口、封禁时长和 IP 地址规则。支持滑块、点击、识别和计算四种题型。默认 10 分钟内失败 8 次封禁 30 分钟。
 
 「个人设置」可修改头像，配置自己的 SMTP 服务器，验证收件地址后选择邮箱验证码或 TOTP。右上角铃铛打开通知中心。按事件订阅邮件、Bark、ntfy 或 Gotify，可向多个设备同时推送。[配置步骤](docs/USER-GUIDE.md)
 
@@ -95,9 +100,24 @@ go build -mod=readonly -trimpath -buildvcs=false -o zslm-nas ./cmd/zslm-nas
 | ![个人头像、SSH 和二步验证](docs/images/profile.png) | ![桌面右侧浮动通知面板](docs/images/notifications.png) |
 
 <details>
-<summary>桌面外观、安装完成与首次启动</summary>
+<summary>文件传输、应用权限、网络和电源</summary>
+
+| 同步状态 | 应用权限 |
+| --- | --- |
+| ![后台上传、取消和已完成的任务](docs/images/transfers.png) | ![独立应用目录授权](docs/images/app-permissions.png) |
+| 入站防火墙 | UPS 掉电保护 |
+| ![强制放行与自定义规则](docs/images/firewall.png) | ![不间断电源](docs/images/ups.png) |
+
+</details>
+
+<details>
+<summary>桌面外观、安装选盘与首次启动</summary>
 
 ![自定义主题与导入导出](docs/images/appearance.png)
+
+| 系统盘选择 | 旧存储池成员二次确认 |
+| --- | --- |
+| ![选择系统盘](docs/images/install-disk.png) | ![成员盘保护](docs/images/install-member.png) |
 
 ![选择立即重启或关机](docs/images/install-finish.png)
 ![本机登录提示、管理地址和测试机证书指纹](docs/images/console-login.png)
@@ -113,8 +133,11 @@ go build -mod=readonly -trimpath -buildvcs=false -o zslm-nas ./cmd/zslm-nas
 <summary>Web SSH、系统更新与虚拟机</summary>
 
 ![个人系统账户的 Web SSH](docs/images/web-ssh.png)
-![系统概览与电源管理](docs/images/system.png)
+![系统设置与主机状态](docs/images/system.png)
 ![通过系统代理安装 OpenZFS 时的真实进度与编译详情](docs/images/progress.png)
+
+图中的 96.2% 是软件包安装进度，DKMS 仍在编译。日志中提前启动服务的提示与最终模块状态见[进度与停止](docs/SYSTEM.md#进度与停止)。
+
 ![编辑虚拟机硬件，按盘选择存储位置与总线](docs/images/hardware.png)
 ![网页图形控制台中的虚拟机安装完成页](docs/images/linux-guest.png)
 

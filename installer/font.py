@@ -7,7 +7,7 @@ from pathlib import Path
 from PIL import ImageFont
 
 base = Path(__file__).resolve().parents[1]
-font_path = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
+font_path = sys.argv[2]
 letters = set(map(chr, range(32, 127))) | set("—·，。…：℃！／（）×→←√●✓•")
 for source in (base / "cmd" / "installer").glob("*.go"):
     letters.update(c for c in source.read_text(encoding="utf-8") if c.isprintable())

@@ -67,6 +67,8 @@ go version
 5. `make-iso.sh` 只读打开新的整盘文件，检查版本、内核和未初始化状态，将系统压成 SquashFS，加入图形安装器、内核及校验值。GRUB 生成兼容 BIOS 和 UEFI 的混合 ISO。引导时先校验系统内容。
 6. 关机后宿主用只读 `debugfs` 导出文件，重新比对来宾摘要，`pack-images.sh` 压缩整盘文件。运行 [QEMU 安装验证](QEMU.md) 后再[发行](RELEASE.md)。
 
+系统镜像和专用安装包都使用 Debian 的 QEMU、libvirt、OVMF、passt、dnsmasq-base 和 nftables。NUT、OpenZFS 和额外共享组件按需安装。开发测试使用的 Chromium、模拟 UPS 驱动和链路测试光盘不会装入交付系统。
+
 不要将自己的已安装系统或已经开机的成品盘当制镜模板。不要在多个环境中复用主机证书、SSH 密钥或机器标识。
 
 ### 缓存与离线重建
@@ -89,6 +91,29 @@ ZSLMNAS_DEBIAN_MIRROR="file://$cache" ./scripts/dist.sh full dist/offline
 | `ZSLMNAS_FIRMWARE` | 默认 `common`，包括 `firmware-iwlwifi`、`firmware-realtek`、`firmware-atheros`、`firmware-brcm80211`、`firmware-mediatek`。`none` 跳过这五个附加包，缓存时可用 `--no-firmware` |
 | `ZSLMNAS_VM_TCG=1` | 强制软件模拟 |
 | `TMPDIR` | 制镜临时盘目录。选用支持大文件、稀疏文件和执行权限的本地路径 |
+
+为[串行验收](QEMU.md#串行验收)准备独立缓存时，可以一次选择需要的实验组件。普通制镜只需 `--builder`。下方第一条命令联网，第二条仅核对缓存。
+
+```sh
+python3 -I tools/debian-mirror.py "$cache" --builder --wifi-lab --sharing-lab --zfs-lab --infrastructure-lab --browser-lab
+python3 -I tools/debian-mirror.py "$cache" --verify-only --builder --wifi-lab --sharing-lab --zfs-lab --infrastructure-lab --browser-lab
+```
+
+### 独立安装器工具
+
+Debian 13 amd64 构建机上没有系统级 Pillow 和 Noto CJK 时，可用签名缓存解出专用 Python、字体与许可文件。构建机仍需上文的 Go、dpkg、QEMU 和基础命令。目录必须由当前普通账户拥有，权限为 `0700`。不要使用来历不明的工具目录。
+
+在上节缓存有效的联网机器上执行第一条命令，补齐所需软件包。只向离线构建机复制缓存。在离线机核对缓存、解包到新目录后制镜。两台机器相同时使用第一条命令生成的工具目录即可。
+
+```sh
+python3 -I tools/debian-mirror.py "$cache" --use-indexes --builder --installer-tools "$HOME/zslm-font-build"
+# 以下在离线构建机上执行。cache 指向复制后的缓存目录
+python3 -I tools/debian-mirror.py "$cache" --verify-only --builder --installer-tools "$HOME/zslm-font-tools"
+export ZSLMNAS_INSTALLER_PREFIX="$HOME/zslm-font-tools"
+ZSLMNAS_DEBIAN_MIRROR="file://$cache" ./scripts/dist.sh full dist/full
+```
+
+`ZSLMNAS_INSTALLER_PREFIX` 仅用于生成图形安装器的字形和复制许可。未设置时使用系统提供的 Python、Pillow 和字体。
 
 ### 分步制镜
 

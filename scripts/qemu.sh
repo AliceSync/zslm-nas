@@ -7,6 +7,7 @@ usage='usage: qemu.sh install|usb NEW_VM_DIR checked.iso | raw NEW_VM_DIR checke
 [[ $EUID != 0 ]] || fail 'run unprivileged'
 [[ $# -ge 2 && $# -le 3 ]] || fail "$usage"
 mode=$1
+lab=$(dirname -- "$(realpath -e -- "$0")")/../tools/lab
 dir=$(realpath -m -- "$2")
 [[ $dir != /dev/* && $dir != /proc/* && $dir != /sys/* && $dir != *,* && ! -L $2 ]] || fail 'unsafe directory'
 firmware=${ZSLMNAS_VM_FIRMWARE:-bios}
@@ -99,7 +100,11 @@ case "$mode" in
             cp --sparse=always --reflink=auto -- "$media" disk.img
             chmod 600 disk.img
         else
-            truncate -s 24G disk.img
+            if [[ ${ZSLMNAS_VM_MD_FIXTURE:-0} =~ ^(1|partition)$ ]]; then
+                python3 -I "$lab/md_fixture.py"
+            else
+                truncate -s 24G disk.img
+            fi
             args+=(-drive "if=none,file=$media,format=raw,readonly=on,id=media")
             if [[ $mode == usb ]]; then
                 args+=(-device usb-storage,drive=media,removable=on,bootindex=1)

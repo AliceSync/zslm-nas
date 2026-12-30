@@ -55,7 +55,7 @@ export function labelEvent(action){
  return v&&labels[v]?k+' · '+labels[v]:action
 }
 function eventRow(e){
- const type=!e.ok?'warn':e.action.includes('登录')?'shield':e.action.includes('插件')?'plugins':e.action.includes('文件')?'folder':e.action.includes('下载')?'download':'power'
+ const type=!e.ok?'warn':e.action.includes('登录')?'shield':(e.action.includes('应用权限')||e.action.includes('存储工具'))?'plugins':e.action.includes('文件')?'folder':e.action.includes('下载')?'download':'power'
  return `<div class="activity-row"><span class="mini-icon ${!e.ok?'red':type==='shield'?'mint':''}">${icon(type,15)}</span>
   <span>${esc(labelEvent(e.action))}${e.ok?'':' · 失败'}<small>${esc(e.target||e.user)}</small></span>
   <time title="${esc(date(e.time))}">${ago(e.time)}</time></div>`

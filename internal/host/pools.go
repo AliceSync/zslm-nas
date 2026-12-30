@@ -18,7 +18,7 @@ import (
 
 func isZFS(level string) bool {
 	switch level {
-	case "zfs", "zfs-mirror", "zfs-raidz1", "zfs-raidz2":
+	case "zfs", "zfs-mirror", "zfs-raidz1", "zfs-raidz2", "zfs-raidz3", "zfs-stripe":
 		return true
 	}
 	return false
@@ -35,20 +35,21 @@ func zfsAvailable() bool {
 	f.detectZFS()
 	return f.ZFS
 }
+func isMD(level string) bool { return slices.Contains([]string{"0", "1", "4", "5", "6", "10"}, level) }
 func backendAvailable(level string, f Features) error {
 	if isZFS(level) {
 		if f.ZFSBlocked {
 			return errors.New("ZFS 自动导入保护配置异常，请检查 systemd 配置")
 		}
 		if !f.ZFS {
-			return errors.New("OpenZFS 工具或内核模块未就绪，请先在系统管理中安装并核对模块")
+			return errors.New("OpenZFS 工具或内核模块未就绪，请先在系统设置中安装并核对模块")
 		}
 		return nil
 	}
 	if level == "single" && f.Single {
 		return nil
 	}
-	if slices.Contains([]string{"1", "5", "6", "10"}, level) && f.RAID {
+	if isMD(level) && f.RAID {
 		return nil
 	}
 	return errors.New("存储类型无效或缺少 mdadm、e2fsprogs 或 util-linux")
@@ -94,7 +95,7 @@ func zfsArgs(v Volume) ([]string, error) {
 	// Whole disks, no forced import and no auto-mount properties. The agent
 	// checks both GUIDs and the complete vdev set before publishing access.
 	args := []string{"create", "-o", "cachefile=none", "-o", "ashift=12", "-O", "mountpoint=legacy", "-O", "atime=off", "-O", "compression=lz4", "-O", "devices=off", "-O", "exec=off", "-O", "setuid=off", poolName(v.Name)}
-	if v.Level != "zfs" {
+	if v.Level != "zfs" && v.Level != "zfs-stripe" {
 		args = append(args, strings.TrimPrefix(v.Level, "zfs-"))
 	}
 	for _, d := range disks {
@@ -215,7 +216,7 @@ func zfsStatus(raw string, v Volume, members []Disk) (string, bool) {
 		if !root {
 			return state, false
 		}
-		if v.Level != "zfs" && !group {
+		if v.Level != "zfs" && v.Level != "zfs-stripe" && !group {
 			if f[0] != strings.TrimPrefix(v.Level, "zfs-")+"-0" {
 				return state, false
 			}
@@ -234,7 +235,7 @@ func zfsStatus(raw string, v Volume, members []Disk) (string, bool) {
 		}
 		seen[matched] = true
 	}
-	return state, complete && found && root && state == "ONLINE" && len(members) > 0 && len(seen) == len(members) && (group || v.Level == "zfs" && len(members) == 1)
+	return state, complete && found && root && state == "ONLINE" && len(members) > 0 && len(seen) == len(members) && dataDisks(v.Level, len(members)) > 0 && (group || v.Level == "zfs" || v.Level == "zfs-stripe")
 }
 func (m *Machine) zfsCheck(ctx context.Context, v Volume, disks []Disk) (string, error) {
 	n := poolName(v.Name)

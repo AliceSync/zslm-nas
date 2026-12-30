@@ -53,6 +53,9 @@ func checkTag(v Volume, disks []Disk) string {
 
 func (m *Machine) maintenanceFor(v Volume, inv Reply) Maintenance {
 	disabled := func(s string) Maintenance { return Maintenance{Reason: s} }
+	if v.Level == "0" {
+		return disabled("RAID 0 没有冗余，无法检查或修复副本。任意一盘故障都会影响全池。")
+	}
 	if v.Level == "single" {
 		return disabled("单盘 ext4 没有冗余校验。文件系统检查须卸载后离线进行。")
 	}
@@ -78,7 +81,7 @@ func (m *Machine) maintenanceFor(v Volume, inv Reply) Maintenance {
 		return st
 	}
 	a, err := findArray(v, inv.Arrays)
-	if err != nil || arrayRisk(v, inv.Arrays, inv.Disks) != "" || !a.WritableState() || a.Sync != "idle" || !slices.Contains([]string{"1", "5", "6", "10"}, v.Level) {
+	if err != nil || arrayRisk(v, inv.Arrays, inv.Disks) != "" || !a.WritableState() || a.Sync != "idle" || !isMD(v.Level) {
 		return disabled("仅对完整、健康且空闲的托管阵列开放。")
 	}
 	tag, ok := m.checks.Load(v.UUID)

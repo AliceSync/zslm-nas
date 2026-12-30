@@ -1,4 +1,5 @@
 """Protocol integration in a pinned private Debian VM, without LAN listeners."""
+from pathlib import Path
 import copy
 import json
 import secrets
@@ -8,23 +9,7 @@ import subprocess
 HOST = "10.83.27.1"
 CLIENT = "10.83.27.2"
 
-INSTALL = r"""
-test "$(lsblk -dn -o SERIAL /dev/nvme0n1)" = ZSLMNAS-QEMU-01
-test -f /etc/zslm-nas/appliance
-dir=$(mktemp -d /var/tmp/zslm-apt.XXXXXXXX)
-chmod 755 "$dir"
-mkdir -p "$dir/lists/partial" "$dir/cache/archives/partial"
-for suite in trixie trixie-security trixie-updates; do
- echo "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg by-hash=no] file:/var/tmp/zslm-nas-archive $suite main"
-done >"$dir/debian.list"
-apt_lab() {
- apt-get -o "Dir::Etc::sourcelist=$dir/debian.list" -o Dir::Etc::sourceparts=- \
-  -o "Dir::State::lists=$dir/lists" -o "Dir::Cache=$dir/cache" \
-  -o Acquire::Languages=none -o Acquire::Check-Valid-Until=true \
-  -o Acquire::AllowInsecureRepositories=false -o Acquire::AllowDowngradeToInsecureRepositories=false "$@"
-}
-export DEBIAN_FRONTEND=noninteractive
-apt_lab --error-on=any update
+INSTALL = Path(__file__).with_name("signed_main.sh").read_text() + r"""
 apt_lab -y --no-install-recommends --no-remove install samba samba-common-bin smbclient vsftpd nfs-common nfs-kernel-server python3 openssl
 test -z "$(dpkg --audit)"
 for unit in smbd nmbd nfs-server nfs-mountd vsftpd rpcbind rpcbind.socket; do

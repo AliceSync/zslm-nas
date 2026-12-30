@@ -297,16 +297,21 @@ esac
         sha = "d"*64
         base = ["python3", "-I", "tools/lab/acceptance.py", "local.img.xz", sha, output, "--dry-run"]
         cases = call(*base, "--iso", "local.iso", sha, "--sharing-mirror", "sharing", "--zfs-mirror", "zfs",
+                     "--infrastructure-mirror", "infrastructure", "--probe", "test.iso", sha,
                      "--deb", "nas.deb", sha, "--relay", "server.tar.gz", sha).split()[1:]
         self.assertEqual(len(cases), len(set(cases)))
         script = runpy.run_path(str(ROOT/"tools/lab/acceptance.py"))
         self.assertEqual(set(cases), set(script["CASES"]))
         self.assertEqual(script["SYSTEM"]["fault"], [])
+        self.assertIn("--member", script["MEDIA"]["member"])
+        self.assertIn("--partition-member", script["MEDIA"]["partition"])
+        for name in ("interfaces", "firewall", "applications"):
+            self.assertEqual(script["SYSTEM"][name], ["--"+name])
         for level in ("5", "6", "10"):
             self.assertEqual(script["SYSTEM"]["raid"+level], ["--initial-sync", level])
         self.assertEqual(call(*base).split()[1:], script["DEFAULT"])
         self.assertEqual(call(*base, "--only", "sftp", "accounts").strip(), "Tests: sftp accounts")
-        for args in (["nested"], ["sharing"], ["packages"], ["relay"], ["lifecycle"], ["raid1", "raid1"], ["other"]):
+        for args in (["nested"], ["member"], ["link"], ["ups"], ["sharing"], ["packages"], ["relay"], ["lifecycle"], ["raid1", "raid1"], ["other"]):
             call(*base, "--only", *args, ok=False)
         call(*base, "--iso", "media.iso", "bad checksum", ok=False)
         self.assertFalse(output.exists())
@@ -394,7 +399,8 @@ esac
             html = (site / page).read_text()
             self.assertNotRegex(html, r"@[A-Z_]+@|AliceSync/zslm-nas|应用商店|下载中心|assets/store\.png")
             if page == "index.html":
-                for shot in ("sharing", "homes", "events", "hardware", "progress"):
+                for shot in ("sharing", "homes", "events", "hardware", "progress", "firewall",
+                             "network", "ups", "transfers", "app-permissions"):
                     self.assertIn(f'data-img="{shot}"', html)
             self.assertIn("https://github.com/ExampleOrg/my-nas/releases", html)
             for name in re.findall(r'data-img="([^"]+)"', html):
@@ -485,6 +491,14 @@ test -f docs/user.md && ! test -e docs/local.md && ! test -e tests/scratch.mjs &
                      "cloud/cmd/zslm-nas-server/main.go", "cloud/server/ui/admin.js", "cloud/server/ui/portal.html",
                      "cloud/server/web_test.go", "cloud/cmd/zslm-nas-server/main_test.go", "cloud/protocol/protocol_test.go",
                      "docs/SHARING.md", "docs/CORE-PLAN.md", "docs/CONSOLE.md", "internal/web/static/logs.js",
+                     "docs/PLAN-0.8.md", "docs/images/install-member.png", "docs/images/app-permissions.png",
+                     "docs/images/firewall.png", "docs/images/network.png", "docs/images/ups.png", "docs/images/transfers.png",
+                     "internal/ups/protocol.go", "internal/host/ups.go", "internal/host/interfaces.go", "internal/host/firewall.go",
+                     "internal/host/reclaim.go", "internal/host/vm_links.go", "internal/host/vm_subnets.go", "internal/host/vm_devices.go",
+                     "internal/web/drain.go", "internal/web/activity.go", "internal/web/static/transfers.js", "internal/web/static/controls.js",
+                     "internal/web/static/vm-networks.js", "internal/web/static/ups.js", "packaging/zslm-nas-ups.service",
+                     "tools/lab/application_lab.py", "tools/lab/system_controls.py", "tools/lab/ups_lab.py", "tools/lab/run-disks.sh",
+                     "tools/lab/md_fixture.py", "tools/lab/signed_main.sh", "tools/lab/linkprobe/main.go", "tools/lab/make-network-probe.sh",
                      "docs/images/sharing.png", "docs/images/homes.png", "docs/images/events.png",
                      "docs/images/progress.png", "docs/images/hardware.png", "docs/images/storage-recovery.png", "internal/web/prototype.go",
                      "internal/host/export_mounts.go", "internal/host/hardware.go", "internal/host/discover.go",

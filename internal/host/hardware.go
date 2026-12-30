@@ -16,13 +16,19 @@ const maxGuestDisks = 8
 
 func validVM(v VM) error {
 	if !model.Name(v.Name) || v.CPUs < 1 || v.CPUs > 32 || v.Memory < 512 || v.Memory > 131072 || v.SHA256 != "" && !hashPattern.MatchString(v.SHA256) {
-		return errors.New("请检查虚拟机名称、CPU、内存或可选的 SHA-256")
+		return errors.New("请检查虚拟机名称、CPU 和内存配置")
 	}
 	if !slices.Contains([]string{"virtio", "e1000e", "rtl8139"}, v.NIC) || !slices.Contains([]string{"vga", "virtio", "qxl"}, v.Video) || !slices.Contains([]string{"default", "host-model", "host-passthrough"}, v.CPUModel) || v.CPUModel != "default" && v.Engine != "kvm" {
 		return errors.New("不支持的虚拟硬件驱动或 CPU 模式")
 	}
 	if len(v.Disks) < 1 || len(v.Disks) > maxGuestDisks {
 		return errors.New("每台虚拟机可配置 1 至 8 块磁盘")
+	}
+	if err := v.validLinks(); err != nil {
+		return err
+	}
+	if err := validDevices(v); err != nil {
+		return err
 	}
 	sata, previous := 0, 0
 	for i, d := range v.Disks {
@@ -60,16 +66,26 @@ func (v VM) configure(input VM, initial bool) (VM, []int, error) {
 		next.Name = input.Name
 		next.ISO = true
 		next.ISOSize = input.ISOSize
-		next.SHA256 = strings.ToLower(strings.TrimSpace(input.SHA256))
+		next.SHA256 = "" // owned by the agent after reading back the private copy
 		next.UUID = newID()
 	} else if input.Name != v.Name || input.UUID != v.UUID || input.Revision != v.Revision {
 		return VM{}, nil, errors.New("虚拟机配置已变化，请刷新后再编辑")
 	} else {
 		next.ISO = input.ISO
 	}
+	if !initial && input.Firmware != v.Firmware {
+		return VM{}, nil, errors.New("已安装虚拟机不能切换固件类型")
+	}
+	next.Firmware = input.Firmware
+	next.Sockets, next.Threads = input.Sockets, input.Threads
+	next.Boot, next.Clock, next.USB = input.Boot, input.Clock, input.USB
+	next.Agent, next.Serial = input.Agent, input.Serial
 	next.CPUs = input.CPUs
 	next.Memory = input.Memory
 	next.Network = input.Network
+	next.Link = input.Link
+	next.ExtraNICs = slices.Clone(input.ExtraNICs)
+	next.Forwards = slices.Clone(input.Forwards)
 	next.NIC = input.NIC
 	next.Video = input.Video
 	next.CPUModel = input.CPUModel
@@ -122,9 +138,10 @@ func (v VM) configure(input VM, initial bool) (VM, []int, error) {
 			return VM{}, nil, errors.New("磁盘编号无效或重复")
 		}
 		old := v.Disks[idx]
-		if old.Size != d.Size || old.Format != d.Format || old.Pool != d.Pool || d.FSID != "" && old.FSID != d.FSID {
-			return VM{}, nil, errors.New("已创建的磁盘不能直接更改容量、格式或所在池")
+		if old.Size != d.Size || old.Format != d.Format || old.Pool != d.Pool || old.Image != d.Image || d.FSID != "" && old.FSID != d.FSID {
+			return VM{}, nil, errors.New("已创建的磁盘不能直接更改容量、格式或所在路径")
 		}
+		old.IO, old.Discard, old.LimitMiB, old.ReadOnly = d.IO, d.Discard, d.LimitMiB, d.ReadOnly
 		old.Bus, old.Cache, old.Detached = d.Bus, d.Cache, d.Detached
 		next.Disks[idx] = old
 		seen[d.Slot] = true
@@ -147,8 +164,16 @@ func (v VM) dropDisk(r Request) (VM, VMDisk, error) {
 	return v, d, validVM(v)
 }
 
-func (v VM) diskName(d VMDisk) string { return fmt.Sprintf("disk-%02d.%s", d.Slot, d.Format) }
+func (v VM) diskName(d VMDisk) string {
+	if d.Image != "" {
+		return filepath.Base(d.Image) + "." + d.Format
+	}
+	return fmt.Sprintf("disk-%02d.%s", d.Slot, d.Format)
+}
 func (v VM) diskDir(d VMDisk, local, volumes string) string {
+	return filepath.Join(v.diskBase(d, local, volumes), filepath.Dir(d.Image))
+}
+func (v VM) diskBase(d VMDisk, local, volumes string) string {
 	if d.Pool == "local" {
 		return local
 	}
@@ -173,14 +198,8 @@ func domainXML(v VM, dir, volumes string) (string, error) {
 	var b strings.Builder
 	fmt.Fprintf(&b, `<domain type="%s"><name>zslmnas-%s</name><uuid>%s</uuid>
  <memory unit="MiB">%d</memory><vcpu>%d</vcpu>
- <os><type arch="x86_64" machine="q35">hvm</type><boot dev="hd"/><boot dev="cdrom"/><bootmenu enable="yes" timeout="3000"/></os>
- <features><acpi/><apic/></features><clock offset="utc"/>
- <on_poweroff>destroy</on_poweroff><on_reboot>restart</on_reboot><on_crash>destroy</on_crash>
  `, v.Engine, v.Name, v.UUID, v.Memory, v.CPUs)
-	if v.CPUModel != "default" {
-		fmt.Fprintf(&b, `<cpu mode="%s"/>`, v.CPUModel)
-	}
-	b.WriteString("<devices>")
+	v.writeDevices(&b)
 	if slices.ContainsFunc(v.Disks, func(d VMDisk) bool { return d.Bus == "scsi" && !d.Detached }) {
 		b.WriteString(`<controller type="scsi" model="virtio-scsi" index="0"/>`)
 	}
@@ -198,17 +217,14 @@ func domainXML(v VM, dir, volumes string) (string, error) {
 			target = "sd" + string(rune('f'+d.Slot))
 		}
 		image := filepath.Join(v.diskDir(d, dir, volumes), v.diskName(d))
-		fmt.Fprintf(&b, `<disk type="file" device="disk"><driver name="qemu" type="%s" cache="%s" error_policy="stop"/><source file="%s"/><backingStore/><target dev="%s" bus="%s"/><serial>zslm-%s-%02d</serial></disk>`,
-			d.Format, d.Cache, escapeXML(image), target, d.Bus, v.UUID[:8], d.Slot)
+		v.writeDrive(&b, d, image, target)
 	}
 	b.WriteString(`<disk type="file" device="cdrom"><driver name="qemu" type="raw"/>`)
 	if v.ISO {
 		fmt.Fprintf(&b, `<source file="%s/boot.iso"/>`, escapeXML(dir))
 	}
 	b.WriteString(`<target dev="sda" bus="sata"/><readonly/></disk>`)
-	if v.Network {
-		fmt.Fprintf(&b, `<interface type="network"><mac address="%s"/><source network="default"/><model type="%s"/></interface>`, guestMAC(v.UUID), v.NIC)
-	}
+	v.writeLinks(&b)
 	if v.Tablet {
 		b.WriteString(`<input type="tablet" bus="usb"/>`)
 	}
@@ -223,20 +239,6 @@ func domainXML(v VM, dir, volumes string) (string, error) {
 	return b.String(), nil
 }
 
-func (m *Machine) networkReady(ctx context.Context, v VM) error {
-	if !v.Network {
-		return nil
-	}
-	n, err := m.readVMNetwork(ctx)
-	if err != nil {
-		return err
-	}
-	if !n.Active {
-		return errors.New("请先在「虚拟网络」中启动默认 NAT，或选择无网卡模式")
-	}
-	return nil
-}
-
 // Never edit, start or remove a guest if an external libvirt change has
 // pointed any device at a different image (including a snapshot chain).
 func (m *Machine) validateSources(ctx context.Context, v VM) error {
@@ -248,20 +250,17 @@ func (m *Machine) validateSources(ctx context.Context, v VM) error {
 }
 func verifySources(v VM, text, local, volumes string) error {
 	var doc struct {
-		ID   string `xml:"uuid"`
-		Name string `xml:"name"`
-		NICs []struct {
-			Type string `xml:"type,attr"`
-			MAC  struct {
-				Address string `xml:"address,attr"`
-			} `xml:"mac"`
-			Source struct {
-				Network string `xml:"network,attr"`
-			} `xml:"source"`
-			Model struct {
-				Type string `xml:"type,attr"`
-			} `xml:"model"`
-		} `xml:"devices>interface"`
+		OS struct {
+			Loader string `xml:"loader"`
+			NVRAM  struct {
+				Body     string `xml:",chardata"`
+				Source   string `xml:"source"`
+				Template string `xml:"template,attr"`
+			} `xml:"nvram"`
+		} `xml:"os"`
+		ID    string   `xml:"uuid"`
+		Name  string   `xml:"name"`
+		NICs  []nicXML `xml:"devices>interface"`
 		Disks []struct {
 			Device string `xml:"device,attr"`
 			Type   string `xml:"type,attr"`
@@ -283,9 +282,14 @@ func verifySources(v VM, text, local, volumes string) error {
 	if xml.Unmarshal([]byte(text), &doc) != nil || doc.ID != v.UUID || doc.Name != "zslmnas-"+v.Name {
 		return mismatch
 	}
-	if (!v.Network && len(doc.NICs) != 0) || (v.Network && (len(doc.NICs) != 1 || !uuid.MatchString(v.UUID) ||
-		doc.NICs[0].Type != "network" || doc.NICs[0].MAC.Address != guestMAC(v.UUID) ||
-		doc.NICs[0].Source.Network != "default" || doc.NICs[0].Model.Type != v.NIC)) {
+	if v.Firmware == "uefi" {
+		if doc.OS.Loader != uefiCode || doc.OS.NVRAM.Body != v.nvram() || doc.OS.NVRAM.Template != uefiTemplate {
+			return mismatch
+		}
+	} else if doc.OS.Loader != "" || doc.OS.NVRAM.Body != "" || doc.OS.NVRAM.Template != "" {
+		return mismatch
+	}
+	if !v.verifyLinks(doc.NICs) {
 		return errors.New("libvirt 网卡、地址或网络来源与已保存配置不一致，请先核对主机配置")
 	}
 	expected := map[string]VMDisk{}

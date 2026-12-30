@@ -1,31 +1,35 @@
-import {$,api,serverNow,state,demo,hostInfo,hostAction,icon,tile,esc,action,tool,badge,pill,hint,empty,field,select,check,dialog,view,pre,bytes,date,openApp,notice,paths} from './core.js'
+import {prompts,$,api,serverNow,state,demo,hostInfo,hostAction,icon,tile,esc,action,tool,badge,pill,hint,empty,field,select,check,pre,bytes,date,openApp,notice,paths} from './core.js'
 import {sync,volumeUsage} from './overview.js'
 import {memberInfo} from './storage-members.js'
+const {dialog,view}=prompts('storage')
 
 const pair=arr=>`<div class="metric-pair">${arr.map(([k,v])=>`<div><small>${esc(k)}</small><b>${esc(v)}</b></div>`).join('')}</div>`
 const title=(name,desc,buttons='')=>`<div class="section-title"><div><h2>${esc(name)}</h2><small>${esc(desc)}</small></div><div class="toolbar">${buttons}</div></div>`
 const warningDemo=text=>demo()?hint(text||'本机演示使用模拟状态，操作不会改变真实系统。'):''
 const keyValues=rows=>`<dl class="kv">${rows.map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`
 
-const raidLevels={'1':'RAID 1 · 双盘镜像','5':'RAID 5 · 单校验','6':'RAID 6 · 双校验','10':'RAID 10 · 镜像与条带'}
-const zfsLevels={zfs:'ZFS · 单盘','zfs-mirror':'ZFS · 双盘镜像','zfs-raidz1':'ZFS · RAIDZ1','zfs-raidz2':'ZFS · RAIDZ2'}
+const raidLevels={'0':'RAID 0 · 条带','1':'RAID 1 · 镜像','4':'RAID 4 · 独立校验','5':'RAID 5 · 单校验','6':'RAID 6 · 双校验','10':'RAID 10 · 镜像与条带'}
+const zfsLevels={zfs:'ZFS · 单盘','zfs-stripe':'ZFS · 条带','zfs-mirror':'ZFS · 镜像','zfs-raidz3':'ZFS · RAIDZ3','zfs-raidz1':'ZFS · RAIDZ1','zfs-raidz2':'ZFS · RAIDZ2'}
 const levelName=level=>raidLevels[level]||zfsLevels[level]||(level==='single'?'ext4 · 单盘':'暂不可用')
 function zfsSetup(f){
- if(f.zfs)return hint('OpenZFS 已就绪。选择 1 块盘可用单盘，2 块可用镜像，3 块起可用 RAIDZ1，4 块起可用 RAIDZ2。已有阵列的成员须先接管并销毁原池才能重新分配。')
+ if(f.zfs)return hint('OpenZFS 已就绪。支持单盘、多盘镜像、条带和一至三重校验的 RAIDZ。')
  if(f.zfsBlocked)return hint('ZFS 自动导入保护异常。请先按恢复指南检查 systemd 的导入和挂载配置。','warning')
  if(f.zfsTools&&!f.zfsModule)return hint('已安装 OpenZFS 工具，当前内核未加载模块。请核对内核头文件、DKMS 结果和安全启动签名。','warning')+
    `<div class="toolbar wrap">${action('查看加载日志','zfsJournal','log','compact')}${state.me.managed?action('维护记录','zfsHistory','list','compact')+action('检查并安装组件','prepareZFS','storage','compact'):''}</div>`
  return title('OpenZFS · 可选','安装后可新建 ZFS 单盘、镜像或 RAIDZ 存储池。',state.me.managed?action('准备 OpenZFS','prepareZFS','storage','compact'):'')
 }
-const mirror=['任意 1 盘','并发读取可分摊，写入需同步到两盘。']
+const stripe=['无冗余','可并行读写。任意一块成员盘损坏都可能导致整个存储池的数据丢失。']
+const mirror=[null,'每盘保存完整副本，并发读取可分摊，写入需同步到所有成员。']
 const advice={
  single:['无冗余','读写由单盘决定，适合有独立备份的非关键数据。'],
  zfs:['无冗余','校验和可检测损坏，缺少可用副本时无法自动恢复数据。'],
+ '0':stripe,'zfs-stripe':stripe,'4':['任意 1 盘','数据分布于多个盘，独立校验盘易成为频繁小块写入的瓶颈。'],
  '1':mirror,'zfs-mirror':mirror,'10':['至少 1 盘','可并行读写。多盘故障时，若同一份数据的全部副本都丢失，将无法恢复。'],
  '5':['任意 1 盘','顺序读取可并行，小块随机写入有单校验开销。'],
  '6':['任意 2 盘','顺序读取可并行，双校验增加写入开销。'],
  'zfs-raidz1':['任意 1 盘','单校验，适合大块顺序访问。小块随机写入受单个 RAIDZ 组限制。'],
- 'zfs-raidz2':['任意 2 盘','双校验，偏重冗余与顺序访问。小块写入开销较大。']
+ 'zfs-raidz2':['任意 2 盘','双校验，偏重冗余与顺序访问。小块写入开销较大。'],
+ 'zfs-raidz3':['任意 3 盘','三重校验，可用容量和小块写入效率较低。']
 }
 function layoutOptions(form,pick,layouts){
  const choices=$('[data-layouts]',form),foot=$('.raid-label',form),go=$('[type=submit]',form)
@@ -38,15 +42,21 @@ function layoutOptions(form,pick,layouts){
   const options=same&&unique&&n<=16?layouts[n]||[]:[]
   const reason=!n?'先勾选成员磁盘，系统将列出可使用的存储类型。':n>16?'最多可选择 16 块磁盘。':!same?'所选磁盘的容量和逻辑扇区必须一致。':!unique?'存在重复的序列号或 WWN，请核对设备。':'当前磁盘数没有可用布局。请调整数量或检查组件是否就绪。'
   choices.innerHTML=options.map(({level,data})=>{
-   const [loss,note]=advice[level],ratio=Math.round(data/n*100)
+   const loss=advice[level][0]||`任意 ${n-1} 盘`,ratio=Math.round(data/n*100)
    return `<label class="layout-card"><input type="radio" required name="level" value="${esc(level)}">
     <span><b>${esc(levelName(level))}</b><strong>${bytes(first.size*data)} · ${ratio}%</strong>
     <span class="layout-bar"><i style="width:${ratio}%"></i></span>
-    <span>容错 · ${esc(loss)}</span><small>${esc(note)}</small></span></label>`
+    <small>容错 · ${esc(loss)}</small></span></label>`
   }).join('')
   const radios=[...choices.querySelectorAll('input')]
   const prev=radios.find(r=>r.value===fd.get('level'))
   if(options.length)(prev||radios[0]).checked=true
+  const describe=()=>{
+   const level=radios.find(r=>r.checked)?.value
+   $('[data-explain]',form).textContent=level?advice[level][1]+(level==='10'?' 使用 Linux MD 的两副本 near 布局。':''):''
+  }
+  choices.onchange=describe
+  describe()
   go.disabled=!options.length
   $('[data-volume-field]',form).hidden=!options.length
   form.elements.namedItem('name').disabled=!options.length
@@ -55,14 +65,15 @@ function layoutOptions(form,pick,layouts){
  form.onchange=ev=>{if(ev.target.name==='disks')load()}
  load()
 }
-async function createPool({disks=[],layouts={}},reload){
+async function createPool({disks=[],layouts={}},reload,selected=[]){
  const pick=disks.filter(d=>!d.blocked)
- if(!pick.length)return view('可用磁盘不足',hint('需要未占用的空白盘或已正常释放的成员盘。旧盘请先在「存储池」中扫描并接管。卸载只暂停访问，销毁后方可重建。','warning'))
+ if(!pick.length)return view('可用磁盘不足',hint('可先扫描已有池保留数据，或在离线池中选择「格式化与复用」。未登记的闲置盘可在「物理磁盘」中复用。','warning'))
  const plan=await dialog('新建存储池',`<div class="stack compact">
   <div class="space-between"><h3>1　选择成员磁盘</h3><small data-count></small></div>
-  <div class="checklist">${pick.map(d=>check(`${d.name} · ${bytes(d.size)} · ${d.serial||d.wwn}${d.reusable?" · 复用已释放盘":""}`,'disks',false,d.name)).join('')}</div>
+  <div class="checklist">${pick.map(d=>check(`${d.name} · ${bytes(d.size)} · ${d.serial||d.wwn}${d.reusable?" · 复用已释放盘":""}`,'disks',selected.includes(d.name),d.name)).join('')}</div>
   <h3>2　选择存储类型</h3>
   <div data-layouts class="layout-grid"></div>
+  <div data-explain aria-live="polite"></div>
   <small class="raid-label" role="status"></small>
   <div data-volume-field hidden>${field('3　卷名','name','','text','disabled placeholder="例如 archive" required pattern="[a-z][a-z0-9_]{0,14}"')}</div>
   </div>${hint('多盘要求容量、逻辑扇区一致。预览会再次核对签名、占用和设备身份，不会写入磁盘。')}`,{
@@ -108,6 +119,71 @@ async function discoverPools(reload){
    return hostAction({op:'adopt',name:v.name,token:v.token})
   }})
  if(ok){await sync();await reload();notice('存储池已接管并挂载')}
+}
+async function detachPool(name,force,reload){
+ let request={op:'unmount',name}
+ if(force){
+  const ok=await dialog('检查强制卸载 · '+name,hint('将中止此池正在进行的网页传输、复制和预览，并丢弃尚未完成的上传分块。存储工具、共享、虚拟机或外部进程仍占用时，系统会拒绝卸载。','warning'),{ok:'检查占用并继续',danger:true})
+  if(!ok)return
+  const {plan,text}=await hostAction({op:'force-unmount-plan',name})
+  request={op:'force-unmount',name,token:plan.token,confirm:plan.phrase}
+  const result=await dialog('再次确认强制卸载 · '+name,
+   hint(text+' 此池所有用户的未完成分块都会丢弃。即使最终被内核阻止卸载，已中止的传输也无法恢复。','danger')+
+   `<p>请在两分钟内输入 <strong class="mono selectable">${esc(plan.phrase)}</strong></p>`+
+   field('确认短语','confirm','','text','required autocomplete="off"')+
+   check('确认中止传输并丢弃未完成的上传','agree',false,'yes','required'),
+   {ok:'中止传输并卸载',danger:true,progress:'正在等待传输退出…',submit:x=>{
+    if(x.confirm!==plan.phrase)throw Error('确认短语不匹配')
+    return hostAction(request)
+   }})
+  if(!result)return
+ }else{
+  const ok=await dialog('卸载存储池 · '+name,hint('保留所有数据和权限设置，暂停访问直到手动挂载。请先关闭该池中的文件和服务，并在同步状态完成或取消上传。'),{ok:'卸载',submit:()=>hostAction(request)})
+  if(!ok)return
+ }
+ await sync();await reload();notice('存储池已卸载')
+}
+async function reclaimPool(name,inventory,reload,single){
+ const pool=inventory.volumes?.find(p=>p.name===name)
+ const rows=pool?memberInfo(pool,inventory.arrays,inventory.members).rows:[]
+ const picks=(inventory.disks||[]).filter(d=>pool?rows.some(r=>r.current===d.name):d.resettable)
+ if(!picks.length)throw Error('没有能核对原始硬件标识的离线盘')
+ const result=await dialog(name?'格式化与复用 · '+name:'复用闲置磁盘',
+  warningDemo()+hint(name?'原池的登记将撤销，不需要挂载或修复。即使只清理部分成员也可能丢失整池数据。未选磁盘不写入，缺失成员不会被替换。':'请先检查备份。未登记的阵列需要选择全部当前成员。','danger')+
+  `<div class="checklist">${picks.map(d=>check(d.name+' · '+bytes(d.size)+' · '+(d.serial||d.wwn)+' · '+(d.fstype||'待检查'),'disks',single===d.name,d.name)).join('')}</div>`+
+  (rows.some(r=>!r.current)?hint('有离线或身份异常的成员，无法选择。','warning'):'')+
+  check('释放后继续创建新池，单盘可选 ext4 或 ZFS 格式化','create',true)+
+  hint('第一步只检查占用和签名。确认清理后可在新建存储池时选择文件系统。清理签名不能安全擦除旧数据。'),
+  {ok:'检查磁盘',progress:'核验身份与占用…',submit:async(x,fd)=>{
+   const disks=fd.getAll('disks')
+   if(!disks.length)throw Error('请至少选择一块盘')
+   const {plan}=await hostAction({op:'reclaim-plan',name,disks})
+   for(const d of plan.disks){
+    const original=picks.find(v=>v.name===d.name)
+    if(!original||['serial','wwn','device','sequence','size','sector'].some(k=>original[k]!==d[k]))throw Error('磁盘已变化，请重新扫描')
+   }
+   return {plan,disks,create:fd.has('create')}
+  }})
+ if(!result)return
+ const {plan,disks,create}=result
+ const ok=await dialog('确认清理所选磁盘',
+  hint('文件系统、阵列或 ZFS 签名将被移除。原池可能无法再恢复。','danger')+
+  keyValues(plan.disks.map(d=>[d.name,bytes(d.size)+' · '+(d.serial||d.wwn)+' · '+(d.fstype||levelName(plan.level))]))+
+  `<p>请在两分钟内输入 <strong class="mono selectable">${esc(plan.phrase)}</strong></p>`+
+  field('确认短语','confirm','','text','required autocomplete="off"')+
+  check('已核对序列号，备份可用，确认放弃原有数据。','accept',false,'yes','required'),
+  {danger:true,pass:true,ok:'清理签名并释放',progress:'正在释放磁盘…',submit:x=>{
+   if(x.confirm!==plan.phrase)throw Error('确认短语不匹配')
+   return hostAction({op:'reclaim',name,disks,token:plan.token,confirm:x.confirm},x.password)
+  }})
+ if(!ok)return
+ await sync();await reload();notice('已释放所选磁盘')
+ if(create){
+  const now=await hostInfo('inventory')
+  const same=plan.disks.every(d=>now.disks.some(c=>d.name===c.name&&d.sequence===c.sequence&&sameDisk(d,c)&&c.reusable&&!c.blocked))
+  if(!same)throw Error('已完成清理，磁盘清单或健康状态发生变化。请重新扫描后选择')
+  return createPool(now,reload,disks)
+ }
 }
 async function removePool(name,reload,destroy=false){
  const {plan}=await hostAction({op:destroy?'destroy-plan':'delete-plan',name})
@@ -162,10 +238,13 @@ function poolCard(v,inventory={}){
  <div class="line">${tile(local?'files':'storage',39)}<div class="stack-info grow"><strong>${local?'本地存储':esc(v.name)}</strong><small>${esc(status)}</small></div>${pill(health,v.stage==='offline'?'gray':initializing?'blue':!v.mounted||issue||a?.degraded>0?'red':local||health==='已挂载'?'green':'orange')}</div>
  ${issue?hint(issue,'danger'):initializing?hint('同步完成后将自动核验成员和文件系统，再开放文件访问。'):v.stage==='offline'?hint('已保留数据和登记信息，重启后仍保持卸载。'):usage?`<div><div class="space-between"><small>已用 ${usage.used} / ${usage.total}</small><b>${usage.percent}%</b></div><div class="meter ${local?'violet':''}"><i style="width:${usage.percent}%"></i></div></div>`:hint('状态 '+v.stage+'。存储池和文件系统身份核验通过后才能挂载。','warning')}
  <div class="space-between"><small>${local?'独立于托管存储池':esc(summary)}</small>${v.mounted&&vol&&!v.protection?action('打开','folder','folder','compact',attrs)+(!local&&!syncing?action('卸载','unmount','disk','compact',attrs):''):action(v.protection?'核验并恢复':'挂载','mount','disk','compact',attrs+(canMount?'':' disabled'))}</div>
+ ${!local&&!(v.active||v.mounted)&&!syncing?action('格式化与复用','reclaim','disk','compact danger',attrs):''}
+ ${!local&&v.active&&!v.mounted&&!syncing?action('卸载写保护挂载','unmount','disk','compact',attrs):''}
  ${!initializing&&a?.degraded>0?hint('有 '+a.degraded+' 个成员异常。请优先检查独立备份与原始成员序列号。','danger'):''}
  ${syncing?syncProgress(a):''}
  </div>${local?'':poolMembers(rows,inventory)}
  ${local?'':`<details><summary>卷身份与状态</summary>${keyValues(details)}
+ ${(v.mounted||v.active)&&!syncing?action('强制卸载','forceDetach','disk','compact danger',attrs):''}
  ${v.mounted&&!issue&&!syncing&&canMount?action('删除空存储池','removePool','trash','compact danger',attrs)+action('销毁存储池及文件','destroyPool','trash','compact danger',attrs):''}</details>`}
  </article>`
 }
@@ -298,7 +377,7 @@ export async function storage(w,params={}){
    `<div class="stack">${pools}${other}${sys?poolCard({...sys,mounted:true}):''}</div>`+zfsSetup(f)
   if(tab==='disks')content=title('物理磁盘',`${disks.length} 块整盘 · ${free} 块可预检`,action('健康与扫描','tab','activity','compact','data-tab="health"'))+`${disks.length?`<div class="table-wrap adapt"><table><thead><tr><th>设备</th><th>容量</th><th>健康 / 温度</th><th>使用状态</th><th></th></tr></thead><tbody>${disks.map((v,i)=>`<tr data-i="${i}"><td><div class="line">${icon('disk',22)}<div class="stack-info"><strong>${esc(v.name)}${v.model?" · "+esc(v.model):""}</strong><small>${esc(v.serial||v.wwn||'无稳定标识')}</small></div></div></td>
     <td data-label="容量">${bytes(v.size)}</td><td data-label="健康">${readingBadge(reading(h,v))}</td><td data-label="使用状态">${v.blocked?badge(v.blocked,'gray'):badge(v.reusable?'已释放 · 可复用':'可检查','green')}</td>
-    <td class="actions"><div class="toolbar">${action('详情','diskInfo','info','compact')}${f.smart?tool('activity','SMART 完整报告（可能唤醒设备）','smart'):''}</div></td></tr>`).join('')}</tbody></table></div>`:empty('未找到整盘','disk')}
+    <td class="actions"><div class="toolbar">${action('详情','diskInfo','info','compact')}${v.resettable?action('复用','resetDisk','disk','compact'):''}${f.smart?tool('activity','SMART 完整报告（可能唤醒设备）','smart'):''}</div></td></tr>`).join('')}</tbody></table></div>`:empty('未找到整盘','disk')}
    <small>容量按 1024 进位。仅使用身份可核实的空白整盘或由本机释放并通过复检的磁盘。${f.raid?'':'未就绪的 RAID 需检查 mdadm 及 ext4 工具。'}</small>`
   if(tab==='health')content=scanPage(inventory,desc,controls)
   if(tab==='maintenance')content=maintenancePage(inventory)
@@ -321,12 +400,8 @@ export async function storage(w,params={}){
   if(act==='maintain'||act==='repair')return maintain(inventory,b.dataset.volume,act==='repair',load)
   if(act==='discover')return discoverPools(load)
   if(act==='destroyPool')return removePool(b.dataset.volume,load,true)
-  if(act==='unmount'){
-   const name=b.dataset.volume
-   const ok=await dialog('卸载存储池 · '+name,hint('保留所有数据和权限设置，暂停访问直到手动挂载。请先关闭该池中的文件和服务。'),{ok:'卸载',submit:()=>hostAction({op:'unmount',name})})
-   if(ok){await sync();await load();notice('存储池已卸载')}
-   return
-  }
+  if(act==='unmount'||act==='forceDetach')return detachPool(b.dataset.volume,act==='forceDetach',load)
+  if(act==='reclaim')return reclaimPool(b.dataset.volume,inventory,load)
   if(act==='create')return createPool(inventory,load)
   if(act==='zfsJournal')return openApp('events',{tab:'journal',unit:'zfs-load-module.service'})
   if(act==='zfsHistory')return openApp('events',{tab:'maintenance'})
@@ -346,6 +421,7 @@ export async function storage(w,params={}){
    return
   }
   const d=inventory.disks[Number(b.closest('[data-i]').dataset.i)]
+  if(act==='resetDisk')return reclaimPool('',inventory,load,d.name)
   if(act==='diskTest')return diskTest(d,inventory.diskControls[d.name])
   if(act==='standby')return setStandby(d,inventory.diskControls[d.name],load)
   if(act==='diskInfo'){
@@ -363,7 +439,7 @@ export async function storage(w,params={}){
  w.refresh=()=>load()
  w.repeat(async()=>{
   const busy=inventory?.health?.running||Object.values(inventory?.maintenance||{}).some(m=>m.scan?.includes('in progress'))||inventory?.volumes?.some(v=>v.stage==='syncing')||inventory?.arrays?.some(a=>a.sync&&a.sync!=='idle')
-  if(!inventory||polling||performance.now()-lastCheck<(busy?2500:14500)||$('dialog[open]'))return
+  if(!inventory||polling||performance.now()-lastCheck<(busy?2500:14500)||w.layers.length)return
   polling=true
   try{await load(true)}finally{polling=false}
  },3000)

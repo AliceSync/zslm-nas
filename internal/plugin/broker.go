@@ -35,6 +35,7 @@ type Item struct {
 	Note     string    `json:"note"`
 }
 type Report struct {
+	Epoch      uint64     `json:"epoch"`
 	Scan       string     `json:"scan,omitempty"`
 	ComparedTo *time.Time `json:"comparedTo,omitempty"`
 	Missing    int        `json:"missing,omitempty"`
@@ -48,6 +49,7 @@ type Report struct {
 	Items      []Item     `json:"items,omitempty"`
 }
 type Status struct {
+	Token     string      `json:"token"`
 	ID        string      `json:"id"`
 	Installed bool        `json:"installed"`
 	Grant     model.Grant `json:"grant"`
@@ -130,15 +132,31 @@ func New(dir string, fs *vault.FS, store *model.Store, api host.API, demo bool, 
 }
 func (b *Broker) file(id string) string { return filepath.Join(b.dir, id+".json") }
 
+func grantToken(g model.Grant) string {
+	return secure.Digest(fmt.Sprintf("%s/%d/%t", g.Generation, g.Epoch, g.Enabled))
+}
+func validReport(g model.Grant, r *Report) bool {
+	return g.Enabled && r != nil && r.Generation == g.Generation && r.Epoch == g.Epoch
+}
+
 func (b *Broker) Status() []Status {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	out := []Status{}
 	for _, id := range IDs {
 		st := b.state[id]
-		g, ok := b.store.Snapshot().Plugins[id]
-		s := Status{ID: id, Installed: ok, Grant: g, Status: "disabled", Error: st.err, Next: st.next}
-		if st.last != nil && st.last.Generation == g.Generation {
+		snapshot := b.store.Snapshot()
+		g, ok := snapshot.Plugins[id]
+		s := Status{Token: grantToken(g), ID: id, Installed: ok, Grant: g, Status: "disabled", Error: st.err, Next: st.next}
+		if ok {
+			if err := snapshot.CheckGrant(id, g); err != nil {
+				s.Status = "disabled"
+				s.Error = err.Error()
+				out = append(out, s)
+				continue
+			}
+		}
+		if validReport(g, st.last) {
 			last := *st.last
 			last.Items = nil
 			s.Last = &last
@@ -163,7 +181,9 @@ func (b *Broker) Report(id string) (Report, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	st := b.state[id]
-	if st == nil || st.last == nil || st.last.Generation != b.store.Snapshot().Plugins[id].Generation {
+	snapshot := b.store.Snapshot()
+	g := snapshot.Plugins[id]
+	if st == nil || !validReport(g, st.last) || snapshot.CheckGrant(id, g) != nil {
 		return Report{}, os.ErrNotExist
 	}
 	return *st.last, nil
@@ -178,7 +198,8 @@ func (b *Broker) unit(ctx context.Context, id, action string) error {
 }
 func (b *Broker) Restore(ctx context.Context) {
 	for _, id := range IDs {
-		if b.store.Snapshot().Plugins[id].Enabled {
+		snap := b.store.Snapshot()
+		if g := snap.Plugins[id]; g.Enabled && snap.CheckGrant(id, g) == nil {
 			if e := b.unit(ctx, id, "start"); e != nil {
 				b.fail(id, nil, e)
 			}
@@ -189,19 +210,29 @@ func (b *Broker) Restore(ctx context.Context) {
 // Configure revokes the previous generation before it talks to systemd.
 // A delayed worker cannot publish results after a change in its grants.
 func (b *Broker) Configure(ctx context.Context, id, action string, g model.Grant) error {
+	return b.ConfigureReviewed(ctx, id, action, g, grantToken(b.store.Snapshot().Plugins[id]))
+}
+func (b *Broker) ConfigureReviewed(ctx context.Context, id, action string, g model.Grant, token string) error {
 	if !model.Plugin(id) {
-		return errors.New("插件不在本机目录中")
+		return errors.New("该应用不可用")
 	}
 	b.configure.Lock()
 	defer b.configure.Unlock()
-	prior, exists := b.store.Snapshot().Plugins[id]
+	snapshot := b.store.Snapshot()
+	prior, exists := snapshot.Plugins[id]
+	if token != grantToken(prior) {
+		return errors.New("应用权限已更新，请刷新后重试")
+	}
 	if !exists && action != "save" {
-		return errors.New("请先配置插件授权")
+		return errors.New("请先配置应用权限")
 	}
 	switch action {
 	case "run":
+		if err := snapshot.CheckGrant(id, prior); err != nil {
+			return err
+		}
 		if !prior.Enabled {
-			return errors.New("请先启用插件")
+			return errors.New("请先启用应用")
 		}
 		b.mu.Lock()
 		if b.state[id].blocked {
@@ -218,6 +249,8 @@ func (b *Broker) Configure(ctx context.Context, id, action string, g model.Grant
 		return b.unit(ctx, id, "start")
 	case "save":
 		g.Generation = secure.Random(16)
+		g.Epoch = 1
+		g.Exclude = slices.Clone(g.Exclude)
 	case "start", "stop", "remove":
 		g = prior
 		g.Enabled = action == "start"
@@ -226,12 +259,31 @@ func (b *Broker) Configure(ctx context.Context, id, action string, g model.Grant
 	}
 	var paths []string
 	if action == "save" || action == "start" {
+		if err := snapshot.CheckGrant(id, g); err != nil {
+			return err
+		}
 		paths = append(paths, g.Source)
+		if action == "save" {
+			for _, dir := range g.Exclude {
+				if !snapshot.Can("personal:"+g.User, dir, model.Browse) {
+					return errors.New("请选择授权用户可见的排除目录")
+				}
+				paths = append(paths, dir)
+			}
+		}
 		if g.Output != "" {
 			paths = append(paths, g.Output)
 		}
 	}
 	e := b.fs.Policy(paths, true, func(s *model.State) error {
+		if token != grantToken(s.Plugins[id]) {
+			return errors.New("授权用户或目录权限已改变，请刷新")
+		}
+		if action == "start" || action == "save" {
+			if err := s.CheckGrant(id, g); err != nil {
+				return err
+			}
+		}
 		if action == "remove" {
 			delete(s.Plugins, id)
 		} else {
@@ -369,13 +421,16 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (b *Broker) valid(id string, j *run) bool {
 	snapshot := b.store.Snapshot()
 	g := snapshot.Plugins[id]
-	return !j.revoked.Load() && !j.watch.Changed() && g.Enabled && g.Generation == j.grant.Generation && (snapshot == j.policy || slices.Equal(j.policy.Rules, snapshot.Rules)) && time.Now().Before(j.until)
+	return !j.revoked.Load() && !j.watch.Changed() && g.Enabled &&
+		g.Generation == j.grant.Generation && g.Epoch == j.grant.Epoch && time.Now().Before(j.until) &&
+		(j.policy == snapshot || snapshot.CheckGrant(id, g) == nil)
 }
 
 func (b *Broker) assign(w http.ResponseWriter, r *http.Request, id string) {
 	b.mu.Lock()
 	st := b.state[id]
-	g := b.store.Snapshot().Plugins[id]
+	snapshot := b.store.Snapshot()
+	g := snapshot.Plugins[id]
 	now := time.Now()
 	st.seen = now
 	if st.job != nil && !b.valid(id, st.job) {
@@ -387,12 +442,12 @@ func (b *Broker) assign(w http.ResponseWriter, r *http.Request, id string) {
 			st.next = now.Add(time.Duration(g.Interval) * time.Minute)
 		}
 	}
-	if !g.Enabled || st.blocked || st.job != nil || !st.due && (st.next.IsZero() || now.Before(st.next)) {
+	if !g.Enabled || snapshot.CheckGrant(id, g) != nil || st.blocked || st.job != nil || !st.due && (st.next.IsZero() || now.Before(st.next)) {
 		b.mu.Unlock()
 		w.WriteHeader(204)
 		return
 	}
-	job := &run{watch: b.fs.Watch(g.Source), base: st.base, policy: b.store.Snapshot(), token: secure.Random(24), grant: g, until: now.Add(30 * time.Minute)}
+	job := &run{watch: b.fs.Watch(g.Source), base: st.base, policy: snapshot, token: secure.Random(24), grant: g, until: now.Add(30 * time.Minute)}
 	st.job = job
 	st.due = false
 	st.err = ""
@@ -442,9 +497,9 @@ func (b *Broker) finish(ctx context.Context, id string, j *run, r io.Reader) err
 		return errors.New("输入文件已改变、权限被撤销或报告不完整")
 	}
 	now := time.Now().UTC()
-	report := Report{Scan: secure.Random(16), ID: id, Generation: j.grant.Generation, Time: now, Count: len(j.files)}
+	report := Report{Epoch: j.grant.Epoch, Scan: secure.Random(16), ID: id, Generation: j.grant.Generation, Time: now, Count: len(j.files)}
 	for i, v := range j.files {
-		if !b.store.Snapshot().Can("plugin:"+id, v.Path, model.Browse) {
+		if !b.store.Snapshot().Can("plugin:"+id, v.Path, model.SourceRights(id)) {
 			return os.ErrPermission
 		}
 		hash, note := data.Hashes[i], data.Notes[i]
@@ -465,7 +520,7 @@ func (b *Broker) finish(ctx context.Context, id string, j *run, r io.Reader) err
 		}
 		report.Items = append(report.Items, Item{Path: v.Path, Size: v.Size, Modified: v.Modified, Hash: hash, Note: note})
 	}
-	if !b.valid(id, j) {
+	if !b.valid(id, j) || b.store.Snapshot().CheckGrant(id, j.grant) != nil {
 		return os.ErrPermission
 	}
 	var ref *baseline
@@ -515,4 +570,37 @@ func (b *Broker) finish(ctx context.Context, id string, j *run, r io.Reader) err
 		b.audit(id, fmt.Sprintf("已扫描 %d 个文件", report.Count), true)
 	}
 	return nil
+}
+
+// Reconcile closes any revoked task immediately after the policy transaction.
+// The immutable grant was already invalidated before the systemd call, so a
+// delayed or lost unit response never extends access to the vault.
+func (b *Broker) Reconcile(ctx context.Context, prev *model.State) {
+	b.configure.Lock()
+	defer b.configure.Unlock()
+	current := b.store.Snapshot()
+	for _, id := range IDs {
+		before, after := prev.Plugins[id], current.Plugins[id]
+		if before.Generation != after.Generation || before.Epoch == after.Epoch {
+			continue
+		}
+		b.mu.Lock()
+		st := b.state[id]
+		if j := st.job; j != nil && j.grant.Epoch != after.Epoch {
+			j.revoked.Store(true)
+			j.watch.Close()
+			st.job = nil
+			st.err = "授权范围已更改，原任务已停止"
+		}
+		if !after.Enabled {
+			st.due = false
+			st.next = time.Time{}
+		}
+		b.mu.Unlock()
+		if before.Enabled && !after.Enabled {
+			if err := b.unit(ctx, id, "stop"); err != nil {
+				b.fail(id, nil, err)
+			}
+		}
+	}
 }

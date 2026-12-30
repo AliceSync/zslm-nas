@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -22,21 +21,25 @@ import (
 )
 
 type Demo struct {
-	vmNet       VMNetwork
-	exports     map[string]bool
-	sftpEnabled bool
-	standby     map[string]StandbyPolicy
-	health      HealthReport
-	system      appliance.Demo
-	mu          sync.Mutex
-	base        string
-	plans       planner
-	removals    removals
-	disks       []Disk
-	arrays      []Array
-	volumes     []Volume
-	units       []Service
-	vms         []VM
+	ups            *UPSStatus
+	linkDemo       *Interfaces
+	firewallPolicy FirewallPolicy
+	customNets     map[string]VMNetwork
+	vmNet          VMNetwork
+	exports        map[string]bool
+	sftpEnabled    bool
+	standby        map[string]StandbyPolicy
+	health         HealthReport
+	system         appliance.Demo
+	mu             sync.Mutex
+	base           string
+	plans          planner
+	removals       removals
+	disks          []Disk
+	arrays         []Array
+	volumes        []Volume
+	units          []Service
+	vms            []VM
 }
 
 func NewDemo(base string) *Demo {
@@ -44,6 +47,7 @@ func NewDemo(base string) *Demo {
 	for i, name := range []string{"sda", "sdb", "sdc", "sdd", "sde", "sdf"} {
 		disk := Disk{ATA: true, Rotational: true, Name: name, Model: "ZSLM Archive 4T", Bus: "sata", Size: 4000787030016, Device: fmt.Sprintf("8:%d", 16*i), Sequence: fmt.Sprint(i + 1), Serial: fmt.Sprintf("DEMO-4028-%02d", i+1), Sector: 512}
 		if i < 2 {
+			disk.reclaimKind = "whole"
 			disk.Blocked = "已加入演示阵列"
 			disk.FSType = "linux_raid_member"
 		}
@@ -58,7 +62,8 @@ func NewDemo(base string) *Demo {
 	d.units[2].Active = "inactive"
 	d.units[2].Enabled = "disabled"
 	guest, _, _ := (VM{Engine: "qemu", State: "shut off"}).configure(VM{Name: "debian-lab", CPUs: 2, Memory: 2048, Disks: []VMDisk{{Size: 32}}, Tablet: true}, true)
-	d.vmNet = VMNetwork{UUID: newID(), Bridge: "virbr0", Subnet: "192.168.122.0/24", Token: newID()}
+	d.customNets = map[string]VMNetwork{}
+	d.vmNet = VMNetwork{Name: "default", Mode: "nat", Gateway: "192.168.122.1", Start: "192.168.122.2", End: "192.168.122.254", UUID: newID(), Bridge: "virbr0", Subnet: "192.168.122.0/24", Token: newID()}
 	d.vms = []VM{guest}
 	return d
 }
@@ -66,14 +71,14 @@ func NewDemo(base string) *Demo {
 func (d *Demo) Do(ctx context.Context, r Request) (Reply, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if slices.Contains([]string{"unmount", "delete", "delete-plan", "destroy", "destroy-plan"}, r.Op) {
+	if slices.Contains([]string{"unmount", "unmount-check", "reclaim", "reclaim-plan", "delete", "delete-plan", "destroy", "destroy-plan"}, r.Op) {
 		for _, v := range d.vms {
 			if e := guestUses(v, r.Name); e != nil {
 				return Reply{}, e
 			}
 		}
 	}
-	f := &Features{Single: true, ZFS: true, ZFSTools: true, ZFSModule: true, RAID: true, SMART: true, Libvirt: true}
+	f := &Features{Single: true, ZFS: true, ZFSTools: true, ZFSModule: true, RAID: true, SMART: true, Libvirt: true, UEFI: true}
 	switch r.Op {
 	case "exports":
 		if !model.NativeShare(r.Name) {
@@ -251,7 +256,7 @@ func (d *Demo) Do(ctx context.Context, r Request) (Reply, error) {
 		return Reply{}, nil
 	case "discover":
 		return Reply{}, nil
-	case "mount", "unmount":
+	case "mount", "unmount", "unmount-check":
 		i := slices.IndexFunc(d.volumes, func(v Volume) bool { return v.Name == r.Name })
 		if i < 0 || !volumeName.MatchString(r.Name) || r.Name == "local" {
 			return Reply{}, errPlan
@@ -259,6 +264,12 @@ func (d *Demo) Do(ctx context.Context, r Request) (Reply, error) {
 		v := &d.volumes[i]
 		p := filepath.Join(d.base, r.Name)
 		alt := filepath.Join(d.base, ".zslmnas-offline-"+r.Name)
+		if r.Op == "unmount-check" && v.Mounted {
+			return Reply{Text: checkTag(*v, v.Disks)}, nil
+		}
+		if r.Op == "unmount" && r.Token != "" && r.Token != checkTag(*v, v.Disks) {
+			return Reply{}, errPlan
+		}
 		if r.Op == "unmount" && v.Mounted {
 			if err := os.Rename(p, alt); err != nil {
 				return Reply{}, err
@@ -271,6 +282,43 @@ func (d *Demo) Do(ctx context.Context, r Request) (Reply, error) {
 			v.Mounted, v.Stage = true, "ready"
 		} else {
 			return Reply{}, errPlan
+		}
+		return Reply{}, nil
+	case "reclaim-plan", "reclaim":
+		for i := range d.disks {
+			disk := &d.disks[i]
+			if disk.Name == "nvme0n1" {
+				continue
+			}
+			disk.reclaimKind = "whole"
+			for _, a := range d.arrays {
+				if slices.Contains(a.Disks, disk.Name) {
+					disk.reclaimKind = a.Device
+				}
+			}
+		}
+		v, ds, _, e := reclaimSet(r, d.volumes, d.disks, d.arrays)
+		if e != nil {
+			return Reply{}, e
+		}
+		plan, e := d.removals.authorize(time.Now(), r, v, ds, "demo")
+		if e != nil || plan != nil {
+			return Reply{Plan: plan}, e
+		}
+		if r.Name != "" {
+			if err := os.Rename(filepath.Join(d.base, ".zslmnas-offline-"+r.Name), filepath.Join(d.base, ".zslmnas-retired-"+newID())); err != nil {
+				return Reply{}, err
+			}
+			d.volumes = slices.DeleteFunc(d.volumes, func(vol Volume) bool { return vol.Name == v.Name })
+			d.arrays = slices.DeleteFunc(d.arrays, func(a Array) bool { return a.UUID == v.UUID })
+		}
+		for i, disk := range d.disks {
+			if slices.Contains(r.Disks, disk.Name) {
+				d.disks[i].Blocked = ""
+				d.disks[i].FSType = ""
+				d.disks[i].Reusable = true
+				d.disks[i].reclaimKind = "whole"
+			}
 		}
 		return Reply{}, nil
 	case "delete-plan", "delete", "destroy-plan", "destroy":
@@ -330,24 +378,31 @@ func (d *Demo) Do(ctx context.Context, r Request) (Reply, error) {
 			}
 			return Reply{}, nil
 		}
-	case "vm-network":
-		n := d.vmNet
-		n.Ports = 0
-		for _, v := range d.vms {
-			if v.Network && v.State != "shut off" {
-				n.Ports++
-			}
+	case "ups":
+		return d.demoUPS(r)
+	case "interfaces":
+		return d.demoInterfaces(r)
+	case "firewall":
+		if d.firewallPolicy.Default == "" {
+			d.firewallPolicy.Default = "drop"
 		}
-		if r.Action != "" {
-			next, _, err := n.change(r)
-			if err != nil {
+		if r.Action == "save" {
+			if r.Firewall == nil || r.Token != revisionOf(d.firewallPolicy) {
+				return Reply{}, errPlan
+			}
+			if _, err := r.Firewall.batch([]int{443}); err != nil {
 				return Reply{}, err
 			}
-			next.Token = newID()
-			d.vmNet = next
-			n = next
+			d.firewallPolicy = *r.Firewall
+			d.firewallPolicy.Rules = slices.Clone(r.Firewall.Rules)
+		} else if r.Action != "" && r.Action != "sync" {
+			return Reply{}, os.ErrInvalid
 		}
-		return Reply{VMNetwork: &n}, nil
+		return Reply{Firewall: &FirewallStatus{FirewallPolicy: d.firewallPolicy, Available: true, Protected: []int{22, 80, 443}, Active: d.firewallPolicy.Enabled, Token: revisionOf(d.firewallPolicy)}}, nil
+	case "vm-networks":
+		return Reply{VMNets: d.demoNetworks()}, nil
+	case "vm-network":
+		return d.demoNetwork(r)
 	case "vms":
 		return Reply{VMs: slices.Clone(d.vms), Features: f}, nil
 	case "vm":
@@ -360,8 +415,8 @@ func (d *Demo) Do(ctx context.Context, r Request) (Reply, error) {
 			}
 			switch r.Action {
 			case "start", "reboot":
-				if v.Network && !d.vmNet.Active {
-					return Reply{}, errors.New("请先启动虚拟网络")
+				if err := d.demoStorage(v); err != nil {
+					return Reply{}, err
 				}
 				d.vms[i].State = "running"
 			case "shutdown", "destroy":
@@ -404,8 +459,21 @@ func (d *Demo) Do(ctx context.Context, r Request) (Reply, error) {
 	return Reply{}, errors.New("演示模式不支持此操作")
 }
 func (d *Demo) demoStorage(v VM) error {
-	if v.Network && !d.vmNet.Active {
-		return errors.New("请先启动虚拟网络")
+	if v.Network {
+		list := d.demoNetworks()
+		for _, a := range v.adapters() {
+			switch a.Source {
+			case "passt":
+				if err := checkPortBindings(v, list.Addresses, 443, d.vms); err != nil {
+					return err
+				}
+			case "bridge:br0":
+			default:
+				if !slices.ContainsFunc(list.Items, func(n VMNetwork) bool { return n.Name == a.networkName() && n.Active }) {
+					return errors.New("请先启动虚拟网络")
+				}
+			}
+		}
 	}
 	for _, disk := range v.Disks {
 		if disk.Pool != "local" && !slices.ContainsFunc(d.volumes, func(p Volume) bool { return p.Mounted && p.Name == disk.Pool }) {
@@ -435,7 +503,7 @@ func (d *Demo) Install(_ context.Context, v VM, iso io.Reader) error {
 		return e
 	}
 	defer os.RemoveAll(temp)
-	if v.SHA256, e = saveISO(filepath.Join(temp, "boot.iso"), iso, strings.ToLower(v.SHA256), v.ISOSize); e != nil {
+	if v.SHA256, e = saveISO(filepath.Join(temp, "boot.iso"), iso, v.ISOSize); e != nil {
 		return e
 	}
 	v.Engine = "qemu"
@@ -446,4 +514,146 @@ func (d *Demo) Install(_ context.Context, v VM, iso io.Reader) error {
 }
 func (d *Demo) Console(context.Context, string) (net.Conn, error) {
 	return nil, errors.New("演示模式不连接虚拟机，仅正式安装支持控制台")
+}
+
+func (d *Demo) demoNetworks() *VMNetworkList {
+	list := &VMNetworkList{Items: []VMNetwork{d.vmNet}, Passt: true, Bridges: []string{"br0"}, Addresses: []string{"127.0.0.1", "192.168.8.16"}}
+	for _, n := range d.customNets {
+		list.Items = append(list.Items, n)
+	}
+	for i, n := range list.Items {
+		list.Items[i].Ports = 0
+		for _, v := range d.vms {
+			for _, a := range v.adapters() {
+				if (a.Source == "default" || a.Source == "vnet:"+n.Name) && a.networkName() == n.Name && v.State != "shut off" {
+					list.Items[i].Ports++
+				}
+			}
+		}
+	}
+	return list
+}
+func (d *Demo) demoNetwork(r Request) (Reply, error) {
+	if r.Name == "" {
+		r.Name = "default"
+	}
+	list := d.demoNetworks()
+	i := slices.IndexFunc(list.Items, func(n VMNetwork) bool { return n.Name == r.Name })
+	if r.Action == "create" {
+		if i >= 0 || r.Network == nil || len(d.customNets) >= maxSubnets {
+			return Reply{}, errVMNetwork
+		}
+		n, err := r.Network.network(r.Name, newID())
+		if err != nil {
+			return Reply{}, err
+		}
+		if err = validateSubnetSet(n, list.Items, nil); err != nil {
+			return Reply{}, err
+		}
+		n.Token = newID()
+		d.customNets[r.Name] = n
+		return Reply{VMNetwork: &n}, nil
+	}
+	if i < 0 {
+		return Reply{}, errVMNetwork
+	}
+	n := list.Items[i]
+	if r.Action == "" {
+		return Reply{VMNetwork: &n}, nil
+	}
+	if r.Token != n.Token {
+		return Reply{}, errPlan
+	}
+	switch r.Action {
+	case "delete", "edit":
+		if n.Name == "default" || n.Active || n.Ports != 0 {
+			return Reply{}, errors.New("请先停止自建网络")
+		}
+		if r.Action == "delete" {
+			if n.Autostart {
+				return Reply{}, errVMNetwork
+			}
+			for _, v := range d.vms {
+				for _, a := range v.adapters() {
+					if a.Source == "vnet:"+n.Name {
+						return Reply{}, errors.New("仍有虚拟机使用此网络")
+					}
+				}
+			}
+			delete(d.customNets, n.Name)
+			return Reply{}, nil
+		}
+		if r.Network == nil {
+			return Reply{}, errVMNetwork
+		}
+		next, err := r.Network.network(r.Name, n.UUID)
+		if err != nil {
+			return Reply{}, err
+		}
+		if err = validateSubnetSet(next, list.Items, nil); err != nil {
+			return Reply{}, err
+		}
+		next.Autostart = n.Autostart
+		n = next
+	default:
+		next, _, err := n.change(r)
+		if err != nil {
+			return Reply{}, err
+		}
+		n = next
+	}
+	n.Token = newID()
+	if n.Name == "default" {
+		d.vmNet = n
+	} else {
+		d.customNets[n.Name] = n
+	}
+	return Reply{VMNetwork: &n}, nil
+}
+
+func (d *Demo) demoInterfaces(r Request) (Reply, error) {
+	if d.linkDemo == nil {
+		d.linkDemo = &Interfaces{Items: []InterfaceStatus{
+			{Name: "enp1s0", MAC: "02:00:00:00:08:16", MTU: 1500, Up: true, Speed: 2500, Driver: "igc", Addresses: []string{"192.168.8.16/24"}, Gateway: "192.168.8.1", Config: LinkConfig{Mode: "dhcp", IPv6: true}, Token: newID()},
+			{Name: "enp2s0", MAC: "02:00:00:00:08:17", MTU: 1500, Driver: "igc", Config: LinkConfig{Mode: "dhcp", IPv6: true}, Token: newID()},
+		}}
+	}
+	list := d.linkDemo
+	t := list.Trial
+	if t != nil && t.Until.Before(time.Now()) {
+		list.Trial = nil
+		t = nil
+		list.Warning = "网卡试用超时，已还原"
+	}
+	if r.Action == "" {
+		return Reply{Interfaces: list}, nil
+	}
+	idx := slices.IndexFunc(list.Items, func(l InterfaceStatus) bool { return l.Name == r.Name })
+	if idx < 0 {
+		return Reply{}, errPlan
+	}
+	link := &list.Items[idx]
+	if r.Action == "try" && t == nil && r.Token == link.Token && r.Link != nil {
+		if err := r.Link.validate(); err != nil {
+			return Reply{}, err
+		}
+		list.Trial = &LinkTrial{Name: link.Name, MAC: link.MAC, Config: *r.Link, Ready: true, Until: time.Now().Add(trialLifetime), ID: newID()}
+		list.Warning = ""
+	} else if t != nil && t.ID == r.Token && t.Name == r.Name && (r.Action == "restore" || r.Action == "keep") {
+		if r.Action == "keep" {
+			link.Config = t.Config
+			link.Token = newID()
+			link.Gateway = t.Config.Gateway
+			if t.Config.Mode == "static" {
+				link.Addresses = []string{t.Config.Address}
+			} else {
+				link.Gateway = "192.168.8.1"
+				link.Addresses = []string{"192.168.8.16/24"}
+			}
+		}
+		list.Trial = nil
+	} else {
+		return Reply{}, errPlan
+	}
+	return Reply{Interfaces: list}, nil
 }

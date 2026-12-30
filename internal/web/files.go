@@ -22,6 +22,11 @@ var safeTypes = map[string]string{
 // Always serve arbitrary files as attachments. Only inert media types may be
 // embedded. In particular HTML, XML, SVG and scripts never run in this origin.
 func (s *Server) content(w http.ResponseWriter, r *http.Request, who, p string, inline bool, authorize func() bool) error {
+	r, leave, e := s.ioGate.enter(w, r, p)
+	if e != nil {
+		return e
+	}
+	defer leave()
 	f, v, e := s.files.Read(who, p)
 	if e != nil {
 		return e
@@ -94,6 +99,11 @@ func (s *Server) fileAPI(w http.ResponseWriter, r *http.Request, a session) (any
 	case "/api/content":
 		return nil, s.content(w, r, who, p, q.Get("inline") == "1", s.sessionFlow(a))
 	case "/api/archive":
+		r, leave, err := s.ioGate.enter(w, r, p)
+		if err != nil {
+			return nil, err
+		}
+		defer leave()
 		v, e := s.files.Stat(who, p)
 		if e != nil {
 			return nil, e
@@ -152,6 +162,11 @@ func (s *Server) fileAPI(w http.ResponseWriter, r *http.Request, a session) (any
 		if r.ContentLength > vault.MaxFile {
 			return nil, vault.ErrLimit
 		}
+		r, leave, err := s.ioGate.enter(w, r, p)
+		if err != nil {
+			return nil, err
+		}
+		defer leave()
 		authorize := s.sessionFlow(a)
 		tag := q.Get("etag")
 		opts := vault.WriteOptions{ETag: tag, SHA256: q.Get("sha256"), Authorize: authorize}
@@ -184,6 +199,11 @@ func (s *Server) fileAPI(w http.ResponseWriter, r *http.Request, a session) (any
 		e = s.files.MoveIf(who, in.Path, in.To, in.ETag)
 		target += " → " + in.To
 	case "copy":
+		r, leave, err := s.ioGate.enter(w, r, in.Path, in.To)
+		if err != nil {
+			return nil, err
+		}
+		defer leave()
 		e = s.files.CopyIf(r.Context(), who, in.Path, in.To, in.ETag, s.sessionFlow(a))
 		target += " → " + in.To
 	case "trash":
@@ -197,8 +217,7 @@ func (s *Server) fileAPI(w http.ResponseWriter, r *http.Request, a session) (any
 				return nil, err
 			}
 		}
-		target = in.ID
-		e = s.files.Restore(who, in.ID, in.Action == "purge")
+		target, e = s.files.RestorePath(who, in.ID, in.Action == "purge")
 	case "sha256":
 		var sum string
 		sum, e = s.files.ChecksumIf(r.Context(), who, in.Path, in.ETag)

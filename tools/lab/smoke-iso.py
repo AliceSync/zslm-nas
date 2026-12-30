@@ -94,6 +94,10 @@ def main():
     boot.add_argument("--uefi-usb", action="store_true", help="UEFI USB instead of BIOS CD")
     boot.add_argument("--uefi-cd", action="store_true", help="UEFI CD instead of BIOS CD")
     p.add_argument("--bus", choices=DISKS, default="virtio")
+    member = p.add_mutually_exclusive_group()
+    member.add_argument("--member", action="store_const", const="1", help="create a synthetic inactive whole-disk MD member")
+    member.add_argument("--partition-member", dest="member", action="store_const", const="partition",
+                        help="create a synthetic inactive MD member on partition 2")
     p.add_argument("--finish", choices=("reboot", "off"), default="reboot")
     p.add_argument("--reference", type=Path, help="trusted installer --preview directory from the same build")
     p.add_argument("--screenshots", type=Path, help="new output directory for evidence")
@@ -117,13 +121,15 @@ def main():
             subprocess.run([lab/"ui/installer", "--preview", refs], check=True)
         require(all((refs/(stage+".png")).is_file() for stage in
                     ("welcome", "network", "disk", "confirm", "finish", "failure")), "missing installer reference")
+        if args.member:
+            require((refs/"member.png").is_file(), "missing member warning reference")
         subprocess.run(["sh", "-ec", '. ./scripts/offline.sh; go build -trimpath -o "$1" ./tools/lab/framecheck',
                         "framecheck", lab/"framecheck"], check=True, cwd=ROOT)
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
         env = dict(os.environ, ZSLMNAS_VM_PORT=str(port), ZSLMNAS_VM_SSH="", ZSLMNAS_VM_DISPLAY="none",
-                   ZSLMNAS_VM_DATA="0", ZSLMNAS_VM_BUS=args.bus,
+                   ZSLMNAS_VM_DATA="0", ZSLMNAS_VM_BUS=args.bus, ZSLMNAS_VM_MD_FIXTURE=args.member or "0",
                    ZSLMNAS_VM_FIRMWARE="uefi" if args.uefi_usb or args.uefi_cd else "bios")
 
         @contextlib.contextmanager
@@ -178,13 +184,39 @@ def main():
             monitor("key", "ret")
             expect("network", 90)
             monitor("key", "ret")
+            target = vm/"disk.img"
+
+            def pristine():
+                require(target.is_file() and not target.is_symlink() and target.stat().st_nlink == 1 and
+                        target.stat().st_size == 24 * 2**30 and (vm/"storage").read_text().strip() == args.bus+" 0",
+                        "unexpected VM storage")
+                if args.member:
+                    offset = ["-O", "1048576"] if args.member == "partition" else []
+                    kind = subprocess.check_output(["blkid", "-p", *offset, "-s", "TYPE", "-o", "value", "disk.img"],
+                                                   text=True, timeout=15, cwd=vm)
+                    require(kind.strip() == "linux_raid_member", "expected an untouched inactive member")
+                else:
+                    require(target.stat().st_blocks == 0, "expected a blank disk")
+
+            if args.member:
+                expect("protected", 90)
+                pristine()
+                monitor("key", "ret")
+                expect("disk", 45)
+                monitor("key", "ret", "ret")
+                expect("member", 45)
+                # Enter defaults to Back. Enter again disables the override.
+                monitor("key", "ret", "ret")
+                expect("protected", 45)
+                pristine()
+                monitor("key", "ret")
             expect("disk", 90)
             monitor("key", "ret", "ret")
+            if args.member:
+                expect("member", 45)
+                monitor("key", "tab", "ret")
             expect("confirm", 45)
-            target = vm/"disk.img"
-            require(target.is_file() and not target.is_symlink() and target.stat().st_nlink == 1 and
-                    target.stat().st_size == 24 * 2**30 and target.stat().st_blocks == 0 and
-                    (vm/"storage").read_text().strip() == args.bus+" 0", "unexpected VM storage")
+            pristine()
             monitor("key", *DISKS[args.bus], "ret", "spc", "ret")
             expect("finish", 900)
             require(target.stat().st_blocks > 0, "system disk unchanged")

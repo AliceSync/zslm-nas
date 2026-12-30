@@ -2,7 +2,7 @@
 // today's unique hardware matches in the original record's order.
 export function memberInfo(volume,arrays=[],reports={}){
  const disks=volume.disks||[]
- const direct=volume.level==='single'||['zfs','zfs-mirror','zfs-raidz1','zfs-raidz2'].includes(volume.level)
+ const direct=volume.level==='single'||['zfs','zfs-mirror','zfs-raidz1','zfs-raidz2','zfs-raidz3','zfs-stripe'].includes(volume.level)
  const matches=!direct&&volume.uuid?arrays.filter(a=>a.uuid===volume.uuid):[]
  const array=matches.length===1?matches[0]:null
  const report=reports?.[volume.name]
@@ -20,9 +20,9 @@ export function memberInfo(volume,arrays=[],reports={}){
  const full=rows.length>=2&&known.size===rows.length
  const assembled=!!(array&&full&&array.level==='raid'+volume.level&&
   array.disks?.length===rows.length&&new Set(array.disks).size===rows.length&&array.disks.every(x=>known.has(x)))
- const min=({'single':1,'zfs':1,'zfs-mirror':2,'zfs-raidz1':3,'zfs-raidz2':4})[volume.level]
+ const min=({'single':1,'zfs':1,'zfs-mirror':2,'zfs-raidz1':2,'zfs-raidz2':3,'zfs-raidz3':4,'zfs-stripe':2})[volume.level]
  const directReady=direct&&known.size===rows.length&&rows.length>=min&&
-  (volume.level.startsWith('zfs-raidz')?rows.length<=16:rows.length===min)&&
+  (volume.level.startsWith('zfs-')?rows.length<=16:rows.length===min)&&
   !!volume.fsid&&(volume.level==='single'?!volume.uuid:!!volume.uuid)
  const summary=directReady?current.join(' + '):assembled?array.disks.join(' + '):'已识别 '+known.size+' / '+rows.length+' 块原盘'
  const missing=rows.filter(r=>!r.current).map(r=>r.identity+' · '+r.state)

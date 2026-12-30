@@ -1,5 +1,6 @@
-import {$,api,admin,demo,state,action,tool,icon,hint,esc,pill,badge,field,select,check,date,dialog,notice} from './core.js'
+import {prompts,$,api,admin,demo,state,action,tool,icon,hint,esc,pill,badge,field,select,check,date,notice} from './core.js'
 import {avatar,setAvatar} from './icons.js'
+const {dialog}=prompts('settings')
 
 const kinds={mail:'邮件',bark:'Bark',ntfy:'ntfy',gotify:'Gotify'}
 const labels={security:'登录与安全',app:'存储工具',file:'文件变更',storage:'存储与磁盘',update:'更新维护',service:'服务和虚拟机',network:'网络与中继',system:'系统事件'}

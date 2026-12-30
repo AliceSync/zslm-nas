@@ -259,7 +259,7 @@ func frontend(ctx context.Context, demo bool, args []string) error {
 		defer cfg.Ports.Close()
 		log.Printf("HTTPS 管理端 :%d", cfg.Ports.Status().Port)
 		if cfg.Managed {
-			go publishLogin(ctx, cfg.TLS, func() int { return cfg.Ports.Status().Port }, app.ConsoleName, cfg.Ports.Changed())
+			go publishLogin(ctx, cfg.TLS, func() int { return cfg.Ports.Status().Port }, app.ConsoleName, cfg.Ports.Changed(), cfg.Host)
 		}
 		select {
 		case <-ctx.Done():
@@ -283,7 +283,7 @@ func frontend(ctx context.Context, demo bool, args []string) error {
 			log.Printf("HTTPS 固定监听 %s", l.Addr())
 			go func() { errch <- server.ServeTLS(l, "", "") }()
 			if cfg.Managed {
-				go publishLogin(ctx, cfg.TLS, func() int { return l.Addr().(*net.TCPAddr).Port }, app.ConsoleName, nil)
+				go publishLogin(ctx, cfg.TLS, func() int { return l.Addr().(*net.TCPAddr).Port }, app.ConsoleName, nil, cfg.Host)
 			}
 		}
 		select {

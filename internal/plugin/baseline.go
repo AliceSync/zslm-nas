@@ -158,8 +158,9 @@ func (b *Broker) Accept(scan string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	st := b.state["verify"]
-	g := b.store.Snapshot().Plugins["verify"]
-	if !g.Enabled || st.blocked || st.job != nil || st.due || st.last == nil || st.last.Scan != scan || scan == "" || st.last.Generation != g.Generation || st.last.Accepted || st.last.Alerts == 0 {
+	snapshot := b.store.Snapshot()
+	g := snapshot.Plugins["verify"]
+	if !validReport(g, st.last) || snapshot.CheckGrant("verify", g) != nil || st.blocked || st.job != nil || st.due || st.last == nil || st.last.Scan != scan || scan == "" || st.last.Generation != g.Generation || st.last.Accepted || st.last.Alerts == 0 {
 		return errors.New("报告不可用、已更新或正在扫描，请刷新并核对")
 	}
 	last := *st.last

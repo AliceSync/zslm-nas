@@ -67,6 +67,11 @@ export async function checkWebsite(root,{send,js,click,until,resize,has}){
     await click(selector)
   }
   async function gallery(name){
+    const group=await js('return document.querySelector(\'[data-img="\'+arguments[0]+\'"]\').closest(".view-options")?.id||""',name)
+    if(group&&await js('return document.getElementById(arguments[0]).hidden',group)){
+      await clickInView('button[aria-controls="'+group+'"]')
+      assert.equal(await js('return document.querySelectorAll(".view-options:not([hidden])").length'),1)
+    }
     await clickInView('[data-img="'+name+'"]')
     await until(()=>js(`const button=document.querySelector('[data-img="'+arguments[0]+'"]')
       const img=button.closest('[data-gallery]').querySelector('figure img')
@@ -77,11 +82,18 @@ export async function checkWebsite(root,{send,js,click,until,resize,has}){
   try{
     await send('url',{url:page('index')})
     await layout()
-    for(const name of ['storage','system','progress','profile','notifications','sharing','homes','events','hardware'])await gallery(name)
-    await gallery('linux-guest')
-    await gallery('cloud-remote')
-    await gallery('cloud-network')
+    const choices=await js('return Array.from(document.querySelectorAll(".showcase [data-img]"),b=>b.dataset.img)')
+    assert.equal(new Set(choices).size,choices.length)
+    for(const item of ['storage','network','ups','app-permissions','transfers','firewall','progress','hardware','linux-guest','cloud-remote','cloud-network'])assert(choices.includes(item))
+    for(const item of choices)await gallery(item)
+    await resize(320,900,true)
+    await gallery('app-permissions')
+    await gallery('ups')
+    await clickInView('[data-category=access]')
+    assert.equal(await js('return document.querySelector(".showcase [data-img][aria-pressed=true]").dataset.img'),'app-permissions')
+    assert(await js('return document.documentElement.scrollWidth<=innerWidth'))
     await gallery('desktop')
+    await resize(1280,900)
     await clickInView('a[href="install.html#download"]')
     await has('#release-status','最高正式版本')
     await layout()

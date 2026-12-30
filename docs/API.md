@@ -59,12 +59,15 @@
 3. 重新选择文件须重新计算已确认的本地前缀，一致后才从 offset 续传。服务端在完成时另返回整个文件的 `sha256`。客户端错过响应时先用 `GET /api/uploads?id=…` 询问进度或回执，再决定是否重试。确认回执不能代替本地源文件的独立摘要。
 4. `GET /api/uploads` 列出此会话的未完成任务。`POST /api/uploads` 发送 `{"action":"cancel","id":"任务编号"}` 仅丢弃未发布的暂存内容。登出、过期、服务重启或失去有效权限后不能继续原任务。
 
+暂停会中断前端发送，已确认的块继续留在会话中。切换到后台复用同一队列，无需新增会话。空闲 30 分钟的未完成任务会被清理。
+
 ## 日志与个人用量
 
 | 路由 | 行为 |
 | --- | --- |
 | `GET /api/logs?view=user` | 当前账户操作，管理员可看全部用户。包含时间、主体、来源、操作、目标、结果和可用的诊断描述 |
 | `GET /api/logs?view=system` | 管理员查看系统事件、错误、服务和维护记录的关联编号 |
+| `GET /api/activity` | 本人最近的文件活动，最多 100 条，字段 `at, action, target, ok`。路径按当前权限复核，不含来源 IP、会话或任务令牌 |
 | `GET /api/logs?view=sources` | 管理员获得可查的服务清单。通过 `GET /api/host?op=logs&name=…` 读取，来源必须在清单中 |
 | `GET /api/quota` | `home, used, reserved, quota`，容量单位为字节。管理员可以用 `user` 指定其他账户 |
 
@@ -79,24 +82,52 @@
 | `POST /api/device` | `name` 为 1 至 24 字的系统名称，成功返回 `name` |
 | `GET /api/policy` | 返回用户及其 `home, quota`、组、规则、`homePool` 和 `revision` |
 | `POST /api/policy` | 使用上次读取的 `revision`、`action` 和对应字段。支持 `addGroup, removeGroup, addUser, updateUser, resetPassword, clearMFA, revokeApps, rule, removeRule, homePool, quota`。`homePool` 用 `name` 指定新池，`quota` 传 `name, quota` 调整用户容量。`addUser` 可同时设配额。`revokeApps` 撤销全部 SFTP 公钥 |
-| `GET /api/access` | `user` 可填用户名、管理员的 `personal:用户名` 或存储工具 `plugin:ID`。直接填管理员用户名查询文件管理视图。`path` 为虚拟路径。返回 `effective, granted, denied, matches, pinned` 及可能的 `missingBrowse` 等解释 |
-| `GET /api/host` | `op=inventory, monitor, services, smart, logs, vms, vm-network` 之一，单项查询增加 `name`。后台轮询使用 `monitor` 与 `X-Background: 1`，从 udev 获取设备属性，避免唤醒休眠磁盘。`features` 的 `zfsTools, zfsModule` 分别标识工具和内核模块，`zfsBlocked` 为真表示专用导入保护异常，仅在 `zfs` 为真时提供 ZFS 布局 |
-| `POST /api/host` | `request.op` 为 `plan, commit, delete-plan, delete, destroy-plan, destroy, discover, adopt, mount, unmount, smart-settings, smart-scan, disk-settings, disk-test, pool-maintenance, service, vm, vm-network`。预览使用 `name, level, disks`，提交绑定同一会话与未过期的 `token, confirm`。`commit, delete, destroy` 需额外验密。`level` 为 `single, 1, 5, 6, 10, zfs, zfs-mirror, zfs-raidz1, zfs-raidz2` 之一。扫描策略传 `health`（interval, temperature, wake） |
-| `GET /api/plugins`、`GET /api/report?id=…` | 插件运行状态及授权信息、当前代次的详细结果 |
-| `POST /api/plugins` | `id` 为 `index, dedup, verify`，`action` 为 `save, start, stop, remove, run`，另有 verify 专用 `accept`。保存传 `grant`，包含 `source, output, enabled, interval`。接受基线必须传当前报告 `scan` |
-| `POST /api/install` | 传 `path, vm`。vm 包含 `name, cpus, memory, disks, network, nic, video, cpuModel, rng, tablet, balloon, iso` 和可选 `sha256`。内存单位 MiB，单盘使用 `pool, size, format, bus, cache`，`size` 单位 GiB |
-| `POST /api/console` | `kind=ssh` 使用 `cols, rows`，只能连接当前管理员在专用系统中激活的账户，`name` 可省略，`kind=vnc` 使用受管客户机名称。返回会话专属 `id` |
+| `GET /api/access` | `user` 可填用户名或管理员的 `personal:用户名`。直接填管理员用户名查询文件管理视图。`path` 为虚拟路径。返回 `effective, granted, denied, matches, pinned` 及可能的 `missingBrowse` 等解释 |
+| `GET /api/host` | `op=inventory, monitor, services, smart, logs, vms, vm-network, vm-networks, interfaces, firewall, ups` 之一，单项查询增加 `name`。后台轮询使用 `monitor` 与 `X-Background: 1`，从 udev 获取设备属性，避免唤醒休眠磁盘。`features` 的 `zfsTools, zfsModule` 分别标识工具和内核模块，`zfsBlocked` 为真表示专用导入保护异常，仅在 `zfs` 为真时提供 ZFS 布局 |
+| `POST /api/host` | `request.op` 为 `plan, commit, delete-plan, delete, destroy-plan, destroy, discover, adopt, mount, unmount, force-unmount-plan, force-unmount, reclaim-plan, reclaim, smart-settings, smart-scan, disk-settings, disk-test, pool-maintenance, service, vm, vm-network, interfaces, firewall, ups`。预览使用 `name, level, disks`，提交绑定同一会话与未过期的 `token, confirm`。`commit, delete, destroy, reclaim` 需在 `request` 同级传 `password` 验证管理员身份。`level` 为 `single, 0, 1, 4, 5, 6, 10, zfs, zfs-stripe, zfs-mirror, zfs-raidz1, zfs-raidz2, zfs-raidz3` 之一。扫描策略传 `health`（interval, temperature, wake） |
+| `GET /api/application-directories` | `user, path, cursor`。按所选用户的个人视图分页返回 `current, items, next`，只列有权浏览的目录 |
+| `GET /api/plugins`、`GET /api/report?id=…` | 内置存储工具运行状态、授权和变更凭据 `token`，以及当前代次的详细报告 |
+| `POST /api/plugins` | `id` 为 `index, dedup, verify`，`action` 为 `save, start, stop, remove, run`，另有 verify 专用 `accept`。除 `accept` 使用当前报告 `scan` 外，操作均需传本次读取的 `token`。保存传 `grant`，包含 `user, source, output, exclude, enabled, interval`。`exclude` 为最多 32 个输入子目录，`interval` 单位为分钟 |
+| `POST /api/install` | 传 `path, vm`。`path` 为 NAS 内可读取的 ISO 文件。主机核验复制内容、保存摘要。请勿提交 `sha256`。硬件字段见下文 |
+| `POST /api/console` | `kind=ssh` 使用 `cols, rows`，只能连接当前管理员在专用系统中激活的账户，`name` 可省略，`kind=vnc` 使用受管客户机名称。每次调用返回独立的 `id`，仅当前网页会话可用 |
 | `GET /api/stream`、`POST /api/input`、`POST /api/disconnect` | 查询参数 `id`。前者为唯一输出流，输入按顺序发送最多 64 KiB 的原始字节。终端尺寸通过 `size=列数x行数` 调整 |
 
 `discover` 返回 `found[]`，`adopt` 带回选中项的 `name, token`。`unmount` 暂停挂载并保留记录。`delete-plan` 仅针对空池。`destroy-plan` 与 `destroy` 允许销毁包含数据的池，两种预览不能混用。
+
+`force-unmount-plan` 带 `name` 获取占用说明和短语，二次确认后传 `force-unmount, name, token, confirm`。开始新传输、依赖未解除或占用无法排空时，重新检查。`reclaim-plan` 和 `reclaim` 均带 `disks`，复用登记池另带 `name`。确认会清理所选盘签名并撤销原池登记。请先核对独立备份。
 
 管理员查询 `op=inventory` 时，`layouts` 按盘数列出支持的布局，提交仍需预检实际磁盘。磁盘操作使用 `diskControls[name].token` 绑定本次设备身份。给 `disk-settings` 传 `name, token, standby:{minutes,timeout}`，分钟为 0 时关闭，超时单位为秒。`disk-test` 传 `name, token, action`（`short` 或 `long`）。`pool-maintenance` 传 `name, token`（卷 UUID）、`action`（`check, scrub, repair`）。仅允许对检查结果有效且有不一致的受管 RAID 5/6 修复，另需 `confirm=REPAIR 卷名`。
 
 `volumes[].disks` 记录建卷时的成员，`members` 以卷名为键，按同一顺序返回本次核验结果。只有 `state=matched` 才会带 `current` 设备名。其余状态包括 `missing`、`ambiguous`、`changed` 和 `unknown`。硬件在场不代表 MD 已正确组装，挂载操作仍需重新检查。不要把历史设备名当作当前设备名。
 
-路径权限的 `rule` 包含 `subject, path, allow, deny, selfOnly`。允许与拒绝使用位掩码，浏览 1，读取 2，新建 4，修改 8，删除 16。详见[权限算法](ARCHITECTURE.md)。系统服务 action 为 `start, stop, restart, enable, disable`。虚拟机操作 `op=vm` 使用 `start, shutdown, reboot, destroy, eject, delete, configure, delete-disk`。一般操作提交 `name, token=uuid, revision`，删除磁盘另需 `slot, confirm`，删除虚拟机需 `confirm`。关机后 `configure` 提交 `name, hardware`，`hardware` 使用最新的 `uuid, revision` 及整套设备参数，原盘保留 `slot`，用 `detached` 标记断开。
+路径规则的 `subject` 只接受 `*`、`user:用户名`、`group:组名`。应用授权单独管理。路径权限的 `rule` 包含 `subject, path, allow, deny, selfOnly`。允许与拒绝使用位掩码，浏览 1，读取 2，新建 4，修改 8，删除 16。详见[权限算法](ARCHITECTURE.md)。系统服务 action 为 `start, stop, restart, enable, disable`。虚拟机操作 `op=vm` 使用 `start, shutdown, reboot, destroy, eject, delete, configure, delete-disk`。一般操作提交 `name, token=uuid, revision`，删除磁盘另需 `slot, confirm`，删除虚拟机需 `confirm`。关机后 `configure` 提交 `name, hardware`，`hardware` 使用最新的 `uuid, revision` 及整套设备参数，原盘保留 `slot`，用 `detached` 标记断开。
 
-管理员查询 `GET /api/host?op=vm-network` 返回 `vmNetwork`，包含 `uuid, bridge, subnet, active, autostart, ports, token`。变更时向 `POST /api/host` 传 `request`，其中 `op=vm-network`、`name=default`，使用本次读取的 `token`。操作 `action=start, stop` 切换当前状态，`enable, disable` 修改开机启动。启动网络后才能开启开机启动，有活动网卡时拒绝停止。请求成功后返回复核后的 `vmNetwork`。令牌绑定网络状态和配置，发生冲突时重新读取并确认。
+### 虚拟机与虚拟网络
+
+| `vm` 字段 | 内容 |
+| --- | --- |
+| `name, cpus, memory, sockets, threads` | vCPU、内存 MiB、插槽数和每核线程数。核心数由 vCPU 与拓扑推导 |
+| `cpuModel, video, firmware, boot, clock, usb` | 固件为 `bios` 或 `uefi`，启动顺序优先 `disk, cdrom, network` 之一。固件创建后固定 |
+| `rng, tablet, balloon, serial, agent, iso` | 独立外设和光驱装载开关 |
+| `disks[]` | `pool, image, size, format, bus, cache, io, limitMiB, readOnly, discard`。`size` 用 GiB，`image` 为虚拟机专用目录下的相对路径，不含扩展名 |
+| `network, nic, link` | 主网卡开关、驱动和来源。来源为 `default, vnet:名称, bridge:网桥名, passt` |
+| `extraNICs[]` | `slot, model, source`，额外槽位 2–4。驱动为 `virtio, e1000e, rtl8139`，每个来源最多一次 |
+| `forwards[]` | `address, protocol, listen, guest`。使用 `passt` 时最多 16 条本机 IPv4 TCP 或 UDP 映射 |
+
+`GET /api/host?op=vm-networks` 返回 `vmNets`，含 `items, bridges, addresses, passt, warnings`。单个网络用 `op=vm-network&name=…` 查询。变更时向 `POST /api/host` 传 `request`，包含 `op=vm-network, name, action`。
+
+- `create` 和 `edit` 使用 `network` 对象，含 `mode`（`nat, route, isolated`）、`subnet, gateway` 和可选的 DHCP `start, end`。
+- 除创建外带回当前条目的 `token`。`start, stop` 切换运行状态，`enable, disable` 修改开机启动，`delete` 删除已停用且无关联的自建网络。`default` 只允许启停与自启操作。状态变化时需重新获取。
+
+### 网卡、防火墙与 UPS
+
+仅专用安装的本地管理员可用。读 `GET /api/host?op=…`，写 `POST /api/host` 的 `request`。设备身份、试用状态与设置凭据由主机代理复核。
+
+| `op` | 请求 |
+| --- | --- |
+| `interfaces` | `action=try` 带 `name, token, link`。`link` 含 `mode`（`dhcp` 或 `static`）、`address, gateway, dns, metric, mtu, ipv6`。120 秒内用 `action=keep` 或 `restore`，传 `name` 和 `token=trial.id`。确认时服务端检查当前连接实际到达的管理地址 |
+| `firewall` | `action=save` 带 `token, firewall`。策略含 `enabled, default, rules`。每条使用 `action`（`accept` 或 `drop`）、`source, protocol, port, end`。`protocol` 为 `tcp, udp, any`。管理口放行项由内部控制通道维护 |
+| `ups` | `action=save` 带 `token, ups`。`mode=off` 清除策略，`usb` 需设备 `usb`，`network` 需 `host, name`，可设 `tls, server, ca`。启用 `shutdown` 时另设 `delay` 秒和 `charge` 百分比，在 `request` 内传 `confirm=UPS-SHUTDOWN`，须先在市电正常时验证设备 |
 
 ### 专用主机和文件共享
 

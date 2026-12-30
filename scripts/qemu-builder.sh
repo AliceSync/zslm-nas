@@ -6,8 +6,8 @@ cd "$(dirname "$0")/.."
 export PATH="$PATH:/usr/sbin:/sbin" LC_ALL=C
 umask 077
 [[ $EUID != 0 && ( ( $# == 2 && -d $1 && -s $1/build-images.sh && ! -e $2 && ! -L $2 ) ||
-    ( $# == 1 && $1 == --wifi-test ) ) ]] ||
-    { echo 'usage: qemu-builder.sh PREPARED_INPUT NEW_OUTPUT_DIR | --wifi-test' >&2; exit 1; }
+    ( $# == 1 && ( $1 == --wifi-test || $1 == --disk-test ) ) ) ]] ||
+    { echo 'usage: qemu-builder.sh PREPARED_INPUT NEW_OUTPUT_DIR | --wifi-test | --disk-test' >&2; exit 1; }
 for name in cpio mkfs.ext4 debugfs depmod debootstrap dpkg-deb python3 apt-get; do
     command -v "$name" >/dev/null || { echo "missing $name" >&2; exit 1; }
 done
@@ -24,8 +24,15 @@ case ${ZSLMNAS_DEBIAN_MIRROR:-https://deb.debian.org/debian} in
     file:///*) mirror=$(realpath -e -- "${ZSLMNAS_DEBIAN_MIRROR#file://}");flags+=(--verify-only) ;;
     *) echo 'use the official Debian archive or a signed local cache' >&2; exit 1;;
 esac
+if [[ $1 == --disk-test ]]; then flags+=(--disk-lab); fi
 if [[ $1 == --wifi-test ]]; then flags+=(--wifi-lab); fi
 python3 -I -u tools/debian-mirror.py "${flags[@]}" "$mirror"
+if [[ $1 == --disk-test ]]; then
+    ./tools/lab/pack-builder.sh "$lab"
+    exec_status=0
+    ./tools/lab/run-disks.sh "$lab" || exec_status=$?
+    exit "$exec_status"
+fi
 if [[ $1 == --wifi-test ]]; then
     . ./scripts/offline.sh
     check_source

@@ -99,8 +99,9 @@
               <figure><img src="assets/install-network.png" alt="有线或 Wi-Fi 网卡选择" width="1024" height="768" loading="lazy"></figure>
             </div>
           </li>
-          <li><h3>确认系统盘</h3><p>核对型号、容量、序列号和设备名。输入设备名并勾选备份确认，选择「清空并安装」。此操作会清除目标盘所有分区。</p>
+          <li><h3>确认系统盘</h3><p>核对型号、容量、序列号和设备名。旧阵列和存储池的成员盘默认受保护。只有放弃旧数据时，才打开「允许选择存储池成员盘」并再次确认。输入设备名并勾选备份确认，选择「清空并安装」。此操作会清除目标盘所有分区。</p>
             <figure><img src="assets/install-disk.png" alt="图形安装器中的磁盘选择" width="1024" height="768" loading="lazy"></figure>
+            <details><summary>查看旧池成员盘的额外确认</summary><p>即使只清理一个成员，也可能导致整个池的数据丢失。保留数据时请返回并换用独立系统盘。</p><figure><img src="assets/install-member.png" alt="核对成员盘身份并选择返回或确认" width="1024" height="768" loading="lazy"></figure></details>
           </li>
           <li><h3>移除安装介质</h3><p>检查完成后移除 U 盘，选择「立即重启」或「关机」。从系统盘启动，然后<a href="#setup">创建管理员</a>。</p>
             <details><summary>查看完成页</summary><figure><img src="assets/install-finish.png" alt="安装检查通过，可选择立即重启或关机" width="1024" height="768" loading="lazy"></figure></details>
@@ -135,20 +136,21 @@ cat START.txt</code></pre></div>
           </li>
           <li><h3>开始使用</h3><p>在「个人设置」配置自己的 SMTP 发信服务器并验证收件邮箱。启用邮箱验证码或 TOTP 二步验证，离线保存恢复码。在「系统设置 → 关于系统」设置名称。用头像菜单中的「系统操作」关机，再接回数据盘。</p></li>
           <li><h3>准备存储池</h3><p>在「存储管理 → 物理磁盘」核对序列号。新建仅选已备份的空盘。重装后若要保留原作死Nas 数据，进入「存储池 → 扫描已有池」，核对身份后接管。<b>销毁会丢失原文件。</b></p></li>
-          <li><h3>分配目录与权限</h3><p>在「用户与权限 → 个人目录」选默认池。添加普通用户后，每人都有同名目录，可设置配额。管理员在「系统设置 → 共享协议」单独授权设备。请核对<a href="https://github.com/@REPO@/blob/HEAD/docs/SHARING.md">协议权限与连接示例</a>。</p></li>
+          <li><h3>分配目录与权限</h3><p>在「用户管理 → 个人目录」选默认池。添加普通用户后，每人都有同名目录，可设置配额。管理员在「系统设置 → 共享协议」单独授权设备。请核对<a href="https://github.com/@REPO@/blob/HEAD/docs/SHARING.md">协议权限与连接示例</a>。</p></li>
         </ol>
       </section>
       <section id="network">
         <h2>联网与远程访问</h2>
-        <p>需要代理或自定义 DNS 时，打开「系统设置 → 代理与 DNS」。支持 HTTP、HTTPS、SOCKS5、手动 DNS、DoH 和域名映射。应用后请在 120 秒内确认，否则自动还原。</p>
+        <p>需要代理或自定义 DNS 时，打开「系统设置 → 网络」。支持 HTTP、HTTPS、SOCKS5、手动 DNS、DoH 和域名映射。网卡和代理设置分开试用，每次请在 120 秒内确认，否则自动还原。</p>
+        <p>在「系统设置 → 安全」查看登录防护和入站防火墙。防火墙默认关闭，启用后管理网页和 SSH 仍优先放行。<a href="https://github.com/@REPO@/blob/HEAD/docs/NETWORK.md">查看网络与防火墙设置</a>。</p>
         <p>如需外网访问，请先完成本地初始化，再按<a href="cloud.html">自建中继指南</a>绑定 NAS。勿直接将管理端口映射到公网。</p>
       </section>
       <section id="trouble">
         <h2>常见问题</h2>
         <details><summary>GitHub 最新版本没有 ISO 怎么办？</summary><p>维护者可以单独发布安装包或源码。下载区会分别查找包含对应附件的版本。也可打开 <a href="https://github.com/@REPO@/releases">发行历史</a>，在 Assets 中查找以 <code>-install-amd64.iso</code> 结尾的文件。</p></details>
         <details><summary>安装界面黑屏或看不到网卡怎么办？</summary><p>黑屏时重启，尝试启动菜单中的兼容显示模式。无线设备需要内核驱动和对应固件。未识别时，先使用受支持的有线网卡与 DHCP。</p></details>
-        <details><summary>系统盘无法选择怎么办？</summary><p>安装介质、USB 和可移动设备、只读盘、容量不足、正在使用或识别为阵列及存储池成员的磁盘均不可选。关机检查接线、容量和控制器设置。</p></details>
-        <details><summary>安装 OpenZFS 后仍不能建池？</summary><p>先到「存储管理」检查模块与导入保护，再确认所选磁盘没有被旧阵列占用。原阵列成员要先接管，备份并确认可以销毁原池，释放成员后才能重新分配。</p></details>
+        <details><summary>系统盘无法选择怎么办？</summary><p>安装介质、USB 和可移动设备、只读盘、容量不足或正在使用的盘始终不可选。确认可丢弃旧数据时，可主动允许选择未占用的存储池成员盘，核对签名后再次确认。</p></details>
+        <details><summary>安装 OpenZFS 后仍不能建池？</summary><p>先到「存储管理」检查模块与导入保护，再确认所选磁盘没有被旧阵列占用。保留数据时选择「扫描已有池」。已有独立备份且确定放弃旧池时，可在离线池选择「格式化与复用」，无需先挂载。未登记的闲置盘可从「物理磁盘」复用。</p></details>
         <details><summary>怎样核对软件安装进度？</summary><p>在「系统设置 → 软件包」展开「执行详情」。从「日志中心 → 维护记录」可查之前的任务。强制停止安装会等候当前 dpkg 操作安全结束。</p></details>
         <details><summary>还没有注册，页面却要求登录？</summary><p>立即隔离机器，检查是否打开了正确设备。如设备已被陌生人注册，请将其视为可能已被接管，使用可信介质重装并更换相关凭据。</p></details>
         <details><summary>如何安装在 Proxmox VE？</summary><p>新建独立 QEMU 虚拟机，建议 Q35、2 核、4 GiB 内存、32 GiB 系统盘和 VirtIO 网卡。挂载安装 ISO 完成图形安装，关机移除 ISO，再从系统盘启动。为数据盘设置唯一序列号。不要在 PVE 宿主机执行专用安装脚本。详见<a href="https://github.com/@REPO@/blob/HEAD/docs/INSTALL.md#proxmox-ve-虚拟机">虚拟机安装说明</a>。</p></details>

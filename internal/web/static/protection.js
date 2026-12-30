@@ -1,38 +1,41 @@
-import {$,api,esc,date,action,icon,field,hint,check,notice} from './core.js'
+import {$,api,formTabs,formNav,esc,date,action,icon,field,hint,check,notice} from './core.js'
 
 const labels={slider:'滑块对齐',click:'图形点击',recognize:'数字识别',math:'算式计算'}
 const lines=v=>v.split(/[\s,，]+/).map(x=>x.trim()).filter(Boolean)
 const ipBox=(label,name,values)=>`<label class="field"><span>${label}</span><textarea rows="4" spellcheck="false" name="${name}" placeholder="每行一个地址或网段">${esc((values||[]).join('\n'))}</textarea></label>`
 
 export async function loginProtection(root){
+ let active='challenge'
  const show=data=>{
   const p=data.policy
   root.innerHTML=`<form class="stack guard-config">
     <div class="section-title"><div><h2>登录防护</h2><small>当前地址 · <span class="selectable">${esc(data.current)}</span></small></div><button class="btn primary" type="submit">${icon('check',16)}保存设置</button></div>
     ${data.warning?hint(data.warning,'warning'):''}
-    <section class="card stack">
+    ${formNav({challenge:'验证码',block:'自动封禁',lists:'访问名单',bans:'临时封禁'})}
+    <section class="card stack" data-fields="challenge">
      <div class="space-between"><h3>登录验证码</h3>${check('启用','captcha',p.captcha)}</div>
      <div class="line wrap">${Object.entries(labels).map(([k,v])=>check(v,'kinds',p.kinds?.includes(k),k)).join('')}</div>
      <small>每次从选中的题型随机出题。题目在本机生成，2 分钟内有效，只能提交一次。</small>
     </section>
-    <section class="card stack">
+    <section class="card stack" data-fields="block">
      <div class="space-between"><h3>自动封禁</h3>${check('启用','auto',p.auto)}</div>
      <div class="grid3">${field('统计窗口（分钟）','windowMinutes',p.windowMinutes,'number','min="1" max="1440" required')}${field('失败次数','failures',p.failures,'number','min="2" max="30" required')}${field('封禁时长（分钟）','blockMinutes',p.blockMinutes,'number','min="1" max="10080" required')}</div>
      <small>同一来源的密码、图形验证和两步验证失败会累计，成功登录后清零。关闭自动封禁会解除已有临时封禁。</small>
     </section>
-    <section class="card stack">
+    <section class="card stack" data-fields="lists">
      <div class="space-between wrap"><h3>IP 访问规则</h3>${check('仅允许白名单','allowOnly',p.allowOnly)}</div>
      <div class="grid2">${ipBox('白名单 · 免自动封禁','allow',p.allow)}${ipBox('黑名单 · 拒绝登录','deny',p.deny)}</div>
      <small>支持 IPv4、IPv6 和 CIDR，例如 192.168.1.0/24。黑名单优先，白名单仍需验证身份。固定规则也适用于 WebDAV。</small>
      ${hint('规则只影响新的网页登录和 WebDAV 访问。共享代理下可能有多个设备使用同一个来源地址。')}
     </section>
     <div class="form-error" role="alert"></div>
-    <section class="card stack">
+    <section class="card stack" data-fields="bans">
      <div class="space-between"><h3>临时封禁 · ${data.blocks.length}</h3><button type="button" class="btn compact" data-refresh>${icon('refresh',15)}刷新</button></div>
      <div class="guard-bans"></div>
     </section>
    </form>`
   const form=$('form',root),error=$('.form-error',root)
+  formTabs(form,active,key=>active=key)
   function bans(list){
    $('.guard-bans',root).innerHTML=list.length?list.map(x=>`<div class="space-between wrap"><span class="selectable">${esc(x.source)}</span><small>至 ${date(x.until)}</small><button class="btn compact" type="button" data-unblock="${esc(x.source)}">解除</button></div>`).join(''):'<small>没有临时封禁的地址</small>'
    $('[data-refresh]',root).parentElement.querySelector('h3').textContent='临时封禁 · '+list.length
@@ -41,6 +44,9 @@ export async function loginProtection(root){
   form.onsubmit=async e=>{
    e.preventDefault()
    const d=new FormData(form),b=$('button[type=submit]',form)
+   if(d.has('captcha')&&!d.getAll('kinds').length){
+    $('[data-section=challenge]',form).click();error.textContent='请选择至少一种验证码';return
+   }
    const policy={captcha:d.has('captcha'),kinds:d.getAll('kinds'),auto:d.has('auto'),windowMinutes:+d.get('windowMinutes'),failures:+d.get('failures'),blockMinutes:+d.get('blockMinutes'),allowOnly:d.has('allowOnly'),allow:lines(d.get('allow')),deny:lines(d.get('deny'))}
    b.disabled=true;error.textContent=''
    try{

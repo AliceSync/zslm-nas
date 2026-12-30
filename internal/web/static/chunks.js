@@ -12,16 +12,20 @@ const advance=(prefix,sum)=>{
 }
 const mismatch=()=>Error('已上传的部分与所选文件不一致。请选回原文件，或先丢弃暂存内容。')
 
-export async function sendChunks(file,path,progress,setAbort,phase,request=api){
+export async function sendChunks(file,path,progress,setAbort,phase,request=api,started=()=>{}){
  if(!globalThis.crypto?.subtle)throw Error('分块上传需要受信任的 HTTPS 或本机浏览器环境')
  const control=new AbortController()
  const signal=control.signal
  setAbort(()=>control.abort())
- const current=await request('uploads',{action:'begin',path,size:file.size},{signal})
+ // Wait for the handle even when cancelled during creation. With it the
+ // caller can discard a late allocation without touching any other job.
+ const current=await request('uploads',{action:'begin',path,size:file.size})
+ started(current)
  const {id,chunk,size}=current
  if(size!==file.size||current.path!==path||chunk<1||chunk>16*1024*1024||current.offset>size)throw Error('服务端分块参数异常')
  let prefix=new Uint8Array(32),offset=0
  const check=()=>{if(signal.aborted)throw Error('上传已暂停')}
+ check()
  if(current.offset){
   while(offset<current.offset){
    check()

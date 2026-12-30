@@ -73,7 +73,7 @@ func (m *Machine) existingExt(ctx context.Context, a *Array, ds []Disk) (FoundPo
 		f.Level = strings.TrimPrefix(a.Level, "raid")
 		f.UUID = a.UUID
 		if !mdName.MatchString(a.Device) || !uuid.MatchString(a.UUID) || a.Sync != "idle" || a.Degraded != 0 || !a.WritableState() ||
-			!slices.Contains([]string{"1", "5", "6", "10"}, f.Level) || dataDisks(f.Level, len(ds)) == 0 || a.Size <= 0 ||
+			!isMD(f.Level) || dataDisks(f.Level, len(ds)) == 0 || a.Size <= 0 ||
 			!empty("/sys/class/block/"+a.Device+"/holders") {
 			return f, errors.New("阵列成员不完整、同步中、已被占用或不支持此类型")
 		}
@@ -323,7 +323,11 @@ func (m *Machine) adoptZFS(ctx context.Context, v *Volume) (err error) {
 	if err != nil {
 		return err
 	}
-	for _, level := range []string{"zfs", "zfs-mirror", "zfs-raidz1", "zfs-raidz2"} {
+	for _, rule := range layoutRules {
+		level := rule.level
+		if !isZFS(level) {
+			continue
+		}
 		if dataDisks(level, len(v.Disks)) == 0 {
 			continue
 		}

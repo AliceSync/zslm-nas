@@ -1,40 +1,48 @@
 import {$,$$,state,admin,demo,api,esc,icon,tile,register,apps,openApp,attempt,notice,hideAll,closePopup,popup,menuItem,field,action,view,roleName,signOut} from './core.js'
 import {avatar,setAvatar} from './icons.js'
 import {dashboard,sync,showAlerts} from './overview.js'
+import {transferCenter} from './transfers.js'
 import {files,adminFiles,trash} from './files.js'
-import {storage,services,plugins} from './system.js'
+import {storage,services,plugins,appAccess} from './system.js'
 import {virtual} from './virtual.js'
 import {loadTheme} from './theme.js'
 import {policy,settings} from './accounts.js'
 import {events} from './logs.js'
 import {appliance,powerAction} from './appliance.js'
-import {remote} from './remote.js'
 import {challengeForm} from './protection.js'
 import {resumeReboot} from './reboot.js'
-import {terminal} from './console.js'
+import {terminal,vncWindow} from './console.js'
 
 register('dashboard','系统概览',[820,608],dashboard)
 register('files','我的文件',[965,620],files)
+register('sync','同步状态',[752,610],transferCenter)
 register('adminfiles','文件管理',[988,648],adminFiles,true)
 register('storage','存储管理',[950,720],storage,true)
 register('system','系统设置',[920,760],appliance,true)
-register('remote','远程访问',[836,638],remote,true)
-register('plugins','存储工具',[905,600],plugins,true)
-register('vm','虚拟机',[910,615],virtual,true)
+register('plugins','存储工具',[842,570],plugins,true)
+register('appaccess','应用权限',[784,636],appAccess,true)
+register('vm','虚拟机',[935,782],virtual,true)
 register('terminal','Web SSH',[860,560],terminal,true)
+register('vnc','VNC',[1050,730],vncWindow,true,{hidden:true,glyph:'vm'})
 register('services','系统服务',[890,610],services,true)
-register('policy','用户与权限',[952,634],policy,true)
+register('policy','用户管理',[952,634],policy,true)
 register('events','日志中心',[816,585],events)
 register('trash','回收站',[810,550],trash)
 register('settings','个人设置',[786,665],settings)
 
-const get=id=>state.apps.get(id)
-const titles=ids=>ids.filter(id=>apps().includes(get(id)))
-const appButton=(id,size,label=false)=>`<button data-app="${id}" class="app-link" aria-label="${esc(get(id).title)}">${tile(id,size)}<span class="${label?'':'tooltip'}">${esc(get(id).title)}</span></button>`
+const get=id=>state.windows.get(id)||state.apps.get(id)
+const titles=ids=>ids.filter(id=>apps().includes(state.apps.get(id)))
+const appButton=(id,size,label=false)=>`<button data-app="${id}" class="app-link" aria-label="${esc(get(id).title)}">${tile(get(id).glyph||id,size)}<span class="${label?'':'tooltip'}">${esc(get(id).title)}</span></button>`
 const defaults=['dashboard','files','storage','system','vm','terminal','settings']
 
 function drawDock(){
- const extras=[...state.windows.keys()].filter(id=>!defaults.includes(id))
+ // Reserve the pinned tools and launcher. When there is less room,
+ // keep recently opened windows here and the complete list in 窗口.
+ const tileSize=innerWidth<=1020?46:52
+ const gap=innerWidth<=1020?8:Math.min(17,Math.max(9,innerWidth/100))
+ const slots=innerWidth<=760?0:Math.max(0,Math.floor((innerWidth-60-gap)/(tileSize+gap))-titles(defaults).length-1)
+ const extraKeys=[...state.windows.keys()].filter(id=>!defaults.includes(id))
+ const extras=extraKeys.slice(Math.max(0,extraKeys.length-slots))
  $('#dock').innerHTML=`<button class="app-link popup-trigger" data-do="launch" aria-label="全部应用">${tile('grid',52)}<span class="tooltip">全部应用</span></button><i></i>${titles(defaults).map(id=>appButton(id,52)).join('')}${extras.length?'<i></i>'+extras.map(id=>appButton(id,52)).join(''):''}`
 }
 function clock(){
@@ -42,21 +50,27 @@ function clock(){
  if($('#day'))$('#day').textContent=(now.getMonth()+1)+'月'+now.getDate()+'日 周'+'日一二三四五六'[now.getDay()]
  if($('#time'))$('#time').textContent=now.toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false})
 }
+function windowMenu(anchor){
+ const create=admin()?menuItem('new-terminal','terminal','新建 SSH 窗口'):''
+ const items=[...state.windows.keys()].map(id=>menuItem(id,id==='files'?'folder':get(id).glyph,get(id).title)).join('')
+ popup(menuItem('home','home','显示桌面')+create+'<hr>'+items,anchor,id=>id==='new-terminal'?openApp('terminal',{newWindow:true}):openApp(id))
+}
 function launcher(anchor){
  const node=$('#popup')
  if(!node.hidden&&node.classList.contains('launcher')){closePopup();return}
- const html=`<label class="finder">${icon('search',16)}<input aria-label="查找应用" placeholder="搜索应用" autocomplete="off"></label>
+ const html=`<header class="launch-tools"><label class="finder grow">${icon('search',16)}<input aria-label="查找应用" placeholder="搜索应用" autocomplete="off"></label>
+  <button type="button" class="btn compact" data-act="all-windows">窗口 · ${state.windows.size}</button></header>
   <div>${apps().map(x=>`<button data-act="${x.id}" class="${state.windows.has(x.id)?'running':''}">${tile(x.id,48)}<span>${esc(x.title)}</span></button>`).join('')}</div>`
- popup(html,anchor,id=>openApp(id),'launcher')
+ popup(html,anchor,id=>id==='all-windows'?windowMenu(anchor):openApp(id),'launcher')
  const input=$('input',node)
  input.focus()
- input.oninput=()=>$$('[data-act]',node).forEach(b=>b.hidden=!(b.textContent+b.dataset.act).toLowerCase().includes(input.value.toLowerCase()))
- input.onkeydown=e=>{if(e.key==='Enter')$('[data-act]:not([hidden])',node)?.click()}
+ input.oninput=()=>$$(':scope > div [data-act]',node).forEach(b=>b.hidden=!(b.textContent+b.dataset.act).toLowerCase().includes(input.value.toLowerCase()))
+ input.onkeydown=e=>{if(e.key==='Enter')$(':scope > div [data-act]:not([hidden])',node)?.click()}
 }
 function accountMenu(anchor){
  const power=admin()&&state.me.managed
  popup(`<div class="user-summary">${avatar(40)}<div><strong>${esc(state.me.user)}</strong><small>${roleName(state.me.role)}</small></div></div><hr>
-  ${menuItem('settings','settings','个人设置')}${admin()?menuItem('system','system','系统设置')+menuItem('policy','users','用户与权限'):''}${menuItem('events','log','日志中心')}<hr>
+  ${menuItem('settings','settings','个人设置')}${admin()?menuItem('system','system','系统设置')+menuItem('policy','users','用户管理'):''}${menuItem('events','log','日志中心')}<hr>
   ${power?menuItem('power','power','系统操作　›','aria-haspopup="true"'):''}${menuItem('logout','logout','退出登录')}`,anchor,id=>{
    if(id==='logout')return signOut()
    if(power&&id==='power'){
@@ -69,7 +83,7 @@ function accountMenu(anchor){
 }
 function showAbout(){
  if(admin())return openApp('system',{tab:'about'})
- view('关于系统',`<div class="about"><img src="/logo.svg" alt=""><h2>${esc(state.me.systemName)}</h2><p>作死Nas · v${esc(state.me.version)} · MIT License</p><p>非盈利组织作死联萌 · zslm.org</p></div>`)
+ view('关于系统',`<div class="about"><img src="/logo.svg" alt=""><h2>${esc(state.me.systemName)}</h2><p>作死Nas · v${esc(state.me.version)} · MIT License</p><p>非盈利组织作死联萌 · zslm.org</p></div>`,{owner:null})
 }
 function desktop(){
  loadTheme()
@@ -80,6 +94,7 @@ function desktop(){
    <button data-do="windows" class="popup-trigger window-top">窗口</button>
    ${state.me.remote?'<button data-do="about" class="demo-label">远程访问</button>':demo()?'<button data-do="about" class="demo-label">演示模式</button>':''}</div>
    <div><button data-do="connect" id="connectivity" title="网络连接">${icon('wifi',18)}</button>
+   <button data-app="sync" class="sync-menu" aria-label="同步状态" title="同步状态">${icon('sync',18)}<i id="file-count" hidden></i></button>
    <button data-do="notices" class="bell" title="系统通知">${icon('bell',18)}<i hidden></i></button><b></b>
    <button data-do="date" class="bar-time popup-trigger"><span id="day"></span><strong id="time"></strong></button>
    <button data-do="user" class="profile popup-trigger" aria-label="账户">${avatar(29)}${icon('chevron',13)}</button></div>`
@@ -87,17 +102,17 @@ function desktop(){
  $('#shortcuts').innerHTML=shortcuts.map(id=>appButton(id,54,true)).join('')
  drawDock()
  let previous=state.windows.size
- document.addEventListener('windowchange',()=>{
-  if(state.windows.size!==previous){
-   previous=state.windows.size
-   drawDock()
-   for(const [id,w] of state.windows){
-    const b=$('#dock [data-app="'+id+'"]')
-    b?.classList.add('open')
-    b?.classList.toggle('focused',w===state.top&&!w.el.hidden)
-   }
+ const redraw=()=>{
+  previous=state.windows.size
+  drawDock()
+  for(const [id,w] of state.windows){
+   const b=$('#dock [data-app="'+id+'"]')
+   b?.classList.add('open')
+   b?.classList.toggle('focused',w===state.top&&!w.el.hidden)
   }
- })
+ }
+ document.addEventListener('windowchange',()=>{if(state.windows.size!==previous)redraw()})
+ addEventListener('resize',redraw)
  clock();setInterval(clock,10000)
  const dispatch=e=>{
   const btn=e.target.closest('button')
@@ -118,8 +133,7 @@ function desktop(){
    case 'connect':openApp('dashboard');break
    case 'date':
     popup(`<div class="today"><b>${new Date().toLocaleDateString('zh-CN',{dateStyle:'full'})}</b><small>${esc(Intl.DateTimeFormat().resolvedOptions().timeZone)}</small></div>`,btn,()=>{});break
-   case 'windows':
-    popup(menuItem('home','home','显示桌面')+'<hr>'+[...state.windows.keys()].map(id=>menuItem(id,id==='files'?'folder':id,get(id).title)).join(''),btn,id=>openApp(id));break
+   case 'windows':windowMenu(btn);break
   }
  }
  for(const selector of ['#bar','#shortcuts','#dock','#desktop-widget'])$(selector).addEventListener('click',dispatch)
@@ -129,7 +143,7 @@ function desktop(){
    popup(menuItem('dashboard','dashboard','系统概览')+menuItem('files','folder','打开文件管理')+'<hr>'+menuItem('settings','settings','桌面设置')+menuItem('about','info','关于系统'),e,id=>id==='about'?showAbout():openApp(id))
  })
  document.addEventListener('keydown',e=>{
-   if(e.altKey&&e.code==='Space'&&!$('dialog[open]')){e.preventDefault();launcher($('.launch-top'))}
+   if(e.altKey&&e.code==='Space'&&!state.restarting){e.preventDefault();launcher($('.launch-top'))}
  })
  if(state.me.ports&&location.hash==='#web-port')import('./ports.js').then(m=>m.configurePort()).catch(e=>notice(e.message,true))
 let timer

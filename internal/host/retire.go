@@ -23,10 +23,12 @@ type removal struct {
 type removals map[string]removal
 
 func (t *removals) authorize(now time.Time, r Request, v Volume, disks []Disk, source string) (*Plan, error) {
-	if r.Owner == "" || v.Name != r.Name || !volumeName.MatchString(v.Name) || v.Name == "local" || !v.Mounted || v.Stage != "ready" || v.Protection != "" || len(disks) == 0 {
+	reclaim := r.Op == "reclaim" || r.Op == "reclaim-plan"
+	raw := reclaim && v.Name == "" && v.Level == "raw"
+	if r.Owner == "" || v.Name != r.Name || !raw && !volumeName.MatchString(v.Name) || v.Name == "local" || len(disks) == 0 || reclaim && (v.Active || v.Mounted) || !reclaim && (!v.Mounted || v.Stage != "ready" || v.Protection != "") {
 		return nil, errPlan
 	}
-	if r.Op == "delete-plan" || r.Op == "destroy-plan" {
+	if r.Op == "delete-plan" || r.Op == "destroy-plan" || r.Op == "reclaim-plan" {
 		verb := strings.TrimSuffix(r.Op, "-plan")
 		if *t == nil {
 			*t = removals{}
@@ -39,13 +41,17 @@ func (t *removals) authorize(now time.Time, r Request, v Volume, disks []Disk, s
 		if len(*t) >= 64 {
 			return nil, errPlan
 		}
-		p := Plan{Name: r.Name, Level: v.Level, Disks: slices.Clone(disks), Token: secure.Random(32), Phrase: strings.ToUpper(verb) + " " + v.Name + " " + strings.ToUpper(secure.Random(3)), Expires: now.Add(2 * time.Minute), owner: r.Owner}
+		label := v.Name
+		if raw {
+			label = disks[0].Name
+		}
+		p := Plan{Name: r.Name, Level: v.Level, Disks: slices.Clone(disks), Token: secure.Random(32), Phrase: strings.ToUpper(verb) + " " + label + " " + strings.ToUpper(secure.Random(3)), Expires: now.Add(2 * time.Minute), owner: r.Owner}
 		(*t)[p.Token] = removal{p, v.UUID, v.FSID, source, verb}
 		return &p, nil
 	}
 	prev, ok := (*t)[r.Token]
 	delete(*t, r.Token)
-	if (r.Op != "delete" && r.Op != "destroy") || prev.Action != r.Op || !ok || prev.owner != r.Owner || prev.Name != v.Name || prev.Phrase != r.Confirm || !now.Before(prev.Expires) || prev.Level != v.Level || prev.UUID != v.UUID || prev.FSID != v.FSID || prev.Source != source || !reflect.DeepEqual(prev.Disks, disks) {
+	if (r.Op != "delete" && r.Op != "destroy" && r.Op != "reclaim") || prev.Action != r.Op || !ok || prev.owner != r.Owner || prev.Name != v.Name || prev.Phrase != r.Confirm || !now.Before(prev.Expires) || prev.Level != v.Level || prev.UUID != v.UUID || prev.FSID != v.FSID || prev.Source != source || !reflect.DeepEqual(prev.Disks, disks) {
 		return nil, errPlan
 	}
 	return nil, nil
@@ -374,7 +380,14 @@ func (m *Machine) retire(ctx context.Context, v Volume, disks []Disk, src string
 	if err := os.Remove(dir); err != nil {
 		return err
 	}
+	return m.archive(v)
+}
+func (m *Machine) archive(v Volume) error {
+	record := m.recordFile(v.Name)
 	v.Stage = "retired"
+	if err := os.Remove(m.guardFile(v.Name)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
 	if err := secure.Save(record, v); err != nil {
 		return err
 	}

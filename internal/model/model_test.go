@@ -37,7 +37,7 @@ func TestACLAndPersistence(t *testing.T) {
 		v.Users["mon"] = Account{Role: "member", Revision: 1, Password: pw, Groups: []string{"media"}}
 		v.Groups = []string{"media"}
 		v.Rules = []Rule{{Subject: "user:mon", Path: "/", Deny: Create | Write | Delete}, {Subject: "group:media", Path: "/local", Allow: All, Deny: 0}, {Subject: "user:mei", Path: "/local/p", Allow: 0, Deny: Read | Delete}, {Subject: "user:mei", Path: "/local/p/k", Allow: Read, Deny: 0}, {Subject: "*", Path: "/local/no", Allow: 0, Deny: Browse}}
-		v.Plugins["index"] = Grant{Source: "/local", Enabled: true, Generation: secure.Random(16)}
+		v.Plugins["index"] = Grant{User: "mei", Source: "/local", Enabled: true, Generation: secure.Random(16)}
 		return nil
 	})
 	if err != nil {
@@ -84,9 +84,10 @@ func TestEffectiveAccessExplanation(t *testing.T) {
 			{Subject: "group:team", Path: "/docs", Allow: All, Deny: 0},
 			{Subject: "*", Path: "/docs/restricted", Allow: 0, Deny: Write | Delete},
 			{Subject: "group:team", Path: "/other/subfolder", Allow: All, Deny: 0},
-			{Subject: "plugin:index", Path: "/docs/index/private", Allow: 0, Deny: Browse},
+			{Subject: "user:receiver", Path: "/docs/index/private", Allow: 0, Deny: Browse},
+			{Subject: "user:receiver", Path: "/reports", Allow: Browse | Create},
 		},
-		Plugins: map[string]Grant{"index": {Enabled: true, Source: "/docs/index", Output: "/reports"}},
+		Plugins: map[string]Grant{"index": {User: "receiver", Enabled: true, Source: "/docs/index", Output: "/reports"}},
 	}
 	for _, test := range []struct {
 		who, p  string

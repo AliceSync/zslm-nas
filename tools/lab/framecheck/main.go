@@ -136,18 +136,34 @@ func check(frame image.Image, dir, stage string) string {
 	switch stage {
 	case "welcome":
 		title = image.Rect(90, 175, 460, 252)
-	case "network", "disk", "confirm", "finish":
+	case "network", "disk", "confirm", "finish", "member", "protected":
 	default:
 		log.Fatal("invalid stage")
 	}
-	ref := load(filepath.Join(dir, stage+".png"))
+	name := stage
+	if stage == "protected" {
+		name = "disk"
+	}
+	ref := load(filepath.Join(dir, name+".png"))
 	if !matches(frame, ref, title) {
 		if stage == "finish" && matches(frame, load(filepath.Join(dir, "failure.png")), title) {
 			return "failure"
 		}
 		return "wait"
 	}
-	if (stage == "network" || stage == "disk") && !matches(frame, ref, image.Rect(345, 600, 655, 638)) {
+	if (stage == "network" || name == "disk") && !matches(frame, ref, image.Rect(345, 600, 655, 638)) {
+		return "wait"
+	}
+	if stage == "protected" {
+		b := screen(frame)
+		at := func(x, y int) rgb { return sample(frame, b.Min.X+(x*b.Dx()+1023)/1024, b.Min.Y+(y*b.Dy()+767)/768) }
+		// Only accept a disabled disk row and keyboard focus on the
+		// explicit opt-in button. The classification is checked via blkid.
+		if at(396, 233) != (rgb{240, 243, 247}) || at(555, 545) != (rgb{121, 182, 250}) {
+			return "wait"
+		}
+	}
+	if stage == "member" && !matches(frame, ref, image.Rect(355, 380, 968, 546)) {
 		return "wait"
 	}
 	if stage == "disk" && !focused(frame) {

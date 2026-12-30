@@ -12,8 +12,22 @@ sh -n installer/start
 sh -n installer/initramfs/zslmnas
 mkdir -p -- "$out"
 go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o "$out/installer" ./cmd/installer
-python3 -I installer/font.py "$out/font.bin"
-install -m644 /usr/share/doc/fonts-noto-cjk/copyright "$out/FONT-LICENSE"
+# By default use the installed distribution packages. A non-root Debian
+# builder may opt in to the private tree from debian-mirror.py instead.
+font=/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc
+license=/usr/share/doc/fonts-noto-cjk/copyright
+if [ -n "${ZSLMNAS_INSTALLER_PREFIX:-}" ]; then
+    prefix=$(realpath -e -- "$ZSLMNAS_INSTALLER_PREFIX")
+    case "$prefix" in *[!A-Za-z0-9_./-]*|/|/proc/*|/sys/*|/dev/*) echo 'Invalid installer tools path' >&2; exit 1;; esac
+    [ "$(stat -c '%u:%a' "$prefix")" = "$(id -u):700" ] || { echo 'Use a private installer tools directory' >&2; exit 1; }
+    font=$prefix$font
+    license=$prefix$license
+    # Scope private libraries to the renderer. Never affect Go, dpkg or QEMU.
+    LD_LIBRARY_PATH="$prefix/usr/lib/x86_64-linux-gnu" "$prefix/usr/bin/python3" -I installer/font.py "$out/font.bin" "$font"
+else
+    python3 -I installer/font.py "$out/font.bin" "$font"
+fi
+install -m644 "$license" "$out/FONT-LICENSE"
 install -m644 LICENSE packaging/GO-LICENSE internal/web/static/coast.png installer/grub.cfg installer/initramfs/zslmnas "$out/"
 install -m755 installer/start "$out/"
 ./scripts/version.sh >"$out/VERSION"

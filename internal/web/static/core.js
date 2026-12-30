@@ -71,12 +71,31 @@ export async function api(path,body,opts={}){
   if(opts.response)return res
   return res.json()
 }
+// These reads must finish or time out before the next poll. Limit the full
+// response, including JSON decoding, without cancelling a maintenance job.
+export async function readStatus(path,timeout=30000){
+ const parent=background.signal,ctl=new AbortController()
+ const stop=()=>ctl.abort()
+ if(parent.aborted)stop()
+ else parent.addEventListener('abort',stop,{once:true})
+ const timer=setTimeout(stop,timeout)
+ try{
+  return await api(path,undefined,{background:true,signal:ctl.signal})
+ }catch(e){
+  if(ctl.signal.aborted&&!parent.aborted)throw Error('读取状态超时，请检查管理网络或主机服务。')
+  throw e
+ }finally{
+  clearTimeout(timer)
+  parent.removeEventListener('abort',stop)
+ }
+}
 let expired=false
 export function expire(){
   if(expired||state.restarting)return
   expired=true
   background.abort()
   sessionStorage.setItem('loggedOut','1')
+  window.dispatchEvent(new Event('sessionending'))
   location.reload()
 }
 export const hostInfo=(op,name='')=>api('host?op='+op+'&name='+encodeURIComponent(name))
@@ -113,7 +132,27 @@ export const strongField=(label='设置密码')=>field(label,'newPassword','','p
 
 // Dialog body is built only by app templates. Values from the API must be
 // escaped before interpolation. Never evaluate server-provided HTML.
-export function dialog(title,body,opts={}){
+// Prompts live inside their owner's stacking context, even if a slow
+// preflight completes while another window has focus.
+export function prompts(owner){
+ const dialog=(title,body,opts={})=>showPrompt(title,body,{owner,...opts})
+ return {dialog,view:(title,body,opts={})=>dialog(title,body,{ok:'关闭',cancel:false,...opts})}
+}
+export function dialog(title,body,opts={}){return showPrompt(title,body,opts)}
+function showPrompt(title,body,opts={}){
+  const w=typeof opts.owner==='string'?state.windows.get(opts.owner):opts.owner===undefined?state.top:opts.owner
+  if(w?.closed||opts.owner&&!w)return Promise.resolve(null)
+  const prior=document.activeElement
+  const parent=w?.el||document.body
+  const layer=document.createElement('div')
+  layer.className=w?'prompt-layer':'floating-prompt'
+  const under=w&&(w.layers.at(-1)||w.body)
+  if(under)under.inert=true
+  if(w){
+    w.el.style.setProperty('--title-height', $('.titlebar',w.el).offsetHeight+'px')
+    w.layers.push(layer)
+    $('[data-act=reload]',w.el).disabled=true
+  }
   const dlg=document.createElement('dialog')
   dlg.className='modal '+(opts.wide?'wide ':'')+(opts.className||'')
   const confirm=opts.ok===undefined?'确定':opts.ok
@@ -123,23 +162,37 @@ export function dialog(title,body,opts={}){
     <footer><div class="form-error" role="alert"></div>${opts.cancel===false?'':action(opts.cancel||'取消','close','','flat')}
     ${confirm?`<button type="submit" class="btn ${opts.danger?'danger':'primary'}">${esc(confirm)}</button>`:''}</footer>
   </form>`
-  document.body.append(dlg)
+  layer.append(dlg)
+  parent.append(layer)
+  dlg.setAttribute('aria-label',title)
   const form=$('form',dlg)
   return new Promise(resolve=>{
-    let answer=null,busy=false
+    let answer=null,busy=false,settled=false
     // A native close event can arrive one frame after the dialog has stopped
     // blocking input. Resolve successful submissions in this task so callers
     // can mark stale views inert before another click reaches the old ETag.
     const settle=()=>{
+      if(settled)return
+      settled=true
       dlg.removeEventListener('close',settle)
-      dlg.remove()
+      layer.remove()
+      if(w){
+        w.layers=w.layers.filter(x=>x!==layer)
+        ;(w.layers.at(-1)||w.body).inert=false
+        $('[data-act=reload]',w.el).disabled=w.layers.length>0
+        if(w===state.top&&!w.closed&&!w.el.hidden&&prior?.isConnected&&w.el.contains(prior))prior.focus({preventScroll:true})
+      }
       resolve(answer)
     }
     const finish=()=>{dlg.close();settle()}
+    layer.cancelPrompt=()=>{if(!busy&&opts.dismiss!==false)finish()}
+    layer.isBusy=()=>busy
+    layer.dispose=()=>{answer=null;finish()}
     dlg.addEventListener('close',settle,{once:true})
     dlg.addEventListener('cancel',e=>{if(busy)e.preventDefault()})
     dlg.addEventListener('click',e=>{
-      if(!busy&&(e.target.closest('[data-act=close]')||e.target===dlg&&outside(dlg,e)))finish()
+      if(!busy&&e.target.closest('[data-act=close]'))finish()
+      e.stopPropagation()
     })
     form.addEventListener('submit',async e=>{
       e.preventDefault()
@@ -158,13 +211,14 @@ export function dialog(title,body,opts={}){
         submit.disabled=false;submit.textContent=confirm
       }finally{busy=false}
     })
-    dlg.showModal()
-    try{opts.ready?.(form,dlg)}catch(error){dlg.close();throw error}
+    const focused=()=>!w||state.top===w&&!w.el.hidden
+    if(focused())dlg.show()
+    else dlg.open=true
+    try{opts.ready?.(form,dlg)}catch(error){finish();throw error}
     const focus=$('input:not([type=checkbox]):not([type=hidden]),textarea,select',form)
-    if(focus)focus.focus()
+    if(focused())(focus||$('button[type=submit]',form)||$('button',form))?.focus({preventScroll:true})
   })
 }
-function outside(dlg,e){const b=dlg.getBoundingClientRect();return e.clientX<b.left||e.clientX>b.right||e.clientY<b.top||e.clientY>b.bottom}
 export const view=(title,body,opts={})=>dialog(title,body,{ok:'关闭',cancel:false,...opts})
 export const pre=text=>`<pre class="output">${esc(text)}</pre>`
 export function copyText(text){
@@ -186,6 +240,35 @@ export function closePopup(){
   $('#popup').hidden=true
   $('#popup').innerHTML=''
 }
+// Keep a single form and its unsaved fields while switching sections.
+// If built-in validation fails, reveal the first offending field.
+export function formTabs(form,initial,changed=()=>{}){
+ const tabs=$$('[data-section]',form),panes=$$('[data-fields]',form)
+ const show=name=>{
+  if(!panes.some(p=>p.dataset.fields===name))return
+  for(const pane of panes)pane.hidden=pane.dataset.fields!==name
+  for(const b of tabs){
+   const on=b.dataset.section===name
+   b.classList.toggle('active',on)
+   b.setAttribute('aria-pressed',String(on))
+  }
+  changed(name)
+ }
+ for(const b of tabs)b.onclick=()=>show(b.dataset.section)
+ let invalid=false
+ form.addEventListener('invalid',e=>{
+  if(invalid)return
+  invalid=true
+  queueMicrotask(()=>{invalid=false})
+  const pane=e.target.closest('[data-fields]')
+  if(pane)show(pane.dataset.fields)
+ },true)
+ show(initial)
+}
+export function formNav(labels){
+ return `<div class="tabs form-nav">${Object.entries(labels).map(([id,label])=>`<button type="button" data-section="${esc(id)}">${esc(label)}</button>`).join('')}</div>`
+}
+
 export function popup(html,anchor,handler,klass=''){
   const p=$('#popup')
   p.hidden=false;p.className=klass;p.innerHTML=html
@@ -202,11 +285,11 @@ export function popup(html,anchor,handler,klass=''){
 }
 export const menuItem=(id,ico,label,extra='')=>`<button data-act="${id}" ${extra}>${icon(ico,17)}${esc(label)}</button>`
 
-export function register(id,title,size,render,adminOnly=false){
-  state.apps.set(id,{id,title,size,render,adminOnly})
+export function register(id,title,size,render,adminOnly=false,options={}){
+  state.apps.set(id,{id,title,size,render,adminOnly,...options})
 }
-const allowed=cfg=>!(cfg.id==='remote'&&state.me.remote)&&(admin()||!cfg.adminOnly)
-export function apps(){return [...state.apps.values()].filter(allowed)}
+const allowed=cfg=>admin()||!cfg.adminOnly
+export function apps(){return [...state.apps.values()].filter(a=>!a.hidden&&allowed(a))}
 export function mobile(){return innerWidth<=760}
 function front(w){
   $$('.win.active').forEach(el=>el.classList.remove('active'))
@@ -215,6 +298,8 @@ function front(w){
   w.el.style.zIndex=++state.layer
   state.top=w
   updateDock()
+  if(w.layers.length&&!w.el.contains(document.activeElement))$('dialog[open] button',w.layers.at(-1))?.focus({preventScroll:true})
+
 }
 function updateDock(){
   $$('#dock [data-app]').forEach(el=>{
@@ -274,24 +359,36 @@ function drag(w,bar){
 export function openApp(id,params){
  closePopup()
  if(id==='home'){hideAll();return}
- let w=state.windows.get(id)
+ let key=id
+ if(id==='vnc'){
+  if(!/^[a-z][a-z0-9_-]{0,30}$/.test(params?.name||''))return
+  key='vnc-'+params.name
+ }
+ if(id==='terminal'&&params?.newWindow){
+  for(let i=2;state.windows.has(key);i++)key='terminal-'+i
+ }
+ let w=state.windows.get(key)
  if(w){
   front(w)
   bounds(w)
-  if(params)attempt(()=>w.navigate?.(params))
+  if(params&&!w.layers.length)attempt(()=>w.navigate?.(params))
+  if(!w.layers.length)w.focus?.()
   return w
  }
  const cfg=state.apps.get(id)
  if(!cfg||!allowed(cfg))return
+ const title=id==='vnc'?'VNC · '+params.name:id==='terminal'?cfg.title+' · '+(key.split('-')[1]||'1'):cfg.title
+ const glyph=cfg.glyph||id
  const el=document.createElement('section')
+ el.dataset.window=key
  el.className='win app-'+id
- el.setAttribute('aria-label',cfg.title)
- el.innerHTML=`<header class="titlebar"><div class="app-title">${tile(id,25)}<h1>${esc(cfg.title)}</h1></div><div class="title-tools">
- ${tool('refresh','刷新','reload')}<b></b>${tool('minus','最小化','minimize')}${tool('max','最大化','maximize')}${tool('close','关闭','closeWin')}</div></header>
+ el.setAttribute('aria-label',title)
+ el.innerHTML=`<header class="titlebar"><div class="app-title">${tile(glyph,25)}<h1>${esc(title)}</h1></div><div class="title-tools">
+ ${id==='terminal'?tool('plus','新建 SSH 窗口','newWindow'):''}${tool('refresh','刷新','reload')}<b></b>${tool('minus','最小化','minimize')}${tool('max','最大化','maximize')}${tool('close','关闭','closeWin')}</div></header>
  <div class="content">${loading()}</div>`
  $('#area').append(el)
  const body=$('.content',el)
- w={id,el,body,width:cfg.size[0],height:cfg.size[1],clean:[],closed:false,
+ w={id,key,el,body,title,glyph,layers:[],width:cfg.size[0],height:cfg.size[1],clean:[],closed:false,
    html(html){if(!this.closed)body.innerHTML=html},
    repeat(fn,ms){
     let t
@@ -304,9 +401,12 @@ export function openApp(id,params){
     this.clean.push(()=>clearTimeout(t))
    },
    close(){
+    if(this.closed)return
+    if(this.layers.some(x=>x.isBusy()))return notice('请等待当前操作结束')
     this.closed=true
+    for(const layer of this.layers.slice().reverse())layer.dispose()
     this.clean.forEach(fn=>fn())
-    el.remove();state.windows.delete(id);reselect()
+    el.remove();state.windows.delete(key);reselect()
    },
    minimize(){el.hidden=true;reselect()},
    maximize(){
@@ -321,7 +421,8 @@ export function openApp(id,params){
    }
  }
  place(w)
- state.windows.set(id,w)
+ Object.assign(w,prompts(w))
+ state.windows.set(key,w)
  front(w)
  el.addEventListener('pointerdown',()=>{if(w!==state.top)front(w)})
  const bar=$('.titlebar',el)
@@ -329,9 +430,10 @@ export function openApp(id,params){
  drag(w,bar)
  el.addEventListener('click',e=>{
   const b=e.target.closest('[data-act]')
-  if(!b||b.disabled||!el.contains(b))return
+  if(!b||b.disabled||!el.contains(b)||b.closest('dialog'))return
   const act=b.dataset.act
-  if(act==='closeWin')w.close()
+  if(act==='newWindow'&&w.id==='terminal')openApp('terminal',{newWindow:true})
+  else if(act==='closeWin')w.close()
   else if(act==='minimize')w.minimize()
   else if(act==='maximize')w.maximize()
   else if(act==='reload'||act==='retry')attempt(()=>w.reload())
@@ -345,7 +447,10 @@ export function openApp(id,params){
 window.addEventListener('resize',()=>{closePopup();state.windows.forEach(w=>bounds(w))})
 document.addEventListener('pointerdown',e=>{if(!e.target.closest('#popup,.popup-trigger'))closePopup()})
 document.addEventListener('keydown',e=>{
- if($('dialog[open]'))return
+ if(e.defaultPrevented||e.isComposing)return
+ const top=state.top
+ const layer=e.target.closest?.('.floating-prompt')||top?.layers.at(-1)
  if(e.key==='Escape'&&!$('#popup').hidden)closePopup()
+ else if(e.key==='Escape'&&layer){e.preventDefault();layer.cancelPrompt()}
  else if(e.altKey&&e.key.toLowerCase()==='m'&&state.top){e.preventDefault();state.top.minimize()}
 })

@@ -256,7 +256,7 @@ func (m *Machine) watchStorage(ctx context.Context) {
 // Automatic restart never clears a recorded safety stop. A manual recovery
 // rechecks hardware, filesystem, health, and remount flags before re-publishing.
 func (m *Machine) resumeVolume(ctx context.Context, v Volume) error {
-	if v.Stage != "ready" || v.Name == "local" || !volumeName.MatchString(v.Name) {
+	if (v.Stage != "ready" && v.Stage != "offline") || v.Name == "local" || !volumeName.MatchString(v.Name) {
 		return errPlan
 	}
 	reason := m.protected(v.Name)

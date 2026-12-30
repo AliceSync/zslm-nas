@@ -10,6 +10,7 @@ import (
 
 	"github.com/AliceSync/zslm-nas/internal/appliance"
 	"github.com/AliceSync/zslm-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/ups"
 )
 
 type API interface {
@@ -25,6 +26,12 @@ type ExportStatus struct {
 	Fingerprint string `json:"fingerprint,omitempty"`
 }
 type Request struct {
+	UPS      *ups.Policy        `json:"ups,omitempty"`
+	Local    string             `json:"local,omitempty"`
+	Link     *LinkConfig        `json:"link,omitempty"`
+	Listener int                `json:"listener,omitempty"`
+	Firewall *FirewallPolicy    `json:"firewall,omitempty"`
+	Network  *NetworkSpec       `json:"network,omitempty"`
 	Exports  []model.Share      `json:"exports,omitempty"`
 	Hardware *VM                `json:"hardware,omitempty"`
 	Slot     int                `json:"slot,omitempty"`
@@ -43,6 +50,10 @@ type Request struct {
 }
 
 type Reply struct {
+	UPS          *UPSStatus                `json:"ups,omitempty"`
+	Interfaces   *Interfaces               `json:"interfaces,omitempty"`
+	Firewall     *FirewallStatus           `json:"firewall,omitempty"`
+	VMNets       *VMNetworkList            `json:"vmNets,omitempty"`
 	VMNetwork    *VMNetwork                `json:"vmNetwork,omitempty"`
 	Export       *ExportStatus             `json:"export,omitempty"`
 	Found        []FoundPool               `json:"found,omitempty"`
@@ -64,22 +75,24 @@ type Reply struct {
 }
 
 type Disk struct {
-	candidate  string   // derived from lsblk in the agent only
-	Reusable   bool     `json:"reusable,omitempty"`
-	ATA        bool     `json:"ata,omitempty"`
-	Rotational bool     `json:"rotational,omitempty"`
-	Name       string   `json:"name"`
-	Model      string   `json:"model"`
-	Size       int64    `json:"size"`
-	Sector     int      `json:"sector"`
-	Serial     string   `json:"serial"`
-	WWN        string   `json:"wwn"`
-	Bus        string   `json:"bus"`
-	Mounts     []string `json:"mounts,omitempty"`
-	FSType     string   `json:"fstype,omitempty"`
-	Device     string   `json:"device"`
-	Sequence   string   `json:"sequence"`
-	Blocked    string   `json:"blocked,omitempty"`
+	Resettable  bool `json:"resettable,omitempty"`
+	reclaimKind string
+	candidate   string   // derived from lsblk in the agent only
+	Reusable    bool     `json:"reusable,omitempty"`
+	ATA         bool     `json:"ata,omitempty"`
+	Rotational  bool     `json:"rotational,omitempty"`
+	Name        string   `json:"name"`
+	Model       string   `json:"model"`
+	Size        int64    `json:"size"`
+	Sector      int      `json:"sector"`
+	Serial      string   `json:"serial"`
+	WWN         string   `json:"wwn"`
+	Bus         string   `json:"bus"`
+	Mounts      []string `json:"mounts,omitempty"`
+	FSType      string   `json:"fstype,omitempty"`
+	Device      string   `json:"device"`
+	Sequence    string   `json:"sequence"`
+	Blocked     string   `json:"blocked,omitempty"`
 }
 
 type Array struct {
@@ -96,6 +109,7 @@ type Array struct {
 }
 
 type Volume struct {
+	Active        bool      `json:"active,omitempty"` // Kernel mount present, even after a write guard revokes publication.
 	Protection    string    `json:"protection,omitempty"`
 	PoolState     string    `json:"poolState,omitempty"`
 	Name          string    `json:"name"`
@@ -129,6 +143,11 @@ type Service struct {
 }
 
 type VMDisk struct {
+	Image    string `json:"image,omitempty"` // relative to this guest's private directory, without extension
+	IO       string `json:"io,omitempty"`
+	Discard  bool   `json:"discard,omitempty"`
+	LimitMiB int    `json:"limitMiB,omitempty"`
+	ReadOnly bool   `json:"readOnly,omitempty"`
 	Slot     int    `json:"slot"`
 	Pool     string `json:"pool"`
 	FSID     string `json:"fsid,omitempty"`
@@ -139,26 +158,38 @@ type VMDisk struct {
 	Detached bool   `json:"detached"`
 }
 type VM struct {
-	Name     string   `json:"name"`
-	CPUs     int      `json:"cpus"`
-	Memory   int      `json:"memory"` // MiB
-	Disks    []VMDisk `json:"disks"`
-	SHA256   string   `json:"sha256"`
-	Network  bool     `json:"network"`
-	NIC      string   `json:"nic"`
-	Video    string   `json:"video"`
-	CPUModel string   `json:"cpuModel"`
-	Tablet   bool     `json:"tablet"`
-	Balloon  bool     `json:"balloon"`
-	RNG      bool     `json:"rng"`
-	UUID     string   `json:"uuid,omitempty"`
-	Revision uint64   `json:"revision"`
-	State    string   `json:"state,omitempty"`
-	ISO      bool     `json:"iso"`
-	ISOSize  int64    `json:"isoSize,omitempty"`
-	Engine   string   `json:"engine,omitempty"`
+	Link      string      `json:"link,omitempty"`
+	ExtraNICs []VMAdapter `json:"extraNICs,omitempty"`
+	Forwards  []Forward   `json:"forwards,omitempty"`
+	Sockets   int         `json:"sockets,omitempty"`
+	Threads   int         `json:"threads,omitempty"`
+	Firmware  string      `json:"firmware,omitempty"`
+	Boot      string      `json:"boot,omitempty"`
+	Clock     string      `json:"clock,omitempty"`
+	USB       string      `json:"usb,omitempty"`
+	Agent     bool        `json:"agent,omitempty"`
+	Serial    bool        `json:"serial,omitempty"`
+	Name      string      `json:"name"`
+	CPUs      int         `json:"cpus"`
+	Memory    int         `json:"memory"` // MiB
+	Disks     []VMDisk    `json:"disks"`
+	SHA256    string      `json:"sha256"`
+	Network   bool        `json:"network"`
+	NIC       string      `json:"nic"`
+	Video     string      `json:"video"`
+	CPUModel  string      `json:"cpuModel"`
+	Tablet    bool        `json:"tablet"`
+	Balloon   bool        `json:"balloon"`
+	RNG       bool        `json:"rng"`
+	UUID      string      `json:"uuid,omitempty"`
+	Revision  uint64      `json:"revision"`
+	State     string      `json:"state,omitempty"`
+	ISO       bool        `json:"iso"`
+	ISOSize   int64       `json:"isoSize,omitempty"`
+	Engine    string      `json:"engine,omitempty"`
 }
 type Features struct {
+	UEFI       bool `json:"uefi,omitempty"`
 	Single     bool `json:"single"`
 	ZFS        bool `json:"zfs"`
 	ZFSTools   bool `json:"zfsTools"`

@@ -1,4 +1,4 @@
-import {$,state,admin,demo,api,serverNow,icon,esc,action,tool,pill,hint,view,dialog,openApp,notice,field,select,check,copyText,defaultDir,date,loading} from './core.js'
+import {$,state,admin,demo,api,serverNow,icon,esc,action,tool,pill,hint,openApp,notice,field,select,check,copyText,defaultDir,date,loading} from './core.js'
 import {pathField,bindPaths} from './files.js'
 
 const labels={webdav:'WebDAV',smb:'SMB',nfs:'NFS',ftp:'FTP',dlna:'DLNA',sftp:'SFTP'}
@@ -44,7 +44,7 @@ function directoryShares(tab,info){
   }).join('')||hint('添加一项授权，选择客户端可访问的目录。撤销共享会保留原文件。')}
   ${native?hint('每次调整会断开此协议的现有会话。请勿将内网服务端口映射到公网。'):''}`
 }
-function grantEditor(tab,info,post,g={}){
+function grantEditor(dialog,tab,info,post,g={}){
  const native=tab!=='webdav',nfs=tab==='nfs'
  const ips=Object.fromEntries((info.interfaces||[]).map(i=>[i.host,i.name+' · '+i.host]))
  if(native&&!Object.keys(ips).length)throw Error('未找到可以监听的内网 IPv4 地址')
@@ -77,6 +77,7 @@ function grantEditor(tab,info,post,g={}){
 }
 
 export function sharePane(w,refresh,personal=false){
+ const {dialog,view}=w
  let tab=personal?'sftp':'webdav',status,policy,info,seq=0,pending=true,warning=''
  const draw=()=>{if(!w.closed)refresh()}
  const html=()=>{
@@ -110,7 +111,7 @@ export function sharePane(w,refresh,personal=false){
   if(act==='shareURL'&&g)return copyText(urlFor(g))
   if(act==='shareLog')return openApp('events',{tab:'journal',unit:'zslm-nas-'+tab+'.service'})
   let answer
-  if(act==='newShare'||act==='editShare')answer=await grantEditor(tab,info,post,g)
+  if(act==='newShare'||act==='editShare')answer=await grantEditor(dialog,tab,info,post,g)
   else{
    const ops={deleteShare:['delete','撤销共享','撤销后客户端将无法继续使用此授权。原文件保留。'],
     rotateShare:['rotate','重置共享密码','旧密码立即失效，客户端需要填写新密码。'],

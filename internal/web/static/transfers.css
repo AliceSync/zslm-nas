@@ -1,0 +1,22 @@
+.sync-menu{position:relative}
+#file-count{position:absolute;right:-2px;top:0;min-width:15px;padding:1px 3px;background:var(--blue);border-radius:10px;color:white;font-size:10px;line-height:13px;font-style:normal;font-weight:700}
+.transfer-center{gap:12px}
+.transfer-center .file-event,.transfer-row .line{display:flex;align-items:center;gap:12px}
+.transfer-center .file-event{padding:13px 15px}
+.transfer-center .file-event+.file-event{border-top:1px solid var(--line)}
+.transfer-center .file-event>svg{color:var(--blue);flex:none}
+.transfer-center .file-event .selectable,.transfer-row .job-detail,.upload-batch .uploads{overflow-wrap:anywhere}
+.transfer-row{display:grid;gap:10px;padding:14px 16px}
+.transfer-row .stack-info,.transfer-row .line,.transfer-center .file-event .stack-info{min-width:0;flex:1}
+.transfer-row .space-between{gap:8px;flex-wrap:wrap}
+.transfer-row .job-detail:empty,.upload-batch .uploads:empty{display:none}
+.transfer-row .job-detail,.upload-batch .upload-phase{color:var(--blue)}
+.upload-batch .uploads{max-height:10em;overflow:auto}
+.upload-batch .transfer-actions{margin-top:6px;flex-wrap:wrap}
+.transfer-row progress,.upload-batch progress{display:block;width:100%}
+@media(max-width:650px){
+ .transfer-center .file-event{padding:10px;display:grid;gap:4px;grid-template-columns:1fr auto}
+ .transfer-center .file-event>svg{display:none}
+ .transfer-center .file-event>.badge{grid-column:2;grid-row:1/3}
+ .transfer-center .file-event>small{grid-column:1}
+}

@@ -8,7 +8,7 @@
 
 ```sh
 sudo apt-get install --no-install-recommends qemu-system-x86 qemu-system-common \
-  qemu-system-gui seabios ovmf util-linux python3 openssh-client
+  qemu-system-gui seabios ovmf util-linux python3 openssh-client e2fsprogs
 mkdir -p lab
 v=$(./scripts/version.sh)
 iso="$PWD/dist/full/zslm-nas-$v-install-amd64.iso"
@@ -103,9 +103,13 @@ image=dist/full/zslm-nas-$v-disk-amd64.img.xz
 ISO_SHA256=$(sha256sum "$iso" | cut -d' ' -f1)
 IMAGE_SHA256=$(sha256sum "$image" | cut -d' ' -f1)
 python3 -I -u tools/lab/smoke-iso.py "$iso" "$ISO_SHA256" --bus sata --finish reboot --screenshots lab/bios
+python3 -I -u tools/lab/smoke-iso.py "$iso" "$ISO_SHA256" --member --screenshots lab/md
+python3 -I -u tools/lab/smoke-iso.py "$iso" "$ISO_SHA256" --partition-member --bus nvme --screenshots lab/mdpart
 python3 -I -u tools/lab/smoke-iso.py "$iso" "$ISO_SHA256" --uefi-cd --bus scsi --finish reboot --screenshots lab/scsi
 python3 -I -u tools/lab/smoke-iso.py "$iso" "$ISO_SHA256" --uefi-usb --bus nvme --finish off --screenshots lab/usb
 ```
+
+`--member` 在全新的私有稀疏盘中写入合成 MD 1.2 标识，`--partition-member` 使用旧表第 2 分区。两者均不使用宿主设备。测试确认默认保护、允许选择、额外警告、返回未写盘、重新确认、安装与 HTTPS 首启。该标识仅模拟非活动成员，完整阵列操作见下文。
 
 默认由 `build-installer.sh` 生成参考画面。如构建时已将同一安装器的 `installer --preview 目录` 结果保留，可给每条 `smoke-iso.py` 命令加 `--reference 目录`。此时无需在试装机上安装字体和 Pillow。画面对比使用仓库内的 Go 标准库工具 `tools/lab/framecheck`，需安装与项目匹配的 Go。
 
@@ -123,9 +127,9 @@ ZSLMNAS_VM_DATA_GIB=2 ./tools/lab/browser-test.sh --rebuild "$image" "$IMAGE_SHA
 
 - `--entry` 需至少 12 GiB。只用一块私有系统盘，测试浏览器首位管理员、控制台、同名 Web SSH、sudo、真实网页重启、上线提示与重新登录。
 - `--raid1` 默认使用两块新的 20 GiB 虚拟数据盘，需至少 45 GiB 空间。空间有限可用 `ZSLMNAS_VM_DATA_GIB=2`，需至少 12 GiB。网页先核对从单盘到双盘的布局选项，再创建 MD RAID 1，等待同步，写入并回读文件，重启后比对成员、阵列、文件系统标识和内容。
-- `--rebuild` 用三块 2 GiB 虚拟盘时需预留 18 GiB。先用接口创建含样本的 RAID 5，验证冷启动后关机。仅替换来宾系统盘，使用新证书重新注册管理员。用浏览器扫描、接管、卸载、重新挂载，验证读回后确认销毁。核对界面中的可复用磁盘与布局，依次验证单盘 ext4 和同盘重建 RAID 5。不会访问物理盘。
+- `--rebuild` 用三块 2 GiB 虚拟盘时需预留 18 GiB。先用接口创建含样本的 RAID 5，验证冷启动后关机。仅替换来宾系统盘，使用新证书重新注册管理员。用浏览器扫描、接管、卸载、重新挂载，验证读回后确认销毁。核对三盘可用的每一种 MD 布局，模拟未完成上传、二次确认卸载、旧 ext4 UUID 不匹配和离线复用，再用相同三盘重建 RAID 5。不会访问物理盘。
 - `--vm` 需至少 12 GiB。先在两个浏览器标签页测试网页入口试用、取消、确认 10443 及恢复 443。通过个人 Web SSH 登录，在来宾中用已核验 ISO 的 GRUB 文件生成测试光盘，验证无网络的嵌套虚拟机、关机保护和图形控制台键盘。未安装第三方来宾系统。
-- `--nested` 至少预留 32 GiB，使用 20 GiB 虚拟数据盘，建议开启嵌套 KVM。使用同一版本的整盘与 ISO，并按上面的试装步骤准备 Go、字体与 Pillow，或追加 `--reference 目录`。外层作死Nas 从全新整盘启动，在独立数据池新建 16 GiB QCOW2 磁盘。浏览器通过 Web VNC 选择磁盘并离线安装。关机后弹出光盘，启用测试来宾内的默认 NAT 并添加 VirtIO 网卡。检查硬盘首启的字符画、指纹行、DHCP 租约及 HTTPS 注册状态。最后通过 ACPI 关机并删除临时来宾和池。
+- `--nested` 至少预留 32 GiB，使用 20 GiB 虚拟数据盘，建议开启嵌套 KVM。使用同一版本的整盘与 ISO，并按上面的试装步骤准备 Go、字体与 Pillow，或追加 `--reference 目录`。外层作死Nas 从全新整盘启动，在独立数据池新建 16 GiB QCOW2 磁盘。浏览器通过 Web VNC 选择磁盘并离线安装。关机后弹出光盘，检查硬盘首启的字符画、指纹行、DHCP 租约及 HTTPS 注册状态。另接入用户态 NAT，核验从外层回环 18443 到内层 443 的证书及初始化响应。最后通过 ACPI 关机并删除临时来宾和池。
 - 五项测试均校验 16 GiB 整盘或对应压缩包，完成后只保留测试截图。对照 `login.png`、`login-enter.png` 与双盘用例的 `reboot-login.png`，确认空回车和重启后仍显示地址和指纹。先审核截图再分享。
 
 ## 串行验收
@@ -138,14 +142,16 @@ python3 -I -u tools/lab/acceptance.py "$image" "$IMAGE_SHA256" lab/core --dry-ru
 python3 -I -u tools/lab/acceptance.py "$image" "$IMAGE_SHA256" lab/core
 python3 -I -u tools/lab/acceptance.py "$image" "$IMAGE_SHA256" lab/storage --only fault raid5 rebuild
 python3 -I -u tools/lab/acceptance.py "$image" "$IMAGE_SHA256" lab/iso \
-  --iso "$iso" "$ISO_SHA256" --only bios uefi usb vm nested
+  --iso "$iso" "$ISO_SHA256" --only member partition bios uefi usb vm nested
 ```
 
-默认执行 `availability accounts sftp hardware standby fault raid5 raid6 raid10 entry raid1 rebuild`。其中 `fault` 包括单盘、镜像成员故障和恢复，`rebuild` 替换系统盘并找回三盘阵列。传入下表中的可选材料会加入对应测试。使用 `--only` 时仅按给定顺序运行，仍须提供所需材料。加 `--dry-run` 只核对参数并显示计划。
+默认执行 `availability accounts sftp applications interfaces firewall hardware standby fault raid5 raid6 raid10 entry raid1 rebuild`。其中 `fault` 包括单盘、镜像成员故障和恢复，`rebuild` 替换系统盘并找回三盘阵列。传入下表中的可选材料会加入对应测试。使用 `--only` 时仅按给定顺序运行，仍须提供所需材料。加 `--dry-run` 只核对参数并显示计划。
 
 | 附加选项 | 测试 |
 | --- | --- |
-| `--iso 安装镜像 SHA256`，可加 `--reference 预览目录` | `bios uefi usb vm nested` |
+| `--iso 安装镜像 SHA256`，可加 `--reference 预览目录` | `member partition bios uefi usb vm nested` |
+| `--infrastructure-mirror 目录` | `ups`，使用签名的 Debian NUT 包和本地测试端点 |
+| `--probe 测试光盘 SHA256` | `link`，检查 [TCP 与 UDP 映射](#虚拟机端口映射) |
 | `--sharing-mirror 目录`，见[共享缓存](#共享协议客户端) | `sharing` |
 | `--zfs-mirror 目录`，见[维护缓存](#软件包安装和可选-openzfs-实验) | `packages zfs`，通过浏览器检查下载中止和 DKMS 编译 |
 | `--relay AMD64中继归档 SHA256`，见[中继条件](#完整中继与网络测试) | `relay` |
@@ -190,6 +196,21 @@ ZSLMNAS_VM_DATA_GIB=4 python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_
 - `--sftp` 用独立设备公钥检查限目录访问、撤销空闲会话、新建文件、拒绝覆盖和删除、停用与管理入口隔离。
 - `--standby` 验证设备与策略绑定、拒绝系统盘、冷启动和禁用命令。另在真实硬件上核实实际待机和唤醒。
 
+### 应用权限、网卡、防火墙与 UPS
+
+`--applications` 核对工作进程身份、受限根目录和网络隔离，验证授权目录、排除项、报告创建、校验基线、停用用户和冷启动。`--interfaces` 在来宾内试用 DHCP、静态地址和回退。`--firewall` 检查独立 nftables 表，默认丢弃、SSH 和网页放行、端口试用与冲突回退。不要同时在来宾内手工改网卡或启停服务。
+
+`--infrastructure-lab` 从 Debian 官方签名归档准备 NUT 测试所需的本地缓存。已有相同选项的完整缓存时先加 `--verify-only`。仅在临时来宾内安装。验证 dummy-ups、upsd、本机驱动套接字、状态过期、证书校验、掉电重复确认和正常关机。
+
+USB 测试使用来宾内核的 `dummy_hcd` 和 [HID gadget](https://docs.kernel.org/usb/gadget_hid.html)，仅绑定虚拟控制器 `dummy_udc.0`。测试设备只提供 [UPS 状态和电量](https://github.com/networkupstools/nut/blob/v2.8.1/drivers/apc-hid.c)，用 Debian 的 `usbhid-ups` 读取。测试关机由独立的 NUT TLS 用例触发。实体 USB UPS 仍需按具体型号验证。
+
+```sh
+python3 -I -u tools/lab/acceptance.py "$image" "$IMAGE_SHA256" lab/controls \
+  --only applications interfaces firewall
+python3 -I tools/debian-mirror.py --infrastructure-lab lab/power-debian
+python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_SHA256" --ups-mirror lab/power-debian
+```
+
 ### 本地候选包与其他 RAID 等级
 
 `--candidate-deb` 用于测试本仓库构建的可信软件包。先核对构建结果，将 SHA-256 写入 `DEB_SHA256`。脚本在来宾中以 root 再次核对摘要和包名，再用 dpkg 安装，随后用原证书和账户登录。校验和只能验证文件一致，自行核对来源和构建环境。
@@ -225,8 +246,22 @@ ZSLMNAS_VM_DATA_GIB=2 python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_
 ZSLMNAS_VM_DATA_GIB=2 python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_SHA256" --hardware
 ```
 
-- `--rebuild` 建立带文件的 MD RAID 5，验证手动卸载后重启保持离线。保留三块数据盘，用已验证的全新系统盘替换临时系统盘。核对新身份、三块成员保护、重新发现、拒绝过期凭据、接管和内容读回。验证清空需要管理员密码，释放后的盘依次重用为单盘 ext4 和 RAID 5。
-- `--hardware` 在真实 libvirt 中测试可选摘要、错误摘要拒绝、关机后编辑、跨池加盘、raw、qcow2、VirtIO、SCSI、SATA、断开再挂回、旧配置拒绝与在用池保护。另核对 E1000E 网卡、网络端口保护、开机启动和停网。此用例用最小测试介质核对设备。可启动镜像和控制台由 `--vm` 及 `--nested` 验证。
+- `--rebuild` 建立带文件的 MD RAID 5，验证手动卸载后重启保持离线。保留三块数据盘，用已验证的全新系统盘替换临时系统盘。核对新身份、三块成员保护、重新发现、拒绝过期凭据、接管和内容读回。验证清空需要管理员密码、普通卸载拒绝待续传文件、强制卸载保留已发布文件、身份过期的池不可挂载但可单独清理，释放后的盘依次重用为单盘 ext4 和 RAID 5。
+- `--hardware` 以 libvirt 核对 ISO 副本、中文路径、RAW、QCOW2、总线、CPU 拓扑、固件、外设、编辑回滚和挂载依赖。另测试 DHCP、默认和自建网络、路由、隔离、桥接、多网卡、端口释放和停网。完整安装和 VNC 见 `--nested`。
+
+### 虚拟机端口映射
+
+先准备[已验证的 Debian 构建缓存](BUILD.md#缓存与离线重建)，并设置 `cache`、`iso`、`image` 及各自已核实的摘要。需要 `xorriso`、`cpio`、`kmod`、`xz`、`gzip` 和项目指定的 Go 工具链。下列命令在私有目录生成无持久数据的测试光盘。用全新目录，勿指向系统根目录或已有文件。
+
+```sh
+python3 -I tools/debian-mirror.py "$cache" --builder --verify-only --seed lab/probe-seed
+./tools/lab/make-network-probe.sh lab/probe-seed "$iso" "$ISO_SHA256" lab/probe.iso
+PROBE_SHA256=$(sha256sum lab/probe.iso | cut -d' ' -f1)
+python3 -I -u tools/lab/acceptance.py "$image" "$IMAGE_SHA256" lab/link \
+  --probe lab/probe.iso "$PROBE_SHA256" --only link
+```
+
+检查传入和返回的 TCP 与 UDP 数据，并在客户机关机后检查端口释放。外层 QEMU 保持 `restrict=on`。测试只在来宾中临时补上默认路由供 `passt` 使用，不改变宿主网络。
 
 ### 共享协议客户端
 
@@ -250,7 +285,7 @@ python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_SHA256" --zfs-mirror l
 两个测试分别创建新来宾，APT 经测试用 HTTPS 和 CONNECT 代理访问归档，再次校验发行签名。临时源、凭据、测试程序和信任配置都不进入正式镜像。
 
 - `--package-mirror` 需项目指定的 Go 工具链和 12 GiB 临时空间。用 `aptlab` 标记编译维护引擎的独立测试，保持生产代码的源配置校验，仅为本次测试将 APT 传输切换到本地受信归档。实际预览、安装 `make`，核对会话绑定、dpkg 版本和网页包清单。
-- `--zfs-mirror` 使用同一 Go 工具链和维护引擎预览并安装 OpenZFS、DKMS 和内核头文件，核对全部变更的版本、重启前后的内核模块、加载服务与自动导入保护。软件模拟编译模块耗时较长。测试双盘镜像、按 GUID 导入、健康池冷启动后自动挂载、临时离线一块镜像成员、降级保护、重新上线后重启仍保持保护、手动恢复、数据读回及快照保护，再检查单盘池、RAIDZ1、RAIDZ2 与空池删除。四组共用十块不同的稀疏盘，临时目录需要 212 GiB 可用空间。设 `ZSLMNAS_VM_DATA_GIB=2` 时需 32 GiB。
+- `--zfs-mirror` 使用同一 Go 工具链和维护引擎预览并安装 OpenZFS、DKMS 和内核头文件，核对全部变更的版本、重启前后的内核模块、加载服务与自动导入保护。软件模拟编译模块耗时较长。测试双盘镜像、按 GUID 导入、健康池冷启动后自动挂载、临时离线一块镜像成员、降级保护、重新上线后重启仍保持保护、手动恢复、数据读回及快照保护，再检查单盘、条带、双盘和三盘镜像、RAIDZ1/2/3 及其最小盘数、重新导入、空池删除和成员复用。测试共用十块不同的稀疏盘，临时目录需要 212 GiB 可用空间。设 `ZSLMNAS_VM_DATA_GIB=2` 时需 32 GiB。
 - 在上述任一命令追加 `--web-maintenance`，使用真实 HTTPS 管理接口配置代理、预览与确认。仅在一次性来宾的手动维护单元加载测试引擎，替换软件源传输。检查会话绑定、进度、系统日志、任务归档、重复预览与 dpkg 版本。`--package-mirror` 另测服务启动失败、旧停止凭据、下载中止与重试。`--zfs-mirror` 另测实际编译阶段和 CPU 用时。
 
 #### 用浏览器核对维护任务
@@ -294,6 +329,10 @@ python3 -I -u tools/lab/smoke-cloud.py "$image" "$IMAGE_SHA256" "$kit" "$KIT_SHA
 建议为 `TMPDIR` 保留至少 12 GiB。脚本仅将 Web 和 SSH 转发到随机回环端口，QEMU 使用 `restrict=on`。它固定本次校验镜像的首次 HTTPS 证书，并通过该连接取得 SSH 指纹，随后用临时账户在**虚拟机内**执行 sudo 安装中继。勿在多人共享的构建机运行首次注册测试。
 
 验收包含并发首次注册、系统身份、禁止 root 远程登录、中继安装与重装、独立设备审批、DoH 引导、认证代理、系统解析器、网页证书与登录、吊销、手动还原、真实等待 120 秒的自动回滚和离线备份。试验代理只允许测试服务的固定目标。临时证书仅交给来宾中的测试服务。网页验证邮箱后开启二步验证，检查登录、注销其他会话以及验证码防重放。上传测试文件后，核对系统名称、测试 SMTP、Bark、ntfy 和 Gotify 四个独立接收端及投递记录。测试结束后销毁虚拟机。无真实网络或公网证书签发。
+
+## 最小 MD 实验
+
+只想检查阵列创建与离线复用时，可单独执行 `./scripts/qemu-builder.sh --disk-test`。它使用 Debian 签名工具和专用 `disklab` 测试程序启动无网卡的临时来宾，创建四块 1 GiB 稀疏虚拟盘。测试在识别专用内核标记和全部序列号后才写入。检查单盘 ext4 及不同盘数的 RAID 0/1/4/5/6/10、卸载与复用。使用离线缓存时指定 `ZSLMNAS_DEBIAN_MIRROR=file://绝对路径`，提前用 `--builder --disk-lab` 准备缓存。
 
 ## 无线测试
 

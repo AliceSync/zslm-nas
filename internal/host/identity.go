@@ -123,6 +123,17 @@ func inventoryReply(disks []Disk, arrays []Array, vs []Volume, f *Features) (Rep
 	if err := reserveRecorded(vs, disks); err != nil {
 		return Reply{}, err
 	}
+	for i, d := range disks {
+		if d.reclaimKind == "" || d.reclaimKind == "missing-label" {
+			continue
+		}
+		if _, state := resolveMember(d, disks); state != "matched" {
+			continue
+		}
+		disks[i].Resettable = !slices.ContainsFunc(vs, func(v Volume) bool {
+			return slices.ContainsFunc(v.Disks, func(old Disk) bool { return overlaps(old, d) })
+		})
+	}
 	reports := make(map[string][]MemberStatus, len(vs))
 	for _, v := range vs {
 		_, reports[v.Name] = resolveMembers(v.Disks, disks)

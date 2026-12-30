@@ -21,6 +21,9 @@ import (
 )
 
 type Machine struct {
+	ups                 upsMonitor
+	links               linkState
+	fw                  fwState
 	checks, scans       sync.Map
 	driveResults        sync.Map
 	health              healthStore
@@ -46,6 +49,12 @@ func NewMachine(uid, gid int) *Machine {
 
 func (m *Machine) Do(ctx context.Context, v Request) (Reply, error) {
 	switch v.Op {
+	case "ups":
+		return m.changeUPS(ctx, v)
+	case "interfaces":
+		return m.interfaces(ctx, v)
+	case "firewall":
+		return m.firewall(ctx, v)
 	case "exports":
 		return m.controlExports(ctx, v)
 	case "sftp":
@@ -61,7 +70,7 @@ func (m *Machine) Do(ctx context.Context, v Request) (Reply, error) {
 	case "health":
 		vs, e := m.records()
 		info := m.healthReport(false)
-		return Reply{Arrays: readArrays(), Volumes: vs, Health: &info}, e
+		return Reply{Arrays: readArrays(), Volumes: vs, Health: &info, UPS: m.upsInfo(false)}, e
 	case "disk-settings", "disk-test", "pool-maintenance":
 		if err := m.storageOps.enter(ctx); err != nil {
 			return Reply{}, err
@@ -101,12 +110,12 @@ func (m *Machine) Do(ctx context.Context, v Request) (Reply, error) {
 			reply.Maintenance = m.maintenanceList(reply)
 		}
 		return reply, err
-	case "plan", "commit", "mount", "unmount", "discover", "adopt", "delete-plan", "delete", "destroy-plan", "destroy":
+	case "plan", "commit", "mount", "unmount", "unmount-check", "discover", "adopt", "delete-plan", "delete", "destroy-plan", "destroy", "reclaim", "reclaim-plan":
 		if err := m.storageOps.enter(ctx); err != nil {
 			return Reply{}, err
 		}
 		defer m.storageOps.leave()
-		if slices.Contains([]string{"delete-plan", "delete", "destroy-plan", "destroy", "unmount"}, v.Op) {
+		if slices.Contains([]string{"delete-plan", "delete", "destroy-plan", "destroy", "unmount", "unmount-check", "reclaim", "reclaim-plan"}, v.Op) {
 			if !m.vmMu.TryLock() {
 				return Reply{}, errors.New("请等待虚拟机操作结束")
 			}
@@ -116,8 +125,10 @@ func (m *Machine) Do(ctx context.Context, v Request) (Reply, error) {
 			}
 		}
 		switch v.Op {
-		case "unmount":
-			return Reply{}, m.detach(ctx, v.Name)
+		case "reclaim", "reclaim-plan":
+			return m.reclaim(ctx, v)
+		case "unmount", "unmount-check":
+			return m.detach(ctx, v)
 		case "discover", "adopt":
 			return m.discover(ctx, v)
 		case "delete-plan", "delete", "destroy-plan", "destroy":
@@ -128,7 +139,7 @@ func (m *Machine) Do(ctx context.Context, v Request) (Reply, error) {
 		return smart(ctx, m.r, v.Name)
 	case "services", "logs", "service", "plugin":
 		return manage(ctx, m.r, v)
-	case "vms", "vm", "vm-network":
+	case "vms", "vm", "vm-network", "vm-networks":
 		return m.vmAction(ctx, v)
 	default:
 		return Reply{}, errors.New("未知的主机操作")
@@ -179,6 +190,7 @@ func (m *Machine) records() ([]Volume, error) {
 		point := filepath.Join(m.volumes, v.Name)
 		num, mounted := mountInfo(point)
 		data, statErr := os.Lstat(filepath.Join(point, "data"))
+		v.Active = mounted && num != ""
 		v.Mounted = mounted && num != "" && statErr == nil && v.Stage == "ready" && m.registry.Match(v.Name, data, m.uid, m.gid)
 		v.Protection = m.protected(v.Name)
 		if value, ok := m.poolStates.Load(v.Name); ok {
@@ -270,6 +282,9 @@ func (m *Machine) storage(ctx context.Context, req Request) (Reply, error) {
 func arguments(plan Plan) []string {
 	name := "gn_" + plan.Name
 	args := []string{"--create", "/dev/md/" + name, "--metadata=1.2", "--name=" + name, "--level=" + plan.Level, "--raid-devices=" + strconv.Itoa(len(plan.Disks))}
+	if plan.Level == "10" {
+		args = append(args, "--layout=n2")
+	}
 	for _, d := range plan.Disks {
 		args = append(args, "/dev/"+d.Name)
 	}
@@ -359,6 +374,17 @@ func (m *Machine) create(ctx context.Context, p Plan) error {
 		return e
 	}
 	dev := "/dev/" + a.Device
+	// Recreating the same layout can expose the prior ext4 superblock
+	// inside a freshly created MD, beyond the member metadata. Limit this
+	// cleanup to the just-created device, after checking every slave again.
+	if slices.ContainsFunc(p.Disks, func(d Disk) bool { return d.Reusable }) {
+		if !generationUnchanged(p.Disks) || diskField(a.Device, "md/uuid") != v.UUID || !empty("/sys/class/block/"+a.Device+"/holders") {
+			return errPlan
+		}
+		if _, e = m.r.run(ctx, time.Minute, nil, wipefs, "--lock=yes", "--all", "--types", "ext4", dev); e != nil {
+			return e
+		}
+	}
 	if e = noSignatures(ctx, m.r, dev); e != nil {
 		return e
 	}
@@ -626,6 +652,9 @@ func (m *Machine) publish(ctx context.Context, v Volume, dir string) error {
 // Restore never creates pools or filesystems. Debian assembles MD arrays.
 // Only registered identities are mounted. Protected volumes stay offline.
 func (m *Machine) Restore(ctx context.Context) {
+	m.restoreFirewall(ctx)
+	m.restoreLinks()
+	go m.watchUPS(ctx)
 	defer func() { go m.watchStorage(ctx) }()
 	if m.appliance != nil {
 		go m.appliance.WatchNetwork(ctx)

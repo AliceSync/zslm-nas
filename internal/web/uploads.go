@@ -40,6 +40,11 @@ func (s *Server) uploadAPI(w http.ResponseWriter, r *http.Request, a session) (a
 			if !model.Clean(in.Path) {
 				return nil, vault.ErrPath
 			}
+			_, leave, err := s.ioGate.enter(w, r, in.Path)
+			if err != nil {
+				return nil, err
+			}
+			defer leave()
 			p, e := s.uploads.Begin(owner, who, in.Path, in.Size)
 			s.audit.result(a.User, ip(r), "分块上传", in.Path, e)
 			return p, e
@@ -56,6 +61,15 @@ func (s *Server) uploadAPI(w http.ResponseWriter, r *http.Request, a session) (a
 		if r.ContentLength <= 0 || r.ContentLength > vault.ChunkSize {
 			return nil, vault.ErrLimit
 		}
+		job, e := s.uploads.Get(owner, q.Get("id"))
+		if e != nil {
+			return nil, e
+		}
+		r, leave, e := s.ioGate.enter(w, r, job.Path)
+		if e != nil {
+			return nil, e
+		}
+		defer leave()
 		current := s.sessionFlow(a)
 		p, e := s.uploads.Append(r.Context(), owner, q.Get("id"), offset, r.ContentLength, r.Header.Get("X-Upload-Prefix"), r.Header.Get("X-Chunk-SHA256"), uploadBody(w, r, current), current)
 		if e != nil {

@@ -39,7 +39,7 @@ type Account struct {
 }
 
 type Rule struct {
-	Subject  string `json:"subject"` // "user:alice", "group:family", "plugin:index" or "*"
+	Subject  string `json:"subject"` // "user:alice", "group:family" or "*"
 	Path     string `json:"path"`
 	Allow    Access `json:"allow"`
 	Deny     Access `json:"deny"`
@@ -47,11 +47,14 @@ type Rule struct {
 }
 
 type Grant struct {
-	Source     string `json:"source"`
-	Output     string `json:"output"`
-	Interval   int    `json:"interval"` // minutes, 0 means one run per trigger
-	Enabled    bool   `json:"enabled"`
-	Generation string `json:"generation"`
+	User       string   `json:"user"`
+	Epoch      uint64   `json:"epoch"`
+	Exclude    []string `json:"exclude,omitempty"`
+	Source     string   `json:"source"`
+	Output     string   `json:"output"`
+	Interval   int      `json:"interval"` // minutes, 0 means one run per trigger
+	Enabled    bool     `json:"enabled"`
+	Generation string   `json:"generation"`
 }
 
 type State struct {
@@ -157,6 +160,9 @@ func (s *Store) Update(update func(*State) error) error {
 		return err
 	}
 	if err = update(&next); err != nil {
+		return err
+	}
+	if err = next.reconcileApplications(s.Snapshot()); err != nil {
 		return err
 	}
 	if err = next.Validate(); err != nil {
@@ -331,13 +337,13 @@ func (s *State) Validate() error {
 		}
 		kind, n, _ := strings.Cut(r.Subject, ":")
 		_, user := s.Users[n]
-		if r.Subject != "*" && !(kind == "user" && user || kind == "group" && groups[n] || kind == "plugin" && Plugin(n) && r.Allow == 0) {
-			return errors.New("授权主体不存在，插件规则仅允许拒绝")
+		if r.Subject != "*" && !(kind == "user" && user || kind == "group" && groups[n]) {
+			return errors.New("请指定已有用户、用户组或所有用户")
 		}
 	}
 	for id, g := range s.Plugins {
-		if !Plugin(id) || !Clean(g.Source) || g.Source == "/" || g.Output != "" && (!Clean(g.Output) || g.Output == "/" || Under(g.Source, g.Output) || Under(g.Output, g.Source)) || g.Interval != 0 && (g.Interval < 5 || g.Interval > 10080) || !secure.Hex(g.Generation, 16) {
-			return errors.New("插件授权无效，输入和报告目录必须分开，周期为 0 或 5 至 10080 分钟")
+		if _, ok := s.Users[g.User]; !ok || !Plugin(id) || !g.validScope() || g.Interval != 0 && (g.Interval < 5 || g.Interval > 10080) || !secure.Hex(g.Generation, 16) {
+			return errors.New("应用授权无效，输入和报告目录必须分开，周期为 0 或 5 至 10080 分钟")
 		}
 	}
 	if e := s.validateMedia(); e != nil {
@@ -372,64 +378,36 @@ func (s *State) resolve(who, p string, why *Decision) Access {
 	if personal && !Name(who) {
 		return 0
 	}
+	if id, isApplication := strings.CutPrefix(who, "plugin:"); isApplication {
+		return s.applicationRights(id, p, why)
+	}
 	u, ok := s.Users[who]
-	plugin := strings.HasPrefix(who, "plugin:")
 	var allow, deny Access
-	if plugin {
-		id := strings.TrimPrefix(who, "plugin:")
-		g := s.Plugins[id]
+	if why != nil {
+		why.Role = u.Role
+		why.Disabled = !ok || u.Disabled
+		why.Root = "/"
+	}
+	if !ok || u.Disabled {
+		return 0
+	}
+	if u.Role == "admin" && !personal {
 		if why != nil {
-			why.Role = "plugin"
-			why.Disabled = !g.Enabled
-			why.Scope = "outside"
+			why.Granted = All
 		}
-		if !g.Enabled {
-			return 0
+		return All
+	}
+	if p == "/" {
+		allow = Browse
+	}
+	if home := s.Home(who); home != "" {
+		if p == path.Dir(home) {
+			allow |= Browse
 		}
-		if Under(g.Source, p) {
+		if Under(home, p) {
+			allow = All
 			if why != nil {
-				why.Scope = "source"
-				why.Root = g.Source
-			}
-			allow = Browse
-			if id != "index" {
-				allow |= Read
-			}
-		}
-		if g.Output != "" && (p == g.Output || path.Dir(p) == g.Output) {
-			if why != nil {
-				why.Scope = "output"
-				why.Root = g.Output
-			}
-			allow = Browse | Create
-		}
-	} else {
-		if why != nil {
-			why.Role = u.Role
-			why.Disabled = !ok || u.Disabled
-			why.Root = "/"
-		}
-		if !ok || u.Disabled {
-			return 0
-		}
-		if u.Role == "admin" && !personal {
-			if why != nil {
-				why.Granted = All
-			}
-			return All
-		}
-		if p == "/" {
-			allow = Browse
-		}
-		if home := s.Home(who); home != "" {
-			if p == path.Dir(home) {
-				allow |= Browse
-			}
-			if Under(home, p) {
-				allow = All
-				if why != nil {
-					why.Scope = "home"
-				}
+				why.Scope = "home"
 			}
 		}
 	}
@@ -437,7 +415,7 @@ func (s *State) resolve(who, p string, why *Decision) Access {
 	// public. Grant a group directly on a home or one of its descendants.
 	private := s.NamedFolder(p)
 	for _, r := range s.Rules {
-		if !plugin && private != "" && !Under(private, r.Path) {
+		if private != "" && !Under(private, r.Path) {
 			r.Allow = 0
 			if r.Deny == 0 {
 				continue
@@ -454,13 +432,11 @@ func (s *State) resolve(who, p string, why *Decision) Access {
 				continue
 			}
 		}
-		if r.Subject == "*" || plugin && r.Subject == who || !plugin && (r.Subject == "user:"+who || strings.HasPrefix(r.Subject, "group:") && slices.Contains(u.Groups, r.Subject[6:])) {
+		if r.Subject == "*" || (r.Subject == "user:"+who || strings.HasPrefix(r.Subject, "group:") && slices.Contains(u.Groups, r.Subject[6:])) {
 			if why != nil {
 				why.Matches = append(why.Matches, r)
 			}
-			if !plugin {
-				allow |= r.Allow
-			}
+			allow |= r.Allow
 			deny |= r.Deny
 		}
 	}
@@ -472,7 +448,7 @@ func (s *State) resolve(who, p string, why *Decision) Access {
 }
 
 func (s *State) Can(who, p string, need Access) bool {
-	if !Clean(p) || s.Rights(who, p)&need != need {
+	if need == 0 || !Clean(p) || s.Rights(who, p)&need != need {
 		return false
 	}
 	root := "/"
@@ -484,14 +460,10 @@ func (s *State) Can(who, p string, need Access) bool {
 		root = g.Root
 	}
 	if strings.HasPrefix(who, "plugin:") {
-		g := s.Plugins[who[7:]]
-		root = g.Source
-		if g.Output != "" && Under(g.Output, p) {
-			root = g.Output
-		}
-		if !Under(root, p) {
-			return false
-		}
+		// applicationRights already checks scope and every parent up to /
+		// through the owner's personal view. Do not repeat that walk at
+		// each depth for every member of a large scan.
+		return true
 	}
 	for p != root {
 		p = path.Dir(p)
@@ -527,7 +499,7 @@ func (s *State) Pinned(p string) bool {
 		}
 	}
 	for _, g := range s.Plugins {
-		if Under(p, g.Source) || g.Output != "" && Under(p, g.Output) {
+		if Under(p, g.Source) || g.Output != "" && Under(p, g.Output) || slices.ContainsFunc(g.Exclude, func(ex string) bool { return Under(p, ex) }) {
 			return true
 		}
 	}

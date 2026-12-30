@@ -214,3 +214,20 @@ func TestResumeLimits(t *testing.T) {
 		t.Fatal("expired data retained")
 	}
 }
+
+func TestVolumePendingScope(t *testing.T) {
+	u := NewUploads(setup(t))
+	p, e := u.Begin("alice-session", "bob", "/one/some.iso", 4)
+	ok(t, e)
+	if len(u.PendingVolume("on", true)) > 0 || len(u.PendingVolume("../one", true)) > 0 {
+		t.Fatal("invalid volume matched")
+	}
+	ids := u.PendingVolume("one", false)
+	if len(ids) != 1 || ids[0] != p.ID {
+		t.Fatal(ids)
+	}
+	u.PendingVolume("one", true)
+	if len(u.PendingVolume("one", false)) != 0 || len(u.List("alice-session")) != 0 {
+		t.Fatal("job still open")
+	}
+}

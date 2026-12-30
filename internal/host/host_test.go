@@ -24,7 +24,7 @@ func TestPlanProperties(t *testing.T) {
 	now := time.Now()
 	preview := Request{Name: "safe", Level: "1", Disks: []string{"sdd", "sdc"}, Owner: "abc"}
 	var p planner
-	for _, ids := range [][]string{{"sdc", "sdc"}, {"sda", "sdc"}, {"sdf", "nvme0n1"}, {"sdf", "../outside"}, {"sdb", "--force"}, {"sdc"}, {"sdc", "sdd", "sde"}} {
+	for _, ids := range [][]string{{"sdc", "sdc"}, {"sda", "sdc"}, {"sdf", "nvme0n1"}, {"sdf", "../outside"}, {"sdb", "--force"}, {"sdc"}, {"sdc", "sdd", "sdc"}} {
 		r := preview
 		r.Disks = ids
 		if _, e := p.preview(r, base, now); e == nil {
@@ -39,14 +39,15 @@ func TestPlanProperties(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		level   string
-		n, data int
-	}{{"1", 2, 1}, {"5", 3, 2}, {"6", 4, 2}, {"10", 4, 2}, {"10", 3, 0}, {"5", 2, 0}, {"0", 2, 0}, {"single", 1, 1}, {"single", 2, 0}, {"zfs", 1, 1}, {"zfs", 2, 0}, {"zfs-mirror", 2, 1}, {"zfs-mirror", 3, 0}, {"zfs-raidz1", 3, 2}, {"zfs-raidz2", 3, 0}, {"zfs-raidz2", 4, 2}} {
+		level string
+		n     int
+		data  float64
+	}{{"1", 2, 1}, {"5", 3, 2}, {"6", 4, 2}, {"10", 4, 2}, {"10", 3, 1.5}, {"10", 2, 1}, {"1", 3, 1}, {"4", 3, 2}, {"5", 2, 0}, {"0", 2, 2}, {"single", 1, 1}, {"single", 2, 0}, {"zfs", 1, 1}, {"zfs", 2, 0}, {"zfs-mirror", 2, 1}, {"zfs-mirror", 3, 1}, {"zfs-stripe", 3, 3}, {"zfs-raidz3", 4, 1}, {"zfs-raidz1", 3, 2}, {"zfs-raidz2", 3, 1}, {"zfs-raidz2", 4, 2}} {
 		r := preview
 		r.Level = tc.level
 		r.Disks = []string{"sdc", "sdd", "sde", "sdf"}[:tc.n]
 		plan, e := p.preview(r, base, now)
-		if (e != nil) != (tc.data == 0) || plan.Capacity != base[2].Size*int64(tc.data) {
+		if (e != nil) != (tc.data == 0) || plan.Capacity != base[2].Size/2*int64(tc.data*2) {
 			t.Fatal(tc, e)
 		}
 	}
@@ -181,17 +182,17 @@ func TestDomainAndISO(t *testing.T) {
 	copy(data[32769:], "CD001")
 	v := VM{Name: "lab", CPUs: 2, Memory: 2048, Disks: []VMDisk{{Slot: 1, Size: 20, Bus: "virtio", Pool: "local", Format: "raw", Cache: "none"}}, NIC: "virtio", Video: "vga", CPUModel: "default", Engine: "qemu", SHA256: secure.Digest(string(data)), UUID: newID()}
 	dir := t.TempDir()
-	if _, e := saveISO(filepath.Join(dir, "boot.iso"), bytes.NewReader(data), v.SHA256, int64(len(data))); e != nil {
-		t.Fatal(e)
+	if got, e := saveISO(filepath.Join(dir, "boot.iso"), bytes.NewReader(data), int64(len(data))); e != nil || got != v.SHA256 {
+		t.Fatal(e, got)
 	}
 	if st, e := os.Lstat(filepath.Join(dir, "boot.iso")); e != nil || st.Mode().Perm() != 0400 {
 		t.Fatal("ISO must be private", e)
 	}
-	if _, e := saveISO(filepath.Join(dir, "changed.iso"), bytes.NewReader(append(data, 'x')), v.SHA256, int64(len(data))); e == nil {
+	if _, e := saveISO(filepath.Join(dir, "changed.iso"), bytes.NewReader(append(data, 'x')), int64(len(data))); e == nil {
 		t.Fatal("accepted changed ISO size")
 	}
-	if _, e := saveISO(filepath.Join(dir, "bad.iso"), bytes.NewReader(data), strings.Repeat("0", 64), int64(len(data))); e == nil {
-		t.Fatal("hash bypass")
+	if _, e := saveISO(filepath.Join(dir, "bad.iso"), bytes.NewReader(make([]byte, len(data))), int64(len(data))); e == nil {
+		t.Fatal("accepted invalid ISO")
 	}
 	doc, e := domainXML(v, dir, "/srv/zslm-nas")
 	if e != nil {

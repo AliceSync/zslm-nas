@@ -5,6 +5,7 @@
 @import url("/theme.css");
 @import url("/storage.css");
 @import url("/widget.css");
+@import url("/transfers.css");
 :root {
  --blue:#176ddd; --blue2:#196be0; --blue-bg:#e8f3ff; --ink:#1c304b; --text:#405775; --muted:#74869e;
  --line:#dfe8f1; --green:#13a882; --red:#d94c56; --orange:#dd8632;
@@ -97,7 +98,9 @@ body.plain #wall{background:radial-gradient(ellipse at 87% 15%,#fae3c8 2%,transp
 .finder{border:1px solid var(--line);border-radius:10px;gap:6px;padding:0 10px;color:var(--muted);background:white;min-height:34px}
 .finder input:not([type=checkbox]){background:none!important;border:0!important;box-shadow:none!important;min-height:0!important;padding:6px 2px!important;font-size:13px;color:var(--text)}
 .finder:focus-within{border-color:var(--blue)}
-.launcher .finder{margin-bottom:14px}
+.launch-tools{display:flex;align-items:center;gap:8px;margin-bottom:14px}
+.launch-tools .finder{min-width:0}
+.launch-tools .btn{flex:none}
 .launcher .running span{position:relative}
 .launcher .running span:after{content:"";position:absolute;background:var(--blue);width:4px;height:4px;border-radius:50%;left:50%;bottom:-6px}
 .user-summary,.today{padding:10px 15px;gap:10px}

@@ -1,0 +1,40 @@
+[Unit]
+Description=ZSLM NAS isolated NUT USB HID driver
+After=local-fs.target systemd-udevd.service
+PartOf=zslm-nas-agent.service
+ConditionPathExists=/run/zslm-nas-ups-conf/ups.conf
+ConditionFileIsExecutable=/usr/lib/nut/usbhid-ups
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=nut
+Group=nut
+RuntimeDirectory=zslm-nas-ups
+RuntimeDirectoryMode=0700
+WorkingDirectory=/run/zslm-nas-ups
+Environment=NUT_CONFPATH=/run/zslm-nas-ups-conf
+Environment=NUT_STATEPATH=/run/zslm-nas-ups
+Environment=NUT_ALTPIDPATH=/run/zslm-nas-ups
+ExecStart=/usr/lib/nut/usbhid-ups -F -a zslm
+Restart=on-failure
+RestartSec=15s
+TimeoutStopSec=8s
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateNetwork=true
+DevicePolicy=closed
+DeviceAllow=char-usb_device rw
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+NoNewPrivileges=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+UMask=0077
+TasksMax=16
+MemoryMax=64M
+LimitCORE=0

@@ -156,7 +156,6 @@ pre code {background:none;color:inherit;padding:0}
   .brand {font-size:1.35rem;gap:8px}
   .brand img {width:33px}
   .nav nav {gap:19px}
-  .showcase .choices {grid-template-columns:repeat(4,minmax(0,1fr))}
  .desktop-link {display:none}
   .hero .wrap {padding:68px 0 104px;min-height:560px}
   .hero-copy {width:61%}
@@ -233,7 +232,11 @@ pre code {background:none;color:inherit;padding:0}
 }
 
 .choices {max-width:100%;flex-wrap:wrap;justify-content:center}
-.showcase .choices {display:grid;grid-template-columns:repeat(8,minmax(0,1fr));max-width:1050px;margin-inline:auto}
+.showcase .choices {display:grid;grid-template-columns:repeat(6,minmax(0,1fr));max-width:840px;margin:28px auto 9px}
+.view-options:not([hidden]) {display:flex;justify-content:center;flex-wrap:wrap;gap:2px 14px;margin:0 auto 24px}
+.view-options button {position:relative;padding:8px 10px;background:none;color:#47698a;font-size:.94rem;font-weight:560}
+.view-options button:hover,.view-options button[aria-pressed="true"] {color:var(--blue)}
+.view-options button[aria-pressed="true"]::after {content:'';position:absolute;inset:auto 10px 1px;height:3px;border-radius:2px;background:var(--blue)}
 .showcase .choices button {padding-inline:4px}
 .relay-intro {grid-template-columns:1.15fr 1fr;border-bottom:1px solid var(--line)}
 .relay-intro>a {display:block;min-width:0}
@@ -255,7 +258,10 @@ pre code {background:none;color:inherit;padding:0}
 @media(max-width:680px){
  .cloud .downloads {grid-template-columns:minmax(0,1fr)}
  .nav .home-link {display:none}
- .choices {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}
+ .choices,.showcase .choices {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}
+ .view-options:not([hidden]) {gap:2px 5px;margin-bottom:18px}
+ .view-options button {font-size:.82rem;padding:9px 4px}
+ .view-options button[aria-pressed="true"]::after {inset-inline:4px}
  .choices button {padding-inline:5px}
  .prose .choices {grid-template-columns:repeat(2,minmax(0,1fr))}
  .foot nav {flex-wrap:wrap}

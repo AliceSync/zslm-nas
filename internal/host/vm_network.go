@@ -13,9 +13,15 @@ import (
 	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
-// Only the existing libvirt default NAT may be toggled. Never define a
-// network, bridge a physical adapter or accept XML/virsh arguments via IPC.
+// Managed networks are bound to both the private record and libvirt's
+// independent persistent XML. The distro-provided default remains opt-in.
 type VMNetwork struct {
+	Name    string `json:"name"`
+	Mode    string `json:"mode"`
+	Gateway string `json:"gateway"`
+	Start   string `json:"start,omitempty"`
+	End     string `json:"end,omitempty"`
+
 	UUID      string `json:"uuid"`
 	Bridge    string `json:"bridge"`
 	Subnet    string `json:"subnet"`
@@ -27,11 +33,15 @@ type VMNetwork struct {
 
 var (
 	virtualBridge = regexp.MustCompile("^virbr[0-9]{1,9}$")
-	errVMNetwork  = errors.New("无法核对 libvirt 的 default 网络。只支持持久化的 IPv4 私网 NAT，可选择无网卡模式")
+	errVMNetwork  = errors.New("无法核对 libvirt 持久网络的名称、地址或配置，请先检查主机上的网络定义")
 	errVMPorts    = errors.New("仍有虚拟机连接此网络，请先关闭这些虚拟机")
 )
 
 func parseVMNetwork(info, definition string) (VMNetwork, error) {
+	return parseNetwork(info, definition, "default")
+}
+func parseNetwork(info, definition, name string) (VMNetwork, error) {
+	realName := netName(name)
 	fields := map[string]string{}
 	for _, line := range strings.Split(info, "\n") {
 		if k, v, ok := strings.Cut(line, ":"); ok {
@@ -49,16 +59,26 @@ func parseVMNetwork(info, definition string) (VMNetwork, error) {
 		Forward struct {
 			Mode string `xml:"mode,attr"`
 		} `xml:"forward"`
-		IP []struct {
-			Address string `xml:"address,attr"`
-			Mask    string `xml:"netmask,attr"`
-			Prefix  string `xml:"prefix,attr"`
+		Routes []struct{} `xml:"route"`
+		IPs    []struct{} `xml:"dns>forwarder"`
+		IP     []struct {
+			Ranges []struct {
+				Start string `xml:"start,attr"`
+				End   string `xml:"end,attr"`
+			} `xml:"dhcp>range"`
+			Hosts   []struct{} `xml:"dhcp>host"`
+			Bootp   []struct{} `xml:"dhcp>bootp"`
+			TFTP    []struct{} `xml:"tftp"`
+			Address string     `xml:"address,attr"`
+			Mask    string     `xml:"netmask,attr"`
+			Prefix  string     `xml:"prefix,attr"`
 		} `xml:"ip"`
 	}
-	if fields["Name"] != "default" || fields["Persistent"] != "yes" || !yn("Active") || !yn("Autostart") ||
-		xml.Unmarshal([]byte(definition), &def) != nil || def.Name != "default" ||
-		!uuid.MatchString(def.ID) || def.ID != fields["UUID"] || def.Forward.Mode != "nat" ||
-		def.Bridge.Name != fields["Bridge"] || !virtualBridge.MatchString(def.Bridge.Name) || len(def.IP) != 1 {
+	if fields["Name"] != realName || fields["Persistent"] != "yes" || !yn("Active") || !yn("Autostart") ||
+		xml.Unmarshal([]byte(definition), &def) != nil || def.Name != realName ||
+		!uuid.MatchString(def.ID) || def.ID != fields["UUID"] || def.Bridge.Name != fields["Bridge"] || len(def.IP) != 1 ||
+		(name == "default" && (def.Forward.Mode != "nat" || !virtualBridge.MatchString(def.Bridge.Name))) ||
+		(name != "default" && (!netAlias(name) || def.Bridge.Name != netBridge(def.ID) || len(def.Routes)+len(def.IPs) != 0)) {
 		return VMNetwork{}, errVMNetwork
 	}
 	ip := def.IP[0]
@@ -74,21 +94,47 @@ func parseVMNetwork(info, definition string) (VMNetwork, error) {
 	if err != nil || !p.Addr().Is4() || !p.Addr().IsPrivate() || p.Bits() < 16 || p.Bits() > 30 {
 		return VMNetwork{}, errVMNetwork
 	}
-	return VMNetwork{UUID: def.ID, Bridge: def.Bridge.Name, Subnet: p.Masked().String(), Active: fields["Active"] == "yes", Autostart: fields["Autostart"] == "yes"}, nil
+	mode := def.Forward.Mode
+	if mode == "" {
+		mode = "isolated"
+	}
+	n := VMNetwork{Name: name, Mode: mode, Gateway: ip.Address, UUID: def.ID, Bridge: def.Bridge.Name, Subnet: p.Masked().String(), Active: fields["Active"] == "yes", Autostart: fields["Autostart"] == "yes"}
+	if len(ip.Ranges) > 1 || name != "default" && len(ip.Hosts)+len(ip.Bootp)+len(ip.TFTP) > 0 {
+		return VMNetwork{}, errVMNetwork
+	}
+	if len(ip.Ranges) == 1 {
+		n.Start, n.End = ip.Ranges[0].Start, ip.Ranges[0].End
+	}
+	if n.spec().validate() != nil {
+		return VMNetwork{}, errVMNetwork
+	}
+	return n, nil
 }
 
 func (m *Machine) readVMNetwork(ctx context.Context) (VMNetwork, error) {
-	info, e := m.virsh(ctx, "net-info", "default")
+	return m.inspectNetwork(ctx, "default")
+}
+func (m *Machine) inspectNetwork(ctx context.Context, name string) (VMNetwork, error) {
+	var saved VMNetwork
+	if name != "default" {
+		if !netAlias(name) || secure.Load(m.networkRecord(name), &saved) != nil || saved.Name != name {
+			return VMNetwork{}, errVMNetwork
+		}
+	}
+	info, e := m.virsh(ctx, "net-info", netName(name))
 	if e != nil {
 		return VMNetwork{}, fmt.Errorf("%w: %v", errVMNetwork, e)
 	}
-	def, e := m.virsh(ctx, "net-dumpxml", "default", "--inactive")
+	def, e := m.virsh(ctx, "net-dumpxml", netName(name), "--inactive")
 	if e != nil {
 		return VMNetwork{}, e
 	}
-	n, e := parseVMNetwork(info, def)
+	n, e := parseNetwork(info, def, name)
 	if e != nil {
 		return VMNetwork{}, e
+	}
+	if name != "default" && saved != n.identity() {
+		return VMNetwork{}, errVMNetwork
 	}
 	ports := ""
 	if n.Active {
@@ -97,7 +143,7 @@ func (m *Machine) readVMNetwork(ctx context.Context) (VMNetwork, error) {
 		if err != nil {
 			return VMNetwork{}, err
 		}
-		if active, err := parseVMNetwork(info, live); err != nil || active != n {
+		if active, err := parseNetwork(info, live, name); err != nil || active != n {
 			return VMNetwork{}, errVMNetwork
 		}
 		ports, e = m.virsh(ctx, "net-port-list", n.UUID, "--uuid")
@@ -116,7 +162,7 @@ func (m *Machine) readVMNetwork(ctx context.Context) (VMNetwork, error) {
 }
 
 func (n VMNetwork) change(r Request) (VMNetwork, []string, error) {
-	if r.Name != "default" || r.Token == "" || r.Token != n.Token {
+	if r.Name != n.Name || r.Token == "" || r.Token != n.Token {
 		return n, nil, errors.New("虚拟网络已变化，请重新打开网络设置")
 	}
 	var args []string
@@ -160,7 +206,13 @@ func checkVMSubnet(subnet string, addrs []net.Addr) error {
 }
 
 func (m *Machine) vmNetwork(ctx context.Context, r Request) (Reply, error) {
-	n, err := m.readVMNetwork(ctx)
+	if r.Name == "" {
+		r.Name = "default"
+	}
+	if r.Action == "create" || r.Action == "edit" || r.Action == "delete" {
+		return m.defineNetwork(ctx, r)
+	}
+	n, err := m.inspectNetwork(ctx, r.Name)
 	if err != nil {
 		return Reply{}, err
 	}
@@ -183,12 +235,12 @@ func (m *Machine) vmNetwork(ctx context.Context, r Request) (Reply, error) {
 	if _, err = m.virsh(ctx, args...); err != nil {
 		return Reply{}, fmt.Errorf("虚拟网络操作失败: %w", err)
 	}
-	after, err := m.readVMNetwork(ctx)
+	after, err := m.inspectNetwork(ctx, r.Name)
 	if err != nil {
 		return Reply{}, fmt.Errorf("操作已提交，但未能核实网络状态: %w", err)
 	}
 	if after.UUID != n.UUID || after.Active != want.Active || after.Autostart != want.Autostart ||
-		after.Subnet != n.Subnet || after.Bridge != n.Bridge {
+		after.identity() != n.identity() {
 		return Reply{}, errors.New("网络状态与提交结果不一致，请重新检查")
 	}
 	return Reply{VMNetwork: &after}, nil

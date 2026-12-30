@@ -1,6 +1,7 @@
-import {action,$,api,dialog,field,check,hint,date,esc,notice} from './core.js'
+import {action,$,api,prompts,field,check,hint,date,esc,notice} from './core.js'
 
-export async function configurePort(){
+export async function configurePort(owner=null){
+ const {dialog}=prompts(owner)
  const status=await api('entrance')
  if(status.trial){
   const {trial,trialId,reached:here}=status
@@ -53,5 +54,5 @@ export async function configurePort(){
    },
    submit:x=>api('entrance',{action:'try',port:Number(x.port),from443:!!x.from443})
   })
- if(next)return configurePort()
+ if(next)return configurePort(owner)
 }

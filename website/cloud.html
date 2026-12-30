@@ -89,7 +89,7 @@ sudo ./install.sh --name relay.example.net --zone nas.example.net</code></pre></
       </section>
       <section id="pair">
         <h2>绑定 NAS</h2>
-        <p>在 NAS 本地桌面打开「应用 → 远程访问 → 绑定设备」，填写中继域名或 IP、客户端 ID 和 Token。使用自签名证书时，核对并填写服务器控制台显示的公开页 SHA-256。</p>
+        <p>在 NAS 本地桌面打开「系统设置 → 远程访问 → 绑定设备」，填写中继域名或 IP、客户端 ID 和 Token。使用自签名证书时，核对并填写服务器控制台显示的公开页 SHA-256。</p>
         <p>在中继管理页核对 NAS 设备公钥指纹并批准。回到 NAS，确认设备地址，为它导入独立的 HTTPS 证书和私钥，或使用本机生成的证书并在访问端配置信任。</p>
         <figure><a href="assets/cloud-remote.png"><img src="assets/cloud-remote.png" loading="lazy" alt="NAS 远程访问窗口中的设备地址、证书和访问 ID"></a></figure>
       </section>
@@ -101,7 +101,7 @@ sudo ./install.sh --name relay.example.net --zone nas.example.net</code></pre></
       </section>
       <section id="network">
         <h2>代理与 DNS</h2>
-        <p>如本地解析异常，在「系统设置 → 代理与 DNS」先为代理与 DoH 服务配置引导 IP，再指定 DoH 通过代理连接。域名映射保留原来的证书名称检查。确认网络可用后，在 120 秒内保留设置。</p>
+        <p>如本地解析异常，在「系统设置 → 网络」先为代理与 DoH 服务配置引导 IP，再指定 DoH 通过代理连接。域名映射保留原来的证书名称检查。确认网络可用后，在 120 秒内保留设置。</p>
         <figure><a href="assets/cloud-network.png"><img src="assets/cloud-network.png" loading="lazy" alt="HTTPS 代理、DNS over HTTPS 和域名映射示例"></a></figure>
         <p><a href="https://github.com/@REPO@/blob/HEAD/docs/NETWORK.md">出站策略与网络恢复指南 ↗</a></p>
       </section>

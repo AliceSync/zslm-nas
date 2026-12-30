@@ -187,9 +187,11 @@ func (s *Server) event(v Event) {
 		ev.User, ev.Category, ev.App, ev.Tab, ev.Title = "", "service", "shares", protocol, label+" · "+change
 	case "SFTP 授权":
 		ev.Category, ev.App, ev.Tab, ev.Title = "service", "shares", "sftp", "SFTP 授权变更"
-	case "应用商店", "插件扫描", "插件", "定时应用":
+	case "应用商店", "存储工具扫描", "存储工具", "应用权限", "定时应用":
 		ev.Category, ev.App, ev.Title = "app", "market", name
-		if name == "插件" || name == "插件扫描" {
+		if name == "应用权限" {
+			ev.App = "appaccess"
+		} else if name == "存储工具" || name == "存储工具扫描" {
 			ev.App = "plugins"
 		}
 		if name != "定时应用" {
@@ -215,9 +217,9 @@ func (s *Server) event(v Event) {
 				ev.Detail = "已请求停止任务。可在日志中心查看结果。"
 			}
 		case "settings":
-			ev.Category, ev.Title = "update", "维护设置变更"
+			ev.Category, ev.Title, ev.Tab = "update", "维护设置变更", "schedule"
 		case "作死Nas 版本检查":
-			ev.Category, ev.Title = "update", op
+			ev.Category, ev.Title, ev.Tab = "update", op, "release"
 			ev.Detail = "查看当前版本、最新版本和上次成功检查时间。"
 		case "activate", "public-key":
 			ev.Category, ev.Title, ev.Tab = "security", "管理员 SSH 设置变更", "ssh"
@@ -229,15 +231,21 @@ func (s *Server) event(v Event) {
 	case "安装虚拟机", "主机":
 		ev.User = ""
 		ev.Category, ev.App, ev.Title = "service", "services", "服务或虚拟机变更"
-		if op == "plan" || op == "delete-plan" || op == "destroy-plan" || op == "discover" {
+		if op == "plan" || op == "delete-plan" || op == "reclaim-plan" || op == "force-unmount-plan" || op == "destroy-plan" || op == "discover" {
 			return
 		}
-		if op == "vm-network" {
+		if op == "ups" {
+			ev.Category, ev.App, ev.Tab, ev.Title = "system", "system", "ups", "UPS 设置变更"
+		} else if op == "interfaces" {
+			ev.Category, ev.App, ev.Tab, ev.Title = "network", "system", "interfaces", "网卡配置变更"
+		} else if op == "firewall" {
+			ev.Category, ev.App, ev.Tab, ev.Title = "security", "system", "firewall", "防火墙策略变更"
+		} else if op == "vm-network" {
 			ev.Category, ev.App, ev.Title = "network", "vm", "虚拟网络变更"
 		} else if name == "安装虚拟机" || op == "vm" {
 			ev.App, ev.Title = "vm", "虚拟机变更"
 		}
-		if title := (map[string]string{"commit": "创建存储池", "mount": "核验并挂载存储池", "delete": "删除空存储池", "destroy": "销毁存储池及文件", "adopt": "接管已有存储池", "unmount": "卸载存储池", "smart-scan": "扫描磁盘健康", "smart-settings": "调整磁盘健康计划", "disk-settings": "调整磁盘休眠", "disk-test": "磁盘自检", "pool-maintenance": "存储池一致性检查与修复"})[op]; title != "" {
+		if title := (map[string]string{"commit": "创建存储池", "mount": "核验并挂载存储池", "delete": "删除空存储池", "destroy": "销毁存储池及文件", "adopt": "接管已有存储池", "reclaim": "复用已卸载的成员盘", "force-unmount": "中止传输并卸载存储池", "unmount": "卸载存储池", "smart-scan": "扫描磁盘健康", "smart-settings": "调整磁盘健康计划", "disk-settings": "调整磁盘休眠", "disk-test": "磁盘自检", "pool-maintenance": "存储池一致性检查与修复"})[op]; title != "" {
 			ev.Category, ev.App, ev.Title = "storage", "storage", title
 			if op == "commit" || op == "smart-scan" {
 				ev.Detail = "请求已受理。请在存储管理中查看最新状态。"
@@ -247,7 +255,7 @@ func (s *Server) event(v Event) {
 		ev.User = ""
 		ev.Category, ev.App, ev.Title = "network", "system", name+"变更"
 		if name == "远程访问" {
-			ev.App = "remote"
+			ev.Tab = "remote"
 		} else {
 			ev.Tab = "access"
 		}
@@ -296,8 +304,8 @@ func (s *Server) watchAlerts(ctx context.Context) {
 			}
 			var rows []notify.Event
 			for _, a := range s.notices(ctx, volumes) {
-				cat := map[string]string{"storage": "storage", "files": "storage", "system": "update", "events": "update", "settings": "security", "plugins": "app", "market": "app", "shares": "service"}[a.App]
-				if cat == "" {
+				cat := map[string]string{"storage": "storage", "files": "storage", "system": "update", "events": "update", "settings": "security", "plugins": "app", "appaccess": "app", "market": "app", "shares": "service"}[a.App]
+				if cat == "" || a.Tab == "ups" {
 					cat = "system"
 				}
 				rows = append(rows, notify.Event{JobID: a.JobID, Tab: a.Tab, Category: cat, App: a.App, Level: a.Level, Title: a.Title, Detail: a.Detail})

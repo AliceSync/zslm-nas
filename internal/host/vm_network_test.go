@@ -137,18 +137,131 @@ func TestVMNetworkLifecycle(t *testing.T) {
 	}
 	r.ports = ""
 	r.altered = true
-	if m.networkReady(ctx, VM{Network: true}) == nil {
+	if m.networkReady(ctx, VM{Network: true, NIC: "virtio"}) == nil {
 		t.Fatal("live network changed")
 	}
 	r.altered = false
 	if action("disable", status().Token) != nil || action("stop", status().Token) != nil || status().Active {
 		t.Fatal("disable and stop")
 	}
-	if m.networkReady(ctx, VM{Network: true}) == nil || m.networkReady(ctx, VM{}) != nil {
+	if m.networkReady(ctx, VM{Network: true, NIC: "virtio"}) == nil || m.networkReady(ctx, VM{}) != nil {
 		t.Fatal("offline guest")
 	}
 	want := []string{"net-autostart " + labNetID, "net-autostart " + labNetID + " --disable", "net-destroy " + labNetID}
 	if !slices.Equal(r.calls, want) {
 		t.Fatal(r.calls)
+	}
+}
+
+func TestSubnetsModeIdentityAndDHCP(t *testing.T) {
+	base := NetworkSpec{Mode: "nat", Subnet: "10.21.2.0/24", Gateway: "10.21.2.1", Start: "10.21.2.20", End: "10.21.2.30"}
+	for _, mode := range []string{"nat", "isolated", "route"} {
+		spec := base
+		spec.Mode = mode
+		n, e := spec.network("lab", labNetID)
+		if e != nil {
+			t.Fatal(e)
+		}
+		info := strings.ReplaceAll(strings.ReplaceAll(new(networkRunner).info(), "default", "zslmnas-lab"), "virbr0", n.Bridge)
+		xml, e := n.definition()
+		if e != nil {
+			t.Fatal(e)
+		}
+		if got, e := parseNetwork(info, xml, "lab"); e != nil || got != n {
+			t.Fatal(got, n, e, xml)
+		}
+		if (mode == "isolated") == strings.Contains(xml, "<forward") {
+			t.Fatal(xml)
+		}
+		if _, e := parseNetwork(info, strings.Replace(xml, n.End, "10.21.2.255", 1), "lab"); e == nil {
+			t.Fatal("illegal lease")
+		}
+		if _, e := parseNetwork(info, strings.Replace(xml, "</dhcp>", `<host ip="10.21.2.7"/></dhcp>`, 1), "lab"); e == nil {
+			t.Fatal("external lease")
+		}
+		other, _ := base.network("other", newID())
+		if validateSubnetSet(n, []VMNetwork{other}, nil) == nil {
+			t.Fatal("same subnet")
+		}
+	}
+	for _, f := range []func(*NetworkSpec){
+		func(n *NetworkSpec) { n.Mode = "direct" }, func(n *NetworkSpec) { n.Subnet = "10.21.2.2/24" },
+		func(n *NetworkSpec) { n.Subnet = "192.0.2.0/24" }, func(n *NetworkSpec) { n.Start = "10.21.2.1" },
+		func(n *NetworkSpec) { n.Start = n.End + ";" }, func(n *NetworkSpec) { n.Start = "" }, func(n *NetworkSpec) { n.End = "10.21.2.14" },
+		func(n *NetworkSpec) { n.Gateway = "10.21.2.22" }, func(n *NetworkSpec) { n.Gateway = "10.21.2.255" },
+		func(n *NetworkSpec) { n.Gateway = "10.21.2.0" }, func(n *NetworkSpec) { n.Start = "10.20.2.2" },
+	} {
+		s := base
+		f(&s)
+		if s.validate() == nil {
+			t.Fatal("unexpected spec", s)
+		}
+	}
+	for _, name := range []string{"", "default", "passt", "--external", "../lab", "a b", "<node>"} {
+		if _, err := base.network(name, labNetID); err == nil {
+			t.Fatal("invalid custom network name", name)
+		}
+	}
+}
+func TestAdapterAndForwardValidation(t *testing.T) {
+	v := sampleGuest()
+	v.Network = true
+	v.Link = "vnet:lan"
+	v.ExtraNICs = []VMAdapter{{2, "bridge:br0", "virtio"}, {4, "passt", "e1000e"}}
+	f := Forward{Address: "127.0.0.1", Protocol: "tcp", Listen: 8098, Guest: 443}
+	v.Forwards = []Forward{f}
+	xml, e := domainXML(v, "/img/a", "/vol")
+	if e != nil || verifySources(v, xml, "/img/a", "/vol") != nil {
+		t.Fatal(e, xml)
+	}
+	for _, key := range []string{`address="127.0.0.1"`, `start="8098"`, `to="443"`, `type="passt"`, `network="zslmnas-lan"`, `bridge="br0"`, v.ExtraNICs[0].mac(v.UUID)} {
+		if !strings.Contains(xml, key) || verifySources(v, strings.Replace(xml, key, "changed", 1), "/img/a", "/vol") == nil {
+			t.Fatal("unmanaged change", key)
+		}
+	}
+	for _, mutate := range []func(*VM){
+		func(g *VM) { g.Link = "bridge:virbr0" }, func(g *VM) { g.Link = "vnet:../x" },
+		func(g *VM) { g.Link = "bridge:br0" }, func(g *VM) { g.Link = "default\\" },
+		func(g *VM) { g.Forwards[0].Address = "0.0.0.0" }, func(g *VM) { g.Forwards[0].Protocol = "TCP ;" },
+		func(g *VM) { g.Forwards[0].Guest = 0 }, func(g *VM) { g.Forwards[0].Listen = 22 },
+		func(g *VM) { g.Forwards[0].Listen = 2022 }, func(g *VM) { g.Forwards = append(g.Forwards, f) },
+		func(g *VM) { g.ExtraNICs = g.ExtraNICs[:1] }, func(g *VM) { g.ExtraNICs[0].Slot = 1 },
+	} {
+		g := v
+		g.ExtraNICs = slices.Clone(g.ExtraNICs)
+		g.Forwards = slices.Clone(g.Forwards)
+		mutate(&g)
+		if g.validLinks() == nil {
+			t.Fatal("invalid NIC", g)
+		}
+	}
+	ips := []string{"127.0.0.1"}
+	other := v
+	other.UUID = newID()
+	if checkPortBindings(v, ips, 443, nil) != nil || checkPortBindings(v, nil, 443, nil) == nil || checkPortBindings(v, ips, 8098, nil) == nil || checkPortBindings(v, ips, 443, []VM{other}) == nil {
+		t.Fatal("binding guard")
+	}
+}
+
+func TestPasstGatewayAndUnexpectedOverrides(t *testing.T) {
+	route := defaultRoute{Dev: "enp0s3", Gateway: "10.0.2.2"}
+	if !gatewayAvailable([]defaultRoute{route}) {
+		t.Fatal("missing gateway")
+	}
+	for _, r := range []defaultRoute{{}, {Dev: "enp0s3"}, {Dev: "enp0s3", Gateway: "0.0.0.0"}, {Dev: "enp0s3", Gateway: "2001:db8::1"}, {Dev: "enp0s3", Gateway: "192.0.2.1", Flags: []string{"linkdown"}}} {
+		if gatewayAvailable([]defaultRoute{r}) {
+			t.Fatal("invalid route accepted", r)
+		}
+	}
+	v := sampleGuest()
+	v.Network, v.Link = true, "passt"
+	xml, e := domainXML(v, "/img/test", "/vol")
+	if e != nil || verifySources(v, xml, "/img/test", "/vol") != nil {
+		t.Fatal("expected managed NIC", e)
+	}
+	for _, item := range []string{`<ip address="10.0.0.1"/>`, `<script path="/arbitrary"/>`, `<downscript path="/arbitrary"/>`, `<filterref filter="external"/>`, `<virtualport type="openvswitch"/>`, `<portForward proto="tcp"><range start="5000"/></portForward>`} {
+		if verifySources(v, strings.Replace(xml, "</interface>", item+"</interface>", 1), "/img/test", "/vol") == nil {
+			t.Fatal("unexpected NIC override", item)
+		}
 	}
 }

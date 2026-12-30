@@ -112,15 +112,30 @@ async function webSSH({js,click,until,shot,show,session}) {
   await click('#popup [data-act=terminal]')
   await show('.app-terminal .term-input')
   assert(!(await js('return !!document.querySelector("dialog[open] [name=password]")')),'unexpected SSH password dialog')
-  const line = text => js(`const e=document.querySelector('.app-terminal .term-input')
+  const line = (text,win='terminal') => js(`const e=document.querySelector('[data-window='+arguments[1]+'] .term-input')
     e.value=arguments[0]
     e.dispatchEvent(new Event('input'))
-    e.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',cancelable:true}))`,text)
-  const output = 'document.querySelector(".app-terminal .terminal").textContent'
+    e.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',cancelable:true}))`,text,win)
+  const output = 'document.querySelector("[data-window=terminal] .terminal").textContent'
   await until('return /labowner@[^ ]+.*\\$/.test('+output+')',40)
   await line("printf 'USER=%s UID=%s\\n' \"$(id -un)\" \"$(id -u)\"")
   await until('return /USER=labowner UID=[1-9][0-9]{3,}/.test('+output+')',30)
   await shot('web-ssh')
+  // Check both live PTYs. Opening a second window must neither replace the
+  // cookie-backed first session nor attach to its running shell.
+  await line('export ZSLM_SESSION_MARK=first')
+  await click('[data-window=terminal] [data-act=newWindow]')
+  await show('[data-window=terminal-2] .term-input')
+  const second = 'document.querySelector("[data-window=terminal-2] .terminal").textContent'
+  await until('return /labowner@[^ ]+.*\\$/.test('+second+')',40)
+  await line("printf 'TWO=%s MARK=%s\\n' \"$(id -un)\" \"$ZSLM_SESSION_MARK\"",'terminal-2')
+  await until('return /TWO=labowner MARK=\\s*(?:\\n|labowner@|$)/.test('+second+')',30)
+  assert(!await js('return '+output+'.includes("TWO=labowner")'))
+  await click('[data-window=terminal-2] [data-act=closeWin]')
+  await until('return document.querySelectorAll(".app-terminal").length===1',15)
+  await line("printf 'ONE=%s\\n' \"$ZSLM_SESSION_MARK\"")
+  await until('return '+output+'.includes("ONE=first")',25)
+  console.log('OK two independent SSH sessions, closing one preserved the first shell')
   await line('sudo -k -p "Verify account: " id')
   await until('return '+output+'.trimEnd().endsWith("Verify account:")',30)
   await line(web)
@@ -162,14 +177,35 @@ async function webReboot({click,js,show,shot,until,state}) {
 // to the pinned local host. Only the new guest listener may confirm a trial.
 async function checkPorts({js,send,show,click,until}) {
   const status = () => js('return fetch("/api/entrance").then(r=>r.json())')
-  const trial = async next => {
+  const trial = async (next, switchWindow=false) => {
     if (!await js('return !!document.querySelector(".app-system.active")')) {
       await click('#dock [data-do=launch]')
       await click('#popup [data-act=system]')
     }
     await click('.app-system [data-tab=access]')
+    if(switchWindow)await js(`const original=window.fetch
+      window.fetch=async function(url,opts){
+        const response=await original.apply(this,arguments)
+        if(url==='/api/entrance'&&opts?.method==='GET'){
+          window.fetch=original
+          await new Promise(resolve=>{window.deliverPortStatus=resolve})
+        }
+        return response
+      }`)
     await click('.app-system [data-act=ports]')
-    await show('dialog[open] input[name=port]')
+    if(switchWindow){
+      await until('return !!window.deliverPortStatus',15)
+      await click('#dock [data-do=launch]')
+      await click('#popup [data-act=storage]')
+      await show('.app-storage.active')
+      await js('window.deliverPortStatus();delete window.deliverPortStatus')
+    }
+    await show('.app-system dialog[open] input[name=port]')
+    if(switchWindow){
+      assert(await js('return !!document.querySelector(".app-storage.active")&&!document.querySelector(".app-storage dialog")'))
+      await click('.app-storage [data-act=closeWin]')
+      console.log('OK port status stayed in its original window after delayed response')
+    }
     await js(`const f=document.querySelector("dialog[open] form")
       f.elements.port.value=arguments[0]
       f.elements.port.dispatchEvent(new Event("input"))
@@ -197,7 +233,7 @@ async function checkPorts({js,send,show,click,until}) {
     assert(result.port===next && !result.trial && !result.from443)
   }
   const primary = await send('window')
-  const first = await trial(10443)
+  const first = await trial(10443,true)
   await click('dialog[open] [data-act=cancelPort]')
   await until('return !document.querySelector("dialog[open]")')
   assert(!(await status()).trial)
@@ -231,7 +267,7 @@ async function nestedVM({js,send,shot,click,show,until,session}) {
   await click('#dock [data-do=launch]')
   await click('#popup [data-act=vm]')
   await click('.app-vm [data-act=new]')
-  await show('dialog[open] [name=sha256]')
+  await show('dialog[open] [name=path]')
   const fill = async fields => js(`const f=document.querySelector("dialog[open] form")
     for(const [k,v] of Object.entries(arguments[0]))f.elements[k].value=v
     if(!f.checkValidity())throw Error("invalid lab form")
@@ -263,9 +299,6 @@ async function nestedVM({js,send,shot,click,show,until,session}) {
   assert(status===400 && result.error?.includes('关闭所有运行中或暂停的虚拟机'),'expected host power guard')
   console.log('OK NAS shutdown rejected while the guest was running')
   await click('.app-vm [data-act=console]')
-  await show('dialog[open] button[type=submit]')
-  await fill({})
-  await completed()
   await show('.vnc-view canvas')
   try {
     await until(`const c=document.querySelector(".vnc-view canvas")
@@ -404,7 +437,7 @@ async function verify(reboot) {
       await click('dialog[open] input[value="'+data[0].name+'"]')
       assert.deepEqual(await levels(),['single'])
       await click('dialog[open] input[value="'+data[1].name+'"]')
-      assert.deepEqual(await levels(),['1'])
+      assert.deepEqual(await levels(),['1','10','0'])
       assert.equal(await js('return document.querySelector("dialog[open] [name=level]:checked")?.value'),'1')
       console.log('OK disk-first layout choices on two '+dataSize+' GiB blank drives')
       await js('document.querySelector("dialog[open] [name=name]").value="testmd"')

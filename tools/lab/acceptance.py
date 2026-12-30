@@ -21,16 +21,19 @@ import time
 LAB = Path(__file__).resolve().parent
 PYTHON = [sys.executable, "-I", "-u"]
 MEDIA = {
+    "member": ["--member", "--bus", "virtio"],
+    "partition": ["--partition-member", "--bus", "nvme"],
     "bios": ["--bus", "sata", "--finish", "reboot"],
     "uefi": ["--uefi-cd", "--bus", "scsi", "--finish", "reboot"],
     "usb": ["--uefi-usb", "--bus", "nvme", "--finish", "off"],
 }
 SYSTEM = {"availability": ["--availability"], "accounts": ["--accounts"], "sftp": ["--sftp"],
+          "applications": ["--applications"], "interfaces": ["--interfaces"], "firewall": ["--firewall"],
           "hardware": ["--hardware"], "standby": ["--standby"], "fault": [],
           "raid5": ["--initial-sync", "5"],
           "raid6": ["--initial-sync", "6"], "raid10": ["--initial-sync", "10"]}
 DEFAULT = [*SYSTEM, "entry", "raid1", "rebuild"]
-OPTIONAL = {"iso": [*MEDIA, "vm", "nested"], "sharing_mirror": ["sharing"],
+OPTIONAL = {"probe": ["link"], "infrastructure_mirror": ["ups"], "iso": [*MEDIA, "vm", "nested"], "sharing_mirror": ["sharing"],
             "zfs_mirror": ["packages", "zfs"], "relay": ["relay"], "deb": ["lifecycle"]}
 CASES = DEFAULT + [case for group in OPTIONAL.values() for case in group]
 
@@ -42,6 +45,8 @@ def options():
     p.add_argument("output", type=Path, help="new, private directory for logs and screenshots")
     p.add_argument("--only", choices=CASES, nargs="+", help="run just these cases, in this order")
     p.add_argument("--dry-run", action="store_true", help="show selected cases without opening input files")
+    p.add_argument("--probe", nargs=2, metavar=("PROBE_ISO", "SHA256"), help="local diskless TCP/UDP probe image")
+    p.add_argument("--infrastructure-mirror", type=Path, help="local signed --infrastructure-lab archive for NUT")
     p.add_argument("--iso", nargs=2, metavar=("ISO", "SHA256"))
     p.add_argument("--reference", type=Path, help="installer --preview directory from the same build")
     p.add_argument("--sharing-mirror", type=Path, help="local signed --sharing-lab archive")
@@ -59,7 +64,7 @@ def options():
         p.error("--reference requires --iso")
     if not a.image.name.endswith((".img", ".img.xz")):
         p.error("expected local .img or .img.xz")
-    for pair in ([a.image, a.image_sha], a.iso, a.relay, a.deb):
+    for pair in ([a.image, a.image_sha], a.iso, a.relay, a.deb, a.probe):
         if pair and not re.fullmatch(r"[a-fA-F0-9]{64}", pair[1]):
             p.error("supply each SHA-256 from a trusted source")
     return a
@@ -75,6 +80,10 @@ def command(a, case, img):
         return [*store, *SYSTEM[case]]
     if case in MEDIA:
         return [*PYTHON, LAB/"smoke-iso.py", *a.iso, "--screenshots", shots, *refs, *MEDIA[case]]
+    if case == "link":
+        return [*store, "--link-probe", *a.probe]
+    if case == "ups":
+        return [*store, "--ups-mirror", a.infrastructure_mirror]
     if case == "sharing":
         return [*store, "--sharing-mirror", a.sharing_mirror]
     if case == "lifecycle":

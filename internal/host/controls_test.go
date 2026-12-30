@@ -273,10 +273,10 @@ func TestGuestInstallIPCValidatesStream(t *testing.T) {
 	copy(b[32769:], "CD001")
 	v.Disks[0].Slot = 0
 	v.ISOSize = int64(len(b))
-	if e = c.Install(t.Context(), v, bytes.NewReader(b)); e == nil {
-		t.Fatal("bad ISO hash accepted")
+	if e = c.Install(t.Context(), v, bytes.NewReader(make([]byte, len(b)))); e == nil {
+		t.Fatal("non-ISO stream accepted")
 	}
-	v.SHA256 = secure.Digest(string(b))
+	v.SHA256 = ""
 	if e = c.Install(t.Context(), v, bytes.NewReader(b)); e != nil {
 		t.Fatal(e)
 	}
@@ -284,7 +284,7 @@ func TestGuestInstallIPCValidatesStream(t *testing.T) {
 		t.Fatal("duplicate VM accepted")
 	}
 	out, e := c.Do(t.Context(), Request{Op: "vms"})
-	if e != nil || len(out.VMs) != 2 || out.VMs[1].Name != v.Name || out.VMs[1].State != "running" {
+	if e != nil || len(out.VMs) != 2 || out.VMs[1].Name != v.Name || out.VMs[1].State != "running" || out.VMs[1].SHA256 != secure.Digest(string(b)) {
 		t.Fatal(e, out)
 	}
 }

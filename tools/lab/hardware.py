@@ -8,11 +8,11 @@ def test(g, require, wait_for):
     path = "/local/check.iso"
     g.api("files?path="+path, bytes(empty_cd))
 
-    spec = dict(name="trial", cpus=1, memory=512, disks=[dict(size=4)], tablet=True)
+    spec = dict(name="trial", cpus=1, memory=512, disks=[dict(size=4, image="系统/引导盘")], tablet=True)
     image = g.api("host?op=vms")
     require(image["features"]["libvirt"] and not image.get("vms"), "need fresh lab host with libvirt")
-    g.api("install", dict(vm=dict(spec, sha256="f"*64), path=path), 400)
-    require(not g.api("host?op=vms").get("vms"), "bad digest left guest behind")
+    g.api("install", dict(vm=dict(spec, disks=[dict(size=4, image="../outside")]), path=path), 400)
+    require(not g.api("host?op=vms").get("vms"), "unsafe path left guest behind")
     def network():
         return g.api("host?op=vm-network")["vmNetwork"]
 
@@ -29,6 +29,8 @@ def test(g, require, wait_for):
     change("enable")
     require(network()["active"] and network()["autostart"], "NAT settings not applied")
     print("OK opt-in NAT, inactive autostart and stale requests refused")
+    if image["features"].get("uefi"):
+        spec["firmware"] = "uefi"
     g.api("install", dict(vm=spec, path=path))
 
     def current(state=None):
@@ -49,23 +51,31 @@ def test(g, require, wait_for):
     control("destroy")
     v = wait_for(lambda: current("shut off"), "guest off")
     require(v["disks"][0]["format"] == "raw" and v["revision"] == 1, "defaults")
-    print("OK ISO digest optional and checked, live edit rejected")
+    print("OK ISO digest measured internally, live edit rejected")
 
     devices = ["vda", "vdb", "vdc"]
     g.create("vmdata", "5", devices)
     wait_for(lambda: g.healthy(name="vmdata", devices=devices), "VM data pool ready", 600)
-    extra = dict(pool="vmdata", size=1, format="qcow2", bus="scsi", cache="writethrough")
+    extra = dict(pool="vmdata", size=1, format="qcow2", bus="scsi", cache="writethrough",
+                 image="project/office/data 02", discard=True, io="threads", limitMiB=32)
     cfg = dict(v, cpus=2, rng=True, balloon=True, tablet=False, video="virtio", network=True, nic="e1000e",
-               disks=v["disks"]+[extra, dict(size=1, bus="sata", format="qcow2")])
+               boot="cdrom", clock="localtime", sockets=2, threads=1, agent=True, serial=True, usb="qemu-xhci",
+               disks=v["disks"]+[extra, dict(size=1, bus="sata", format="qcow2", image="系统/归档/临时盘")])
+    control("configure", 400, hardware=dict(cfg, sockets=3))
+    control("configure", 400, hardware=dict(cfg, disks=cfg["disks"]+[extra]))
     control("configure", hardware=cfg)
     control("configure", 400, hardware=v)
     changed = current()
     require(len(changed["disks"]) == 3 and changed["disks"][1]["fsid"] == g.pool("vmdata")["fsid"],
             "pool not bound")
     xml = g.sudo("virsh dumpxml zslmnas-trial --inactive")
-    for token in ["virtio-scsi", "disk-01.raw", "disk-02.qcow2", "disk-03.qcow2",
+    for token in ["virtio-scsi", "系统/引导盘.raw", "project/office/data 02.qcow2", "系统/归档/临时盘.qcow2",
+                  "sockets='2'", "discard='unmap'", "<total_bytes_sec>33554432", "org.qemu.guest_agent.0", "qemu-xhci",
+                  "offset='localtime'",
                   "bus='sata'", "bus='scsi'", "bus='virtio'", "type='virtio'", "writethrough", "<rng ", "network='default'", "type='e1000e'"]:
         require(token in xml, "missing configured device "+token)
+    if spec.get("firmware") == "uefi":
+        require("OVMF_CODE_4M.fd" in xml and "_VARS.fd" in xml, "OVMF and NVRAM not in domain")
     control("start")
     wait_for(lambda: current("running"), "start after edits")
     require(network()["ports"] == 1, "guest did not attach to default network")
@@ -86,13 +96,14 @@ def test(g, require, wait_for):
     detached = dict(v, disks=[v["disks"][0], dict(v["disks"][1], detached=True), v["disks"][2]])
     control("configure", hardware=detached)
     g.host("unmount", 400, name="vmdata")
-    require("disk-02.qcow2" not in g.sudo("virsh dumpxml zslmnas-trial --inactive"), "detach")
+    require("data 02.qcow2" not in g.sudo("virsh dumpxml zslmnas-trial --inactive"), "detach")
     remove_disk(v, 400)
     control("configure", hardware=dict(current(), disks=v["disks"], iso=True))
     control("configure", hardware=dict(current(), disks=detached["disks"]))
     remove_disk(current(), 200)
     require([d["slot"] for d in current()["disks"]] == [1, 3], "other disk changed")
     g.remove("vmdata")
+    virtual_lans(g, current, control, require, wait_for)
     control("start")
     wait_for(lambda: current("running"), "start with removed disk")
     control("destroy")
@@ -107,3 +118,82 @@ def test(g, require, wait_for):
     require(not network()["active"] and not network()["autostart"], "network not stopped")
     print("PASS  libvirt E1000E, live port protection, network autostart and disable")
     print("PASS  libvirt VM hardware, stale edit rejected, detach, reattach, protected pool and removal")
+
+def virtual_lans(g, current, control, require, wait_for):
+    """Use only libvirt and guests inside the guarded QEMU hardware lab."""
+    def invoke(action, options=None, expected=200, name="qa", stale=None):
+        attrs = dict(action=action, name=name)
+        if action != "create":
+            state = stale or g.api("host?op=vm-network&name="+name)["vmNetwork"]
+            attrs["token"] = state["token"]
+        if options is not None:
+            attrs["network"] = options
+        return g.host("vm-network", expected, **attrs)
+
+    base = dict(mode="isolated", subnet="10.177.65.0/24", gateway="10.177.65.1",
+                start="10.177.65.30", end="10.177.65.90")
+    invoke("create", dict(base, start=base["gateway"]), 400)
+    fresh = invoke("create", base)["vmNetwork"]
+    require(fresh["mode"] == "isolated" and not fresh["active"], "isolation or default state")
+    invoke("create", base, 400, name="overlap")
+    invoke("start")
+    invoke("stop", expected=400, stale=fresh)
+    v = current()
+    control("configure", hardware=dict(v, link="vnet:qa", extraNICs=[dict(source="default", slot=3, model="virtio")]))
+    control("start")
+    wait_for(lambda: current("running"), "attached isolated machine")
+    state = g.api("host?op=vm-networks")["vmNets"]
+    require(next(s for s in state["items"] if s["name"] == "qa")["ports"] == 1, "isolated interface not attached")
+    require("network='zslmnas-qa'" in g.sudo("virsh dumpxml zslmnas-trial --inactive"), "network assignment")
+    invoke("stop", expected=400)
+    control("destroy")
+    wait_for(lambda: current("shut off"), "isolated guest shutdown")
+    invoke("stop")
+    invoke("delete", expected=400)
+    control("configure", hardware=dict(current(), link="default", extraNICs=[]))
+    for mode in ("route", "nat"):
+        invoke("edit", dict(base, mode=mode))
+        network = invoke("start")["vmNetwork"]
+        require(network["mode"] == mode and network["start"] == base["start"] and network["end"] == base["end"],
+                "network mode/leases changed")
+        invoke("stop")
+    invoke("delete")
+    require(len(g.api("host?op=vm-networks")["vmNets"]["items"]) == 1, "custom network not removed")
+    print("OK isolated network, route, NAT, DHCP, multiple adapters, port and powered-off reference guards")
+
+    # An extra software bridge exists in this private guest only. It has
+    # no uplink and is never connected to the management interface.
+    g.sudo("ip link add br-lab type bridge; ip link set dev br-lab up")
+    require("br-lab" in g.api("host?op=vm-networks")["vmNets"]["bridges"], "bridge not discovered")
+    control("configure", 400, hardware=dict(current(), link="bridge:absent"))
+    control("configure", hardware=dict(current(), link="bridge:br-lab"))
+    control("start")
+    wait_for(lambda: current("running"), "bridged VM")
+    require("bridge='br-lab'" in g.sudo("virsh dumpxml zslmnas-trial --inactive") and
+            "vnet" in g.sudo("ip -o link show master br-lab"), "tap did not join expected bridge")
+    control("destroy")
+    wait_for(lambda: current("shut off"), "bridged VM stop")
+    g.sudo("ip link set dev br-lab down")
+    control("start", 400)
+    control("configure", hardware=dict(current(), link="default"))
+    g.sudo("ip link delete br-lab type bridge")
+    print("OK existing host bridge, tap membership, missing or disabled bridge guards")
+
+    g.passt_route()
+    require(state["passt"], "install signed Debian passt for this suite")
+    rules = [dict(address="127.0.0.1", protocol="tcp", listen=18082, guest=80),
+             dict(address="127.0.0.1", protocol="udp", listen=18083, guest=53)]
+    cfg = dict(current(), link="passt", forwards=rules)
+    for unsafe in (dict(rules[0], listen=443), dict(rules[0], address="192.0.2.74"), rules[1]):
+        control("configure", 400, hardware=dict(cfg, forwards=[unsafe, rules[1]]))
+    control("configure", hardware=cfg)
+    control("start")
+    wait_for(lambda: current("running"), "user-mode network guest")
+    listeners = g.sudo("ss -Hlnut")
+    require(all("127.0.0.1:"+str(p["listen"]) in listeners for p in rules), "passthrough ports not bound")
+    control("destroy")
+    wait_for(lambda: current("shut off"), "user-mode guest shutdown")
+    control("configure", hardware=dict(current(), link="default", forwards=[]))
+    listeners = g.sudo("ss -Hlnut")
+    require(not any("127.0.0.1:"+str(p["listen"]) in listeners for p in rules), "passthrough port survived shutdown")
+    print("PASS  libvirt passt TCP and UDP port bindings, port guards and release")

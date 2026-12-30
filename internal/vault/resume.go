@@ -351,3 +351,25 @@ func (u *Uploads) Append(ctx context.Context, owner, id string, offset, length i
 	}
 	return j.Progress, nil
 }
+
+// PendingVolume is internal to the storage coordinator. A paused upload
+// holds descriptors on the target volume. Never expose other users' IDs.
+func (u *Uploads) PendingVolume(name string, discard bool) []string {
+	if u == nil || name == "local" || !model.Name(name) {
+		return nil
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	var ids []string
+	for _, j := range u.items {
+		if j.SHA256 != "" || !model.Under("/"+name, j.Path) {
+			continue
+		}
+		ids = append(ids, j.ID)
+		if discard {
+			u.cancel(j)
+		}
+	}
+	sort.Strings(ids)
+	return ids
+}

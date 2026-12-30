@@ -1,6 +1,6 @@
-import {$,$$,state,admin,demo,api as request,icon,esc,action,tool,popup,menuItem,notice,attempt,dialog,view,field,pre,hint,empty,loading,bytes,date,openApp,humanPath,join,parent,pathURL,downloadURL,copyText} from './core.js'
+import {prompts,$,$$,state,admin,demo,api as request,icon,esc,action,tool,popup,menuItem,notice,attempt,field,pre,hint,empty,loading,bytes,date,openApp,humanPath,join,parent,pathURL,downloadURL,copyText} from './core.js'
 import {volumeUsage,sync} from './overview.js'
-import {sendChunks,threshold} from './chunks.js'
+import {uploadBatch,transferring,discarded} from './transfers.js'
 
 const rights={1:'浏览',2:'读取',4:'新建',8:'修改',16:'删除'}
 export const modes=n=>Object.entries(rights).filter(([bit])=>n&Number(bit)).map(x=>x[1]).join('、')||'无'
@@ -24,7 +24,8 @@ function fileIcon(v,large=false){
 
 // Each window retains its own server-side file principal, including for
 // previews, drag-and-drop, the target picker and resumable uploads.
-function browserFor(scope){
+function browserFor(scope,owner){
+ const {dialog,view}=prompts(owner)
  const manage=scope==='admin'
  const api=(route,...args)=>request(route+(route.includes('?')?'&':'?')+'view='+scope,...args)
  const contentURL=(v,inline=false)=>'/api/'+(v.dir?'archive':'content')+'?path='+pathURL(v.path)+'&etag='+pathURL(v.etag)+(inline?'&inline=1':'')+'&view='+scope
@@ -43,30 +44,34 @@ function browserFor(scope){
  function pathField(title,name,value='',mode='dir',required=true){
   return `<div class="path-field">${field(title,name,value,'text',(required?'required ':'')+'placeholder="/local/…"')}${action('选择','pick','folder','','data-mode="'+mode+'" data-key="'+name+'"')}</div>`
  }
- function bindPaths(form){
+ function bindPaths(form,options){
   $$('[data-act=pick]',form).forEach(b=>b.onclick=async()=>{
    const input=form.elements.namedItem(b.dataset.key)
-   const p=await picker(b.dataset.mode,input.value)
+   const p=await picker(b.dataset.mode,input.value,options?.directory?.(b.dataset.key))
    if(p){input.value=p;input.dispatchEvent(new Event('change'))}
   })
  }
- function picker(mode='dir',initial='/'){
+ function picker(mode='dir',initial='/',scope){
+  const read=scope?.entries||entries
   const file=mode==='iso'||mode==='any'
   let current=initial||'/'
   if(mode==='iso'&&current.toLowerCase().endsWith('.iso'))current=parent(current)
-  let chosen=''
-  return dialog(mode==='iso'?'选择安装镜像':mode==='any'?'选择文件或目录':'选择目录',
+  let chosen='',allowed=true
+  return dialog(scope?.title||(mode==='iso'?'选择安装镜像':mode==='any'?'选择文件或目录':'选择目录'),
   '<div class="pick-area"></div><div class="pick-path codebox"></div>',{
    ok:'选择',ready(form){
     const body=$('.pick-area',form),show=$('.pick-path',form)
     let n=0
     const load=async (p,history=[''])=>{
      const stamp=++n
+     chosen='';allowed=false;show.textContent=''
      body.innerHTML=loading()
      try{
-      const data=await entries(p,history.at(-1))
+      const data=await read(p,history.at(-1))
       if(stamp!==n)return
-      current=p;chosen=mode==='iso'?'':p;show.textContent=chosen||'请选择 .iso 文件'
+      current=p;chosen=mode==='iso'?'':p
+      allowed=!scope?.need||(data.current.rights&scope.need)===scope.need
+      show.textContent=allowed?(chosen||'请选择 .iso 文件'):p+' · 当前权限不足，可继续选择下级目录'
       const files=data.items.filter(v=>v.dir||file&&(mode!=='iso'||ext(v)==='iso'))
       body.innerHTML=`<div class="line">${tool('left','上一级','up',p==='/'?'disabled':'')}<strong class="clip">${esc(p)}</strong>${pager(history,data.next)}${tool('home','根目录','root')}</div><div class="pick-list">${files.map((v,i)=>`<button type="button" data-num="${i}">${fileIcon(v)}<span class="clip">${esc(v.name)}</span>${v.dir?icon('right',15):''}</button>`).join('')||empty(mode==='iso'?'没有镜像或子目录':'没有子目录')}</div>`
       body.onclick=e=>{
@@ -89,6 +94,7 @@ function browserFor(scope){
     load(current)
    },submit(){
     if(!chosen||chosen==='/'&&mode==='dir')throw Error('请先选择可用目录或文件')
+    if(!allowed)throw Error('所选用户在此目录缺少必要权限')
     return chosen
    }
   })
@@ -204,66 +210,7 @@ function browserFor(scope){
   }})
  }
 
- function uploadFile(file,p,progress,setAbort){
-  return new Promise((resolve,reject)=>{
-   const xhr=new XMLHttpRequest()
-   xhr.open('PUT','/api/files?view='+scope+'&path='+pathURL(p))
-   xhr.setRequestHeader('X-ZSLM-NAS','1');xhr.setRequestHeader('X-CSRF-Token',state.me.csrf)
-   xhr.upload.onprogress=e=>progress(e.loaded)
-   xhr.onabort=()=>reject(Error('上传已取消'))
-   xhr.onerror=()=>reject(Error('上传连接中断'))
-   xhr.onload=()=>{
-    if(xhr.status===200)resolve()
-    else{let msg;try{msg=JSON.parse(xhr.responseText).error}catch{}reject(Error(msg||'上传失败'))}
-   }
-   setAbort(()=>xhr.abort());xhr.send(file)
-  })
- }
- async function uploads(input,dest){
-  const list=[...input]
-  if(!list.length)return
-  let stop=false,abort=()=>{}
-  const total=list.reduce((n,f)=>n+f.size,0)
-  const large=list.some(f=>f.size>=threshold)
-  const results=[]
-  let resolve
-  const done=new Promise(r=>resolve=r)
-  const job=dialog('正在上传',`<b class="clip upload-name"></b><progress value="0" max="1"></progress><small class="upload-meta"></small><small class="upload-phase"></small>${large?hint('16 MiB 以上的文件支持分块校验。中断后可在同一会话中选择原文件续传，暂存内容保留 30 分钟。'):''}<div class="uploads"></div>`,{
-   ok:'完成',cancel:large?'停止并保留分块':'停止上传',
-   ready:async(form,dlg)=>{
-    const submit=$('[type=submit]',form),cancel=$('footer [data-act=close]',form)
-    submit.disabled=true
-    const cancelAll=()=>{stop=true;abort()}
-    dlg.addEventListener('close',cancelAll)
-    let count=0,bytesDone=0
-    for(const f of list){
-     if(stop)break
-     $('.upload-name',form).textContent=f.name
-     const progress=n=>{
-      $('progress',form).value=total?(bytesDone+n)/total:1
-      $('.upload-meta',form).textContent=`${count+1} / ${list.length}   ·   ${bytes(bytesDone+n)} / ${bytes(total)}`
-     }
-     progress(0)
-     const phase=label=>$('.upload-phase',form).textContent=label
-     phase('')
-     try{
-      const send=f.size>=threshold?sendChunks:uploadFile
-      await send(f,join(dest,f.name),progress,a=>abort=a,phase,api)
-     }
-     catch(e){results.push(f.name+' · '+e.message)}
-     count++;bytesDone+=f.size
-    }
-    resolve()
-    if(stop)return
-    if(!results.length){dlg.close();notice(`已上传 ${count} 个文件`);return}
-    $('.upload-name',form).textContent=`成功 ${count-results.length} 个，失败 ${results.length} 个`
-    $('.upload-phase',form).textContent=''
-    $('.uploads',form).textContent=results.join('\n')
-    submit.disabled=false;cancel.hidden=true
-   }
-  })
-  await Promise.all([job,done])
- }
+ const uploads=(input,dest)=>uploadBatch(input,dest,scope,owner)
 
  async function files(w,params={}){
   const home=state.overview?.home||state.me.home
@@ -274,6 +221,16 @@ function browserFor(scope){
   function selection(){return list.filter(v=>selected.has(v.path))}
   const icons=v=>fileIcon(v)
   const reload=()=>go(dir,search)
+  let changed
+  w.onTransfer=path=>{
+   if(path!==dir||w.closed||w.layers.length)return
+   clearTimeout(changed)
+   changed=setTimeout(()=>{
+    if(path===dir&&!w.closed&&!w.layers.length&&!search&&!selected.size&&pages.length===1&&
+     !w.body.hasAttribute('aria-busy')&&!w.body.querySelector('input:focus'))attempt(reload)
+   },360)
+  }
+  w.clean.push(()=>clearTimeout(changed))
   async function go(path,word='',history=['']){
    const n=++serial
    w.body.setAttribute('aria-busy','true')
@@ -292,10 +249,10 @@ function browserFor(scope){
     }
     throw e
    }
-   finally{if(n===serial){w.body.removeAttribute('aria-busy');w.body.inert=false}}
+   finally{if(n===serial){w.body.removeAttribute('aria-busy');w.body.inert=w.layers.length>0}}
    if(n!==serial||w.closed)return
    vols=(root||current).items
-   dir=path;search=word;data=current;pages=history;paused=pending;selected.clear();limit=150
+   dir=path;search=word;data=current;pages=history;paused=pending.filter(j=>!transferring(scope,j.path));selected.clear();limit=150
    list=sorted(found?.items||current.items,sort)
    if(found?.limited)notice('搜索已到上限，请缩小范围')
    draw()
@@ -316,6 +273,7 @@ function browserFor(scope){
      ${!manage&&home?`<button class="${dir===home?'active':''}" data-act="goto" data-path="${esc(home)}">${icon('user')}个人目录</button>
      <button class="quota-chip" data-act="usage">${icon('info',15)}${state.overview?.quota?'配额 '+bytes(state.overview.quota):'容量用量'}</button>`:''}
      <label>存储位置</label>${volumeBar}<hr>
+     <button data-act="sync">${icon('sync')}同步状态</button>
      <button data-act="showTrash">${icon('trash')}回收站</button>
     </aside>
     <div class="file-main">
@@ -419,7 +377,7 @@ function browserFor(scope){
       $('[data-act=discard]',row).onclick=()=>attempt(async()=>{
        const done=await dialog('丢弃暂存内容',`<p class="selectable">${esc(j.path)}</p>`+hint('仅移除此次上传的暂存数据。已发布的文件不会受到影响。','warning'),
         {ok:'丢弃',danger:true,submit:()=>api('uploads',{action:'cancel',id:j.id})})
-       if(done)dlg.close()
+       if(done){discarded(scope,j.id);dlg.close()}
       })
      }
     }
@@ -479,6 +437,7 @@ function browserFor(scope){
      ${q.quota?`<progress max="${q.quota}" value="${Math.min(q.used+q.reserved,q.quota)}"></progress>`:''}
      <small>待完成上传预留 ${bytes(q.reserved)} · 已用量含回收站</small></div>`)
     }
+    case 'sync':return openApp('sync',{tab:'queue'})
     case 'partials':return pendingUploads()
     case 'up':return go(parent(dir))
     case 'goto':return go(b.dataset.path)
@@ -542,10 +501,10 @@ function browserFor(scope){
 
  return {files,trash,picker,pathField,bindPaths,mediaType,playFromListing}
 }
-const personal=browserFor('personal'),management=browserFor('admin')
-export const files=personal.files,adminFiles=management.files
+export const files=(w,p)=>browserFor('personal',w).files(w,p)
+export const adminFiles=(w,p)=>browserFor('admin',w).files(w,p)
 export const {picker,pathField,bindPaths,mediaType,playFromListing}=browserFor('')
 async function trashView(w,params){
- return (admin()&&params?.admin?management:personal).trash(w)
+ return browserFor(admin()&&params?.admin?'admin':'personal',w).trash(w)
 }
 export {trashView as trash}

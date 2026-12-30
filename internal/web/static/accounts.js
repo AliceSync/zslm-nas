@@ -1,9 +1,8 @@
-import {$,$$,api,admin,demo,state,icon,esc,fmt,date,bytes,humanPath,action,tool,field,dialog,view,hint,badge,pill,notice,pre,check,select,roleLabels,roleName,strongField,openApp,copyText,localDownload,pathURL,defaultDir,empty,attempt,expire,signOut} from './core.js'
+import {$,$$,api,admin,demo,state,icon,esc,fmt,date,bytes,humanPath,action,tool,field,hint,badge,pill,notice,pre,check,select,roleLabels,roleName,strongField,openApp,copyText,localDownload,pathURL,defaultDir,empty,attempt,expire,signOut} from './core.js'
 import {bindPaths,pathField,modes} from './files.js'
 import {sharePane} from './shares.js'
 import {sync} from './overview.js'
 import {changeAvatar,notificationSettings,pushAction,sendCode} from './profile.js'
-import {loginProtection} from './protection.js'
 import {themeEditor} from './theme.js'
 import {avatar} from './icons.js'
 
@@ -12,7 +11,7 @@ const title=(t,txt,more='')=>`<div class="section-title"><div><h2>${esc(t)}</h2>
 const nameField=label=>field(label,'name','','text','required pattern="[a-z][a-z0-9_\\-]{0,30}" placeholder="小写字母开头，最长 31 位"')
 const authQR=(path,side=53)=>path?`<svg class="otp-qr" viewBox="0 0 ${side} ${side}" role="img" aria-label="身份验证器绑定二维码"><rect width="100%" height="100%" fill="white"/><path fill="black" d="${esc(path)}"/></svg>`:''
 const permissions=['浏览','读取','新建','修改','删除']
-const subjectLabel=s=>s==='*'?'所有个人视图与存储工具':s.replace(/^group:/,'组 · ').replace(/^user:/,'用户 · ').replace(/^plugin:/,'插件 · ')
+const subjectLabel=s=>s==='*'?'所有用户的个人视图':s.replace(/^group:/,'组 · ').replace(/^user:/,'用户 · ')
 
 const quotaFields=value=>{
  const units={'1048576':'MiB','1073741824':'GiB','1099511627776':'TiB'}
@@ -26,6 +25,7 @@ const readQuota=x=>{
 }
 
 export async function policy(w,params={}){
+ const {dialog,view}=w
  let tab=params.path?'rules':params.tab||'users',data
  const load=async()=>{data=await api('policy');draw()}
  const save=async (op,values)=>{
@@ -35,11 +35,7 @@ export async function policy(w,params={}){
  function draw(){
   const {users,groups,rules}=data
   const labels={users:'用户',homes:'个人目录',groups:'用户组',rules:'路径权限',evaluate:'权限查询'}
-  if(!state.me.remote)labels.protection='登录防护'
-  if(tab==='protection'&&!state.me.remote){
-   w.html(`<div class="page">${tabs(labels,tab)}<div class="guard-host">读取防护规则…</div></div>`)
-   loginProtection($('.guard-host',w.body));return
-  }
+  if(!Object.hasOwn(labels,tab))tab='users'
   let body=''
   if(tab==='users'){
    body=title('本机账户',users.length+(state.me.managed?' 个账户 · 仅管理员可激活个人 SSH 账户':' 个账户 · 仅用于网页与文件共享'),action('新建用户','addUser','plus','primary'))+
@@ -65,14 +61,14 @@ export async function policy(w,params={}){
     }).join('')}</div>`:empty('暂无用户组','users'))
   }else if(tab==='rules'){
    body=title('文件与目录权限','默认向下继承。仅当前路径的允许项不会自动授予下级。',action('新建规则','rule','plus','primary'))+
-   hint('允许项按用户和组叠加，显式拒绝优先。授权子目录时，需要为每一级父目录授予浏览权限。池级允许不进入同名个人目录，拒绝始终向下生效。存储工具仅可设置拒绝规则。')+
+   hint('允许项按用户和组叠加，显式拒绝优先。授权子目录时，需要为每一级父目录授予浏览权限。池级允许不进入同名个人目录，拒绝始终向下生效。')+
    (rules.length?`<div class="table-wrap adapt"><table><thead><tr><th>路径与主体</th><th>允许</th><th>拒绝</th><th></th></tr></thead>
     <tbody>${rules.map((r,i)=>`<tr data-i="${i}"><td><div class="stack-info" title="${esc(r.path)}"><strong>${esc(r.path)}</strong><small>${esc(subjectLabel(r.subject))}</small></div></td>
      <td data-label="允许">${r.allow?badge(modes(r.allow),'green')+(r.selfOnly?' <small>仅当前路径</small>':''):'—'}</td><td data-label="拒绝">${r.deny?badge(modes(r.deny),'red'):'—'}</td>
      <td class="actions"><div class="toolbar">${tool('edit','编辑规则','editRule')}${tool('trash','移除规则','removeRule')}</div></td></tr>`).join('')}</tbody></table></div>`:empty('没有路径权限规则','shield'))
   }else{
    body=title('查询有效权限','计算用户组、继承规则、拒绝项和角色限制共同生效的结果。')+
-    `<form class="card stack access-check">${select('用户或插件','user',{...Object.fromEntries(users.flatMap(v=>v.role==='admin'?[[v.name,v.name+' · 文件管理'],['personal:'+v.name,v.name+' · 我的文件']]:[[v.name,v.name+' · '+roleName(v.role)]])),'plugin:index':'插件 · 文件索引','plugin:dedup':'插件 · 重复文件检查','plugin:verify':'插件 · 完整性校验'},users.find(u=>u.role!=='admin')?.name)}
+    `<form class="card stack access-check">${select('用户','user',Object.fromEntries(users.flatMap(v=>v.role==='admin'?[[v.name,v.name+' · 文件管理'],['personal:'+v.name,v.name+' · 我的文件']]:[[v.name,v.name+' · '+roleName(v.role)]])),users.find(u=>u.role!=='admin')?.name)}
     ${pathField('目标路径','path',defaultDir(),'any')}<div class="line"><button class="btn primary">查询权限</button></div>
     <div class="permission-result"></div></form>`
   }
@@ -87,17 +83,14 @@ export async function policy(w,params={}){
      const result=await api('access?'+new URLSearchParams(new FormData(form)))
      if(result.user!==form.elements.user.value||result.path!==form.elements.path.value)return
      const info=[]
-     if(result.disabled)info.push(hint('账户已停用，或该插件尚未启用。','warning'))
+     if(result.disabled)info.push(hint('账户已停用。','warning'))
      else if(result.role==='admin'&&!result.user.startsWith('personal:'))info.push(hint('文件管理视图可管理所有目录。目录保护与磁盘边界仍然生效。'))
      else if(result.scope==='home')info.push(hint('同名个人目录默认授予所有文件权限。用户和组的拒绝规则仍然生效。'))
-     else if(result.scope==='outside')info.push(hint('目标不在插件授权范围内。','warning'))
-     else if(result.scope==='source')info.push(hint('输入目录 '+result.root+'。插件只能接收扫描任务所需的元数据或只读内容。'))
-     else if(result.scope==='output')info.push(hint('报告目录 '+result.root+'。仅允许代理新建报告，插件不能列出或下载已有报告。'))
      if(!result.disabled&&result.user.startsWith('personal:'))info.push(hint('当前查询“我的文件”，仅使用个人目录与路径授权。'))
      if(result.missingBrowse)info.push(hint('路径中首先缺少浏览权限的位置为 '+result.missingBrowse+'。','warning'))
      if(result.denied)info.push(hint('显式拒绝优先，已拒绝 '+modes(result.denied)+'。','warning'))
      if(result.pinned)info.push(hint('此路径或其下级有权限关联，不能直接移动或删除。'))
-     const rows=result.matches.map(r=>`<tr><td class="selectable">${esc(r.path)}</td><td>${esc(subjectLabel(r.subject))}</td><td>${result.role==='plugin'?'—':modes(r.allow)}</td><td>${modes(r.deny)}</td></tr>`)
+     const rows=result.matches.map(r=>`<tr><td class="selectable">${esc(r.path)}</td><td>${esc(subjectLabel(r.subject))}</td><td>${modes(r.allow)}</td><td>${modes(r.deny)}</td></tr>`)
      $('.permission-result',form).innerHTML=`<div class="stack compact">
       <div class="chips">${permissions.map((p,i)=>badge(p,(result.effective&(1<<i))?'green':(result.denied&(1<<i))?'red':'gray')).join('')}</div>
       <p>有效权限 · ${modes(result.effective)}</p>${info.join('')}
@@ -118,8 +111,7 @@ export async function policy(w,params={}){
   const subjects={}
   for(const u of data.users)subjects['user:'+u.name]=(u.role==='admin'?'管理员个人视图 · ':'用户 · ')+u.name
   for(const g of data.groups)subjects['group:'+g]='组 · '+g
-  for(const id of ['index','dedup','verify'])subjects['plugin:'+id]='插件 · '+id
-  subjects['*']='所有个人视图与存储工具'
+  subjects['*']='所有用户的个人视图'
   const settings=permissions.map((p,i)=>select(p,'bit'+i,{'0':'继承','1':'允许','2':'拒绝'},String(old?.allow&(1<<i)?1:old?.deny&(1<<i)?2:0))).join('')
   const ok=await dialog(old?'修改路径规则':'新建路径规则',
    (old?`<div class="codebox">${esc(old.path)} · ${esc(subjectLabel(old.subject))}</div>`:
@@ -127,18 +119,7 @@ export async function policy(w,params={}){
    `<div class="permission-grid">${settings}</div>`+
    check('允许项仅对当前路径生效','selfOnly',old?.selfOnly)+
    hint('父目录只勾选浏览并限制在当前路径，即可隐藏未单独授权的同级项目。拒绝始终向下继承。同一对象与路径只保留一条规则。'),
-   {ok:'保存规则',wide:true,ready:form=>{
-    bindPaths(form)
-    const sel=form.elements.subject
-    const update=()=>{
-     const plugin=(old?.subject||sel?.value||'').startsWith('plugin:')
-     form.elements.selfOnly.disabled=plugin
-     if(plugin)form.elements.selfOnly.checked=false
-     $$('.permission-grid select',form).forEach(x=>{x.options[1].disabled=plugin;if(plugin&&x.value==='1')x.value='0'})
-    }
-    if(sel)sel.onchange=update
-    update()
-   },submit:x=>{
+   {ok:'保存规则',wide:true,ready:bindPaths,submit:x=>{
     const rule={path:old?.path||x.path,subject:old?.subject||x.subject,allow:0,deny:0}
     permissions.forEach((_,i)=>{const a=x['bit'+i];if(a==='1')rule.allow|=1<<i;if(a==='2')rule.deny|=1<<i})
     rule.selfOnly=!!rule.allow&&x.selfOnly==='yes'
@@ -201,7 +182,7 @@ export async function policy(w,params={}){
 
 const setting=(ico,t,copy,button)=>`<div class="setting"><span class="mini-icon">${icon(ico,18)}</span><div class="grow"><strong>${esc(t)}</strong><p>${esc(copy)}</p></div><div class="toolbar">${button}</div></div>`
 
-async function secret(title,text,description,filename=''){
+async function secret(view,title,text,description,filename=''){
  return view(title,hint(description,'warning')+`<div class="codebox mono">${esc(text)}</div><div class="toolbar">${action('复制','copy','copy')}${filename?action('保存到本机','save','download'):''}</div>`,{
   ready:form=>{
    $('[data-act=copy]',form).onclick=()=>attempt(()=>copyText(text))
@@ -211,6 +192,7 @@ async function secret(title,text,description,filename=''){
 }
 
 export async function settings(w,params={}){
+ const {dialog,view}=w
  let tab=params.tab||'account',delivery=await api('notifications'),stopTheme
  w.clean.push(()=>stopTheme?.())
  const sections={account:['user','账户安全'],notifications:['bell','邮箱与推送'],desktop:['grid','桌面外观']}
@@ -265,14 +247,14 @@ export async function settings(w,params={}){
    const pending=await dialog('启用邮箱二步验证',hint('验证码将发送到 '+delivery.profile.mail.email+'。启用后会撤销设备令牌。'),{ok:'发送验证码',submit:()=>sendCode('enable')})
    if(!pending)return
    result=await dialog('确认启用邮箱验证',field('邮件验证码','otp','','text','required inputmode="numeric" pattern="[0-9]{6}"'),{ok:'启用',submit:x=>update('enableMail',{otp:x.otp,challenge:pending.challenge})})
-   if(result)await secret('保存恢复码',result.recovery.join('\n'),'每条只能用一次，请保存在 NAS 之外。','zslm-nas-recovery.txt')
+   if(result)await secret(view,'保存恢复码',result.recovery.join('\n'),'每条只能用一次，请保存在 NAS 之外。','zslm-nas-recovery.txt')
   }else if(act==='mfa'){
    const pending=await dialog('启用双因素验证',hint('请用身份验证器添加基于时间的一次性口令。启用时会撤销现有设备令牌。'),{ok:'获取密钥',submit:x=>update('prepareMFA',x)})
    if(!pending)return
    result=await dialog('绑定身份验证器',hint('请在 5 分钟内用身份验证器扫码，或手动输入密钥。选择 TOTP、SHA-1、6 位数字和 30 秒周期。请勿分享二维码或密钥。')+
     authQR(pending.qr,pending.qrSide)+`<small>${esc(pending.issuer)} · ${esc(pending.label)}</small><div class="codebox mono">${esc(pending.secret)}</div>`+field('当前动态口令','otp','','text','inputmode="numeric" pattern="[0-9]{6}" required'),
     {ok:'验证并启用',submit:x=>update('enableMFA',x)})
-   if(result)await secret('保存恢复码',result.recovery.join('\n'),'只显示一次。每条可用一次，请保存在与 NAS 分离的安全位置。','zslm-nas-recovery.txt')
+   if(result)await secret(view,'保存恢复码',result.recovery.join('\n'),'只显示一次。每条可用一次，请保存在与 NAS 分离的安全位置。','zslm-nas-recovery.txt')
   }else if(act==='password'){
    result=await dialog('修改密码',strongField('新密码')+field('再次输入新密码','repeat','','password','required')+
     (state.me.ssh?state.me.separateSSH?check('将新密码同时用于 SSH 和 sudo','shared'):hint('新密码也将用于 SSH 和 sudo。不能含冒号，最多 128 字节。'):''),{ok:'更新密码',

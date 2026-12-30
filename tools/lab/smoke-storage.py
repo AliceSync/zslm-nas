@@ -69,10 +69,10 @@ class Guest:
         self.login()
 
     def browser_view(self, mode, cwd=None, **kwargs):
-        require(self.ui_dir is not None and mode in ("adopt", "destroy", "compile", "stop", "nested"), "unknown browser check")
+        require(self.ui_dir is not None and mode in ("adopt", "destroy", "drain", "reuse", "compile", "stop", "nested"), "unknown browser check")
         self.live()
         self.sudo('test "$(lsblk -dn -o SERIAL /dev/nvme0n1)" = ZSLMNAS-QEMU-01')
-        view = "storage-view.mjs" if mode in ("adopt", "destroy") else "maintenance-view.mjs"
+        view = "storage-view.mjs" if mode in ("adopt", "destroy", "drain", "reuse") else "maintenance-view.mjs"
         if mode == "nested":
             view = "nested-view.mjs"
         payload = dict(port=self.port, user=self.user, password=self.password, pin=self.pin, mode=mode, **kwargs)
@@ -134,6 +134,20 @@ class Guest:
                                 input=(password or self.password)+"\n", text=True, stdout=subprocess.PIPE,
                                 check=True, timeout=180)
         return result.stdout
+
+    def passt_route(self):
+        # slirp restrict=on omits the gateway from its DHCP offer. A route
+        # in this disposable guest (only) lets passt offer DHCP while the
+        # outer QEMU still blocks all connections out of the test network.
+        print(self.sudo(r"""
+test "$(lsblk -dn -o SERIAL /dev/nvme0n1)" = ZSLMNAS-QEMU-01
+nic=$(ip -o -4 addr | awk '$4 == "10.0.2.15/24" {print $2;exit}')
+test "$(cat "/sys/class/net/$nic/address")" = 52:54:00:3a:00:01
+if [ -z "$(ip -4 route show default)" ]; then
+    ip -4 route add default via 10.0.2.2 dev "$nic" metric 105
+fi
+ip -4 route show default
+""").strip())
 
     def upgrade(self, package, digest):
         """Optional developer fast path. Install only in the fresh, pinned VM."""
@@ -247,7 +261,7 @@ test -s /etc/systemd/system/ssh.service.d/zslm-nas.conf
         self.host("commit", password=True, **opts)
         v = self.pool(name)
         require(v["level"] == level and v["fsid"] and (v["mounted"] or
-                level in ("1", "5", "6", "10") and v["stage"] == "syncing"), "pool creation failed")
+                level in ("1", "4", "5", "6", "10") and v["stage"] == "syncing"), "pool creation failed")
         if v["stage"] == "syncing":
             self.api("files?path=/"+name+"/early", b"blocked", (400, 403, 404, 409))
             self.host("delete-plan", 400, name=name)
@@ -468,12 +482,60 @@ test -s /etc/systemd/system/ssh.service.d/zslm-nas.conf
         self.release_file(name)
         self.remove("plain")
         wait_for(released, "reusable single")
+        self.check_drain_and_reuse()
+        wait_for(released, "reusable after stale signature")
         self.create("rebuilt", "5", disks)
         wait_for(lambda: self.healthy(name="rebuilt", devices=disks), "rebuilt sync", 5400)
         name, _ = self.sample("rebuilt")
         self.release_file(name)
         self.remove("rebuilt")
         print("PASS  rediscovered existing RAID5 and ext4, confirmed destroy and same-disk RAID5 rebuild")
+
+    def check_drain_and_reuse(self):
+        # This file exists only on vda of the pinned guest. Verify all
+        # identities again before simulating a stale ext4 UUID.
+        self.create("plain", "single", ["vda"])
+        original, payload = self.sample("plain")
+        identity = self.pool("plain")["fsid"]
+        progress = self.api("uploads", dict(action="begin", path="/plain/unfinished", size=17))
+        self.host("unmount", 400, name="plain")
+        self.host("reclaim-plan", 400, name="plain", disks=["vda"])
+        check = self.host("force-unmount-plan", name="plain")["plan"]
+        self.host("force-unmount", 400, name="plain", token=check["token"], confirm="incorrect")
+        require(self.api("uploads?id="+progress["id"])["id"] == progress["id"], "preview discarded upload")
+        if self.ui_dir is not None:
+            self.browser_view("drain", pool="plain", identity=identity)
+        else:
+            check = self.host("force-unmount-plan", name="plain")["plan"]
+            self.host("force-unmount", name="plain", token=check["token"], confirm=check["phrase"])
+        require(self.pool("plain")["stage"] == "offline", "forced detach did not finish")
+        self.api("uploads?id="+progress["id"], expected=(400, 403, 404, 409))
+        self.host("mount", name="plain")
+        require(self.api("content?path="+original, raw=True) == payload, "committed file lost in drain")
+        self.host("unmount", name="plain")
+        require(re.fullmatch("[0-9a-f-]{36}", identity), "unexpected sample identity")
+        self.sudo(r"""
+test "$(lsblk -dn -o SERIAL /dev/nvme0n1)" = ZSLMNAS-QEMU-01
+test "$(lsblk -dn -o SERIAL /dev/vda)" = ZSLMNAS-DATA-1
+test ! -e /run/zslm-nas-agent/ready-plain
+test -z "$(lsblk -n -o MOUNTPOINTS /dev/vda)"
+test "$(blkid -p -s TYPE -o value /dev/vda)" = ext4
+test "$(blkid -p -s UUID -o value /dev/vda)" = """+identity+r"""
+tune2fs -U random /dev/vda >/dev/null
+udevadm trigger --action=change /sys/class/block/vda
+udevadm settle --timeout=20
+""")
+        self.host("mount", 400, name="plain")
+        self.host("reclaim-plan", 400, name="plain", disks=["vdb"])
+        check = self.host("reclaim-plan", name="plain", disks=["vda"])["plan"]
+        args = dict(name="plain", disks=["vda"], token=check["token"], confirm=check["phrase"])
+        self.host("reclaim", 401, **args)
+        if self.ui_dir is not None:
+            self.browser_view("reuse", pool="plain", identity=identity)
+        else:
+            self.host("reclaim", password=True, **args)
+        require(not self.pool("plain"), "offline volume still registered")
+        print("PASS  pending upload blocks normal detach, forced drain, stale UUID refusal and offline disk reuse")
 
     def test_md(self, level, count):
         devices = ["vd"+c for c in "abcd"[:count]]
@@ -683,6 +745,13 @@ test "$(zpool get -H -o value health zslm_mirror)" = ONLINE
         require(self.inventory()["diskControls"][name]["policy"]["minutes"] == 0, "disable failed")
         print("PASS  emulated SATA timer, blocked boot disk and stale identity, cold boot and disable")
 
+    def check_zfs_units(self):
+        # A successful apt exit alone does not prove the distribution's
+        # initial service startup was recovered after module compilation.
+        failed = self.sudo("systemctl list-units --failed --no-legend --no-pager 'zfs*'").strip()
+        require(not failed, "ZFS units still failed after module activation: "+failed[:400])
+        print("OK no failed ZFS units after module activation", flush=True)
+
     def test_zfs(self, archive, manifest, binary, web=False):
         print("Building OpenZFS through the review and maintenance engine in the VM. DKMS may be slow.", flush=True)
         self.packages(archive, manifest, binary, zfs=True, web=web)
@@ -698,6 +767,7 @@ test "$(zpool get -H -o value health zslm_mirror)" = ONLINE
                            'test "$(readlink /etc/systemd/system-generators/zfs-mount-generator)" = /dev/null; '
                            'systemctl is-enabled --quiet zfs-load-module.service; modinfo -F version zfs').strip()
         require(re.fullmatch(r"[A-Za-z0-9+.:~_-]{1,128}", module), "missing ZFS module for installed kernel")
+        self.check_zfs_units()
         print("OK ZFS module on disk", module, "loaded before reboot", bool(f.get("zfsModule")), flush=True)
         self.cold_boot()
         wait_for(lambda: self.inventory()["features"].get("zfsModule"), "Debian ZFS loader", 120)
@@ -706,6 +776,7 @@ test "$(zpool get -H -o value health zslm_mirror)" = ONLINE
                 "OpenZFS not ready after reboot")
         self.sudo('test -d /sys/module/zfs; systemctl is-active --quiet zfs-load-module.service; '
                   'test "$(readlink /etc/systemd/system-generators/zfs-mount-generator)" = /dev/null; zpool version')
+        self.check_zfs_units()
         print("OK cold boot loaded OpenZFS and retained import controls")
         v = self.create("mirror", "zfs-mirror", ["vda", "vdb"])
         name, data = self.sample("mirror")
@@ -752,17 +823,25 @@ systemctl start zslm-nas-agent
         self.remove("mirror")
         print("OK OpenZFS mirror, offline import, GUID identity and snapshot guard")
         for pool, level, letters in (("singlez", "zfs", "c"), ("parity", "zfs-raidz1", "def"),
-                                     ("double", "zfs-raidz2", "ghij")):
+                                     ("double", "zfs-raidz2", "ghij"),
+                                     ("stripe", "zfs-stripe", "abc"), ("triple", "zfs-mirror", "abc"),
+                                     ("minone", "zfs-raidz1", "ab"), ("mintwo", "zfs-raidz2", "abc"),
+                                     ("minthree", "zfs-raidz3", "abcd"), ("three", "zfs-raidz3", "abcde")):
             self.create(pool, level, ["vd"+c for c in letters])
             name, data = self.sample(pool)
             if pool == "singlez":
                 self.simulate_reinstall(pool, name, data)
+            else:
+                self.host("unmount", name=pool)
+                require(self.pool(pool)["stage"] == "offline", "ZFS manual export")
+                self.host("mount", name=pool)
+                require(self.api("content?path="+name, raw=True) == data, "ZFS import changed data")
             self.release_file(name)
             self.remove(pool)
             print("OK readback and empty removal", level)
         self.create("reusez", "zfs-raidz1", ["vda", "vdb", "vdc"])
         self.remove("reusez")
-        print("PASS  OpenZFS mirror, single disk, RAIDZ1, RAIDZ2, reimport and reuse")
+        print("PASS  OpenZFS single, stripe, 2/3-way mirror, RAIDZ1/2/3, minimum widths, reimport and reuse")
 
     def run(self):
         self.verify_entrance()
@@ -792,13 +871,18 @@ def main():
                         help="upgrade this disposable VM with a trusted local build before testing")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--lifecycle", action="store_true", help="check stopped upgrade, remove and reinstall with --candidate-deb")
+    mode.add_argument("--ups-mirror", type=Path, help="signed --infrastructure-lab NUT telemetry and a real UPS shutdown in QEMU")
+    mode.add_argument("--interfaces", action="store_true", help="real systemd-networkd trials and rollback on a QEMU NIC")
+    mode.add_argument("--firewall", action="store_true", help="isolated nftables, HTTPS trial, SSH and reboot protections")
     mode.add_argument("--hardware", action="store_true", help="real libvirt install, edit, attach, protect, detach and remove media")
+    mode.add_argument("--link-probe", nargs=2, metavar=("ISO", "SHA256"), help="real DHCP and TCP/UDP through a diskless libvirt guest")
     mode.add_argument("--nested", nargs=2, metavar=("ISO", "SHA256"), help="install the local ISO through Web VNC in libvirt")
     parser.add_argument("--reference", type=Path, help="installer --preview directory for --nested")
     mode.add_argument("--rebuild", action="store_true", help="replace the QEMU OS disk, adopt and reuse the same three virtual disks")
     mode.add_argument("--standby", action="store_true", help="check standby commands against an emulated SATA drive")
     mode.add_argument("--sftp", action="store_true", help="verify isolated SFTP with stock OpenSSH and disposable keys")
     mode.add_argument("--availability", action="store_true", help="check console, certificate repair, web reboot and direct SSH login")
+    mode.add_argument("--applications", action="store_true", help="check scoped workers, reports and revocation after cold boot")
     mode.add_argument("--accounts", action="store_true", help="check promotion, demotion, password reset and suspension")
     mode.add_argument("--initial-sync", choices=("1", "5", "6", "10"), help="exercise this MD level on new disks")
     mode.add_argument("--sharing-mirror", type=Path, help="real SMB, NFSv4 and FTPS clients against a Debian --sharing-lab mirror")
@@ -826,18 +910,18 @@ def main():
             count = 10
         if args.standby or args.nested:
             count = 1
-        if args.sharing_mirror or args.package_mirror or args.accounts or args.lifecycle or args.availability or args.sftp:
+        if args.applications or args.ups_mirror or args.link_probe or args.interfaces or args.firewall or args.sharing_mirror or args.package_mirror or args.accounts or args.lifecycle or args.availability or args.sftp:
             count = 0
         want = 12+DATA_GIB*count
         require(shutil.disk_usage(tmp).free >= want*2**30, f"allow {want} GiB temporary space")
         manifest = wd/"verified.sha256"
-        archive = args.zfs_mirror or args.package_mirror or args.sharing_mirror
+        archive = args.zfs_mirror or args.package_mirror or args.sharing_mirror or args.ups_mirror
         if archive:
             subprocess.run([sys.executable, "-I", ROOT/"tools/debian-mirror.py", "--keyring", args.keyring,
-                            "--sharing-lab" if args.sharing_mirror else "--zfs-lab",
+                            "--infrastructure-lab" if args.ups_mirror else "--sharing-lab" if args.sharing_mirror else "--zfs-lab",
                             "--verify-only", "--checksums", manifest, archive],
                            check=True, timeout=600)
-        if archive and not args.sharing_mirror:
+        if archive and not (args.sharing_mirror or args.ups_mirror):
             build = """. ./scripts/offline.sh
 check_source
 GOOS=linux GOARCH=amd64 GOAMD64=v1 go test -c -trimpath -tags aptlab -ldflags='-s -w -buildid=' -o "$1" ./internal/appliance
@@ -846,6 +930,8 @@ GOOS=linux GOARCH=amd64 GOAMD64=v1 go test -c -trimpath -tags aptlab -ldflags='-
         if args.nested:
             nested = runpy.run_path(str(LAB/"nested.py"))
             nested["prepare"](args, wd, helpers["checked_copy"], require)
+        if args.link_probe:
+            helpers["checked_copy"](Path(args.link_probe[0]), args.link_probe[1], wd/"link.iso")
         helpers["prepare_disk"](wd, args)
         if args.candidate_deb:
             path, sha = args.candidate_deb
@@ -889,7 +975,9 @@ GOOS=linux GOARCH=amd64 GOAMD64=v1 go test -c -trimpath -tags aptlab -ldflags='-
                 guest = Guest(child, ports, pin, cmd, user, power_cycle, not args.rebuild or original is not None)
                 if args.candidate_deb:
                     guest.upgrade(wd/"candidate.deb", sha.lower())
-                if args.sharing_mirror:
+                if args.ups_mirror:
+                    runpy.run_path(str(LAB/"ups_lab.py"))["test"](guest, archive, manifest, require, wait_for)
+                elif args.sharing_mirror:
                     runpy.run_path(str(LAB/"sharing_lab.py"))["test"](guest, archive, manifest, require, wait_for)
                 elif args.package_mirror:
                     guest.packages(archive, manifest, wd/"aptlab", web=args.web_maintenance)
@@ -901,6 +989,12 @@ GOOS=linux GOARCH=amd64 GOAMD64=v1 go test -c -trimpath -tags aptlab -ldflags='-
                     runpy.run_path(str(LAB/"availability.py"))["test"](guest, vm, require, wait_for, helpers["first_boot"])
                 elif args.nested:
                     nested["test"](guest, wd, args.nested[1].lower(), require, wait_for)
+                elif args.link_probe:
+                    runpy.run_path(str(LAB/"system_controls.py"))["probe"](guest, wd/"link.iso", require, wait_for)
+                elif args.interfaces:
+                    runpy.run_path(str(LAB/"system_controls.py"))["interfaces"](guest, require, wait_for)
+                elif args.firewall:
+                    runpy.run_path(str(LAB/"system_controls.py"))["firewall"](guest, require)
                 elif args.hardware:
                     runpy.run_path(str(LAB/"hardware.py"))["test"](guest, require, wait_for)
                 elif args.rebuild:
@@ -912,6 +1006,8 @@ GOOS=linux GOARCH=amd64 GOAMD64=v1 go test -c -trimpath -tags aptlab -ldflags='-
                     guest.test_standby()
                 elif args.sftp:
                     runpy.run_path(str(LAB/"sftp_lab.py"))["test"](guest, wd, sftp, require, wait_for)
+                elif args.applications:
+                    runpy.run_path(str(LAB/"application_lab.py"))["test"](guest, require, wait_for)
                 elif args.accounts:
                     runpy.run_path(str(LAB/"account_lab.py"))["test"](guest, wd, require)
                 elif args.initial_sync:
@@ -920,7 +1016,11 @@ GOOS=linux GOARCH=amd64 GOAMD64=v1 go test -c -trimpath -tags aptlab -ldflags='-
                     guest.run()
 
             helpers["check_vm"](SimpleNamespace(vm=vm, fingerprint=pin, port=port, ssh_port=ssh), suite)
-            shutdown()
+            if args.ups_mirror:
+                require(child.wait(160) == 0, "UPS shutdown failed")
+                print("PASS  automatic shutdown of the disposable guest on confirmed battery power")
+            else:
+                shutdown()
             if args.rebuild:
                 # Only the private copy of the checked, pristine image is
                 # moved. The three data disks remain in this temporary VM.

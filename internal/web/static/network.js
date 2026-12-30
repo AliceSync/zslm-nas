@@ -1,4 +1,5 @@
-import {api,state,demo,action,esc,icon,field,select,check,dialog,view,hint,openApp,pill} from './core.js'
+import {prompts,formTabs,formNav,api,state,demo,action,esc,icon,field,select,check,hint,openApp,pill} from './core.js'
+const {dialog,view}=prompts('system')
 
 const row=(k,v)=>`<div class="net-row"><span>${esc(k)}</span><strong class="selectable">${esc(v||'—')}</strong></div>`
 const methods={system:'跟随系统',manual:'手动 DNS',doh:'DNS over HTTPS'}
@@ -16,30 +17,33 @@ function hosts(text){
  }
  return result
 }
-export function networkPage(d){
+const networkTabs={proxy:'系统代理',dns:'DNS 解析',hosts:'域名映射'}
+export function networkPage(d,tab='proxy'){
  const cfg=d.settings,p=cfg.network||{},trial=d.trialId
  const actionButtons=trial?action('保留设置','network-keep','check','primary')+action('立即还原','network-restore','undo'):action('编辑设置','editProxy','edit','primary')
+ const sections={
+  proxy:()=>row('系统代理',cfg.proxy||'直连')+
+    (cfg.proxy?row('代理认证',d.hasPassword?'已配置 · 凭据单独保存':'未配置')+row('网络策略',p.required?'必须经过代理':'按服务设置'):'')+
+    row('云连接',p.cloudDirect?'直连':p.cloudProxyDNS?'代理端解析':'跟随系统')+
+    row('系统更新',p.aptDirect?'直连':'跟随系统')+
+    (p.bypass?.length?row('直连例外',p.bypass.join(' · ')):'')+
+    hint('系统代理适用于 APT 和读取代理设置的新进程。虚拟机、应用沙箱和采用独立网络栈的软件需要单独配置。'),
+  dns:()=>`<div>${pill(methods[p.dns||'system'],'blue')}</div>`+
+    (p.resolvers?.map((s,i)=>row(i?'备用 '+i:'首选',s)).join('')||'<p>沿用网卡和操作系统提供的 DNS。</p>')+
+    (p.dns==='doh'?row('DoH 出站',p.dohProxy?'使用系统代理':'直连'):'')+
+    hint('在网卡中可设置链路 DNS。这里管理系统服务、代理与中继的解析策略。'),
+  hosts:()=>Object.entries(p.hosts||{}).map(([k,v])=>row(k,v.join(' · '))).join('')||hint('还没有固定映射。可为代理、时间服务器或 DoH 服务指定地址。')
+ }
  return `${trial?hint('试用中，'+new Date(d.trialUntil*1000).toLocaleTimeString('zh-CN',{hour12:false})+' 前未确认将自动还原。试用期间不能开始系统更新。','warning'):''}
  <div class="card stack">
- <div class="space-between wrap"><div class="line"><span class="mini-icon">${icon('network',23)}</span><h2>代理与出站策略</h2></div>
+ <div class="space-between wrap"><div class="line"><span class="mini-icon">${icon('network',23)}</span><h2>${networkTabs[tab]}</h2></div>
  <div class="toolbar wrap">${actionButtons}</div></div>
- ${row('系统代理',cfg.proxy||'直连')}
- ${cfg.proxy?row('代理认证',d.hasPassword?'已配置 · 凭据单独保存':'未配置')+row('网络策略',p.required?'必须经过代理':'按服务设置'):''}
- ${row('云连接',p.cloudDirect?'直连':p.cloudProxyDNS?'代理端解析':'跟随系统')}
- ${row('系统更新',p.aptDirect?'直连':'跟随系统')}
- ${p.bypass?.length?row('直连例外',p.bypass.join(' · ')):''}
- </div>
- <div class="card stack">
- <div class="space-between wrap"><div class="line"><span class="mini-icon">${icon('wifi',23)}</span><h2>域名解析</h2></div>
- ${pill(methods[p.dns||'system'],'blue')}</div>
- ${p.resolvers?.map((s,i)=>row(i?'备用 '+i:'首选',s)).join('')||'<p>沿用网卡和操作系统提供的 DNS。</p>'}
- ${p.dns==='doh'?row('DoH 出站',p.dohProxy?'使用系统代理':'直连'):''}
- ${Object.keys(p.hosts||{}).length?Object.entries(p.hosts).map(([k,v])=>row(k,v.join(' · '))).join(''):row('固定域名映射','未设置')}
- <div class="line wrap">${action('连接诊断','network-test','activity','',demo()?'disabled':'')}${state.me.remote?'':action('远程访问','remote','cloud')}</div></div>
- ${hint('系统代理适用于 APT 和支持代理设置的新进程。虚拟机、应用沙箱和采用独立网络栈的软件不会自动使用它。')}`
+ ${sections[tab]()}
+ <div class="line wrap">${action('连接诊断','network-test','activity','compact',demo()?'disabled':'')}${state.me.remote?'':action('远程访问','remote','cloud','compact')}</div>
+ </div>`
 }
-export async function networkAction(op,d,apply){
- if(op==='remote')return openApp(op)
+export async function networkAction(op,d,apply,tab){
+ if(op==='remote')return openApp('system',{tab:'remote'})
  const cfg=d.settings,p=cfg.network||{}
  if(op==='network-test'){
    const result=await dialog('连接诊断',hint('使用当前网络策略解析 deb.debian.org，并验证 HTTPS 握手。不会下载或安装软件。'),{ok:'开始检查',submit:x=>api('system',{action:op})})
@@ -53,7 +57,8 @@ export async function networkAction(op,d,apply){
    return
  }
  const body=`<div class="net-form stack">
-   <h3>系统代理</h3>
+   ${formNav(networkTabs)}
+   <div class="stack" data-fields="proxy">
    ${field('地址，留空直连','proxy',cfg.proxy,'url','placeholder="https://proxy.example.net:8443"')}
    <small>支持 HTTP、HTTPS 和 SOCKS5。请勿将凭据放在地址中。HTTP 与 SOCKS5 认证只适用于可信网络。</small>
    ${demo()?'':`<div class="net-group">${field('代理用户名','proxyUser',p.user||'','text','maxlength="255"')}${field('代理密码','proxyPassword','','password',d.hasPassword?'placeholder="同一代理和解析路径可留空保留"':'maxlength="255"')}</div>`}
@@ -64,15 +69,18 @@ export async function networkAction(op,d,apply){
    ${check('系统更新直连','aptDirect',p.aptDirect)}
    </div>
    ${field('直连例外，使用空格分隔','bypass',(p.bypass||[]).join(' '),'text','placeholder="nas.example.net 192.168.1.0/24"')}
-   <h3>DNS 与域名映射</h3>
+   </div><div class="stack" data-fields="dns">
    ${select('解析方式','dns',methods,p.dns||'system')}
    ${area('首选与备用地址，最多四行','resolvers',(p.resolvers||[]).join('\n'),'https://dns.example.net/dns-query')}
    ${check('DoH 使用系统代理','dohProxy',p.dohProxy)}
+   </div><div class="stack" data-fields="hosts">
    ${area('固定映射，每行填写域名和一个或多个 IP','hosts',formatHosts(p.hosts),'dns.example.net 192.0.2.10 2001:db8::10\nproxy.example.net 192.0.2.11')}
    ${hint('使用 DoH 时需给解析器域名提供引导 IP。若 DoH 走代理，代理域名也需映射。强制代理时如需避免明文 DNS，请同时配置经代理的 DoH。')}
+   </div>
    ${hint('更改后将重连中继。120 秒内未确认将自动还原，请保留本机管理入口。','warning')}
  </div>`
  const result=await dialog('网络设置',body,{wide:true,ok:'试用 120 秒',ready:form=>{
+   formTabs(form,tab)
    const f=form.elements
    const sync=()=>{
     f.resolvers.disabled=f.dns.value==='system'

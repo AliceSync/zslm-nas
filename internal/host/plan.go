@@ -29,11 +29,24 @@ type planner struct {
 	plans map[string]Plan
 }
 
-// Derive the options for the browser from the same constraints as commits.
-// Data is the theoretical number of disks before metadata and reserved space.
+// The same layout table gates planning, creation and import. Half units
+// preserve the exact capacity of two-replica RAID10 on an odd disk count.
+type layoutRule struct {
+	level    string
+	min, max int
+	parity   int
+}
+
+var layoutRules = []layoutRule{
+	{"single", 1, 1, 0}, {"1", 2, 16, 0}, {"5", 3, 16, 1}, {"6", 4, 16, 2},
+	{"10", 2, 16, 0}, {"4", 3, 16, 1}, {"0", 2, 16, 0},
+	{"zfs", 1, 1, 0}, {"zfs-mirror", 2, 16, 0}, {"zfs-raidz1", 2, 16, 1},
+	{"zfs-raidz2", 3, 16, 2}, {"zfs-raidz3", 4, 16, 3}, {"zfs-stripe", 2, 16, 0},
+}
+
 type Layout struct {
-	Level string `json:"level"`
-	Data  int    `json:"data"`
+	Level string  `json:"level"`
+	Data  float64 `json:"data"`
 }
 
 func availableLayouts(f *Features, maxDisks int) map[int][]Layout {
@@ -41,47 +54,31 @@ func availableLayouts(f *Features, maxDisks int) map[int][]Layout {
 		return nil
 	}
 	out := make(map[int][]Layout)
-	for _, level := range []string{"single", "1", "5", "6", "10", "zfs", "zfs-mirror", "zfs-raidz1", "zfs-raidz2"} {
-		if backendAvailable(level, *f) != nil {
+	for _, r := range layoutRules {
+		if backendAvailable(r.level, *f) != nil {
 			continue
 		}
-		for n := 1; n <= min(maxDisks, 16); n++ {
-			if count := dataDisks(level, n); count != 0 {
-				out[n] = append(out[n], Layout{level, count})
-			}
+		for n := r.min; n <= min(maxDisks, r.max); n++ {
+			out[n] = append(out[n], Layout{r.level, dataDisks(r.level, n)})
 		}
 	}
 	return out
 }
-
-func dataDisks(level string, n int) int {
-	if n < 1 || n > 16 {
-		return 0
-	}
-	data := 0
-	switch level {
-	case "single", "zfs":
-		if n == 1 {
-			data = 1
+func dataDisks(level string, n int) float64 {
+	for _, rule := range layoutRules {
+		if rule.level != level || n < rule.min || n > rule.max {
+			continue
 		}
-	case "1", "zfs-mirror":
-		if n == 2 {
-			data = 1
-		}
-	case "5", "zfs-raidz1":
-		if n >= 3 {
-			data = n - 1
-		}
-	case "6", "zfs-raidz2":
-		if n >= 4 {
-			data = n - 2
-		}
-	case "10":
-		if n >= 4 && n%2 == 0 {
-			data = n / 2
+		switch level {
+		case "1", "zfs-mirror":
+			return 1
+		case "10":
+			return float64(n) / 2
+		default:
+			return float64(n - rule.parity)
 		}
 	}
-	return data
+	return 0
 }
 
 func selectDisks(req Request, disks []Disk) ([]Disk, int64, error) {
@@ -91,7 +88,7 @@ func selectDisks(req Request, disks []Disk) ([]Disk, int64, error) {
 	n := len(req.Disks)
 	data := dataDisks(req.Level, n)
 	if data == 0 {
-		return nil, 0, errors.New("单盘需 1 盘，镜像需 2 盘，单校验至少 3 盘，双校验至少 4 盘，RAID 10 至少 4 盘且为偶数，最多 16 盘")
+		return nil, 0, errors.New("磁盘数量不适用于所选布局。请按设备清单选择 1 至 16 块磁盘及对应的可用布局")
 	}
 	selected := make([]Disk, 0, n)
 	for _, d := range disks {
@@ -115,7 +112,7 @@ func selectDisks(req Request, disks []Disk) ([]Disk, int64, error) {
 		return nil, 0, errors.New("存在重复或未知磁盘")
 	}
 	sort.Slice(selected, func(i, j int) bool { return selected[i].Name < selected[j].Name })
-	return selected, selected[0].Size * int64(data), nil
+	return selected, selected[0].Size / 2 * int64(2*data), nil
 }
 
 func (p *planner) preview(req Request, disks []Disk, now time.Time) (Plan, error) {
