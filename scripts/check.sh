@@ -38,7 +38,7 @@ if [ "${RACE:-0}" = 1 ]; then
     CGO_ENABLED=1 go test -tags nasprototype -race -count=1 -timeout=240s ./internal/web
 fi
 if command -v node >/dev/null; then
-    for src in internal/web/static/*.js cloud/server/ui/*.js website/*.js tests/*.mjs tools/lab/*.mjs; do
+    for src in internal/web/*.js internal/web/static/*.js cloud/server/ui/*.js website/*.js tests/*.mjs tools/lab/*.mjs; do
         node --check "$src"
     done
     node tests/input.mjs

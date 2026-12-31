@@ -359,13 +359,12 @@ function drag(w,bar){
 export function openApp(id,params){
  closePopup()
  if(id==='home'){hideAll();return}
+ // A shortcut and notification destination, never a separate application.
+ if(id==='trash')return openApp('files',{tab:'trash'})
  let key=id
  if(id==='vnc'){
   if(!/^[a-z][a-z0-9_-]{0,30}$/.test(params?.name||''))return
   key='vnc-'+params.name
- }
- if(id==='terminal'&&params?.newWindow){
-  for(let i=2;state.windows.has(key);i++)key='terminal-'+i
  }
  let w=state.windows.get(key)
  if(w){
@@ -377,14 +376,14 @@ export function openApp(id,params){
  }
  const cfg=state.apps.get(id)
  if(!cfg||!allowed(cfg))return
- const title=id==='vnc'?'VNC · '+params.name:id==='terminal'?cfg.title+' · '+(key.split('-')[1]||'1'):cfg.title
+ const title=id==='vnc'?'VNC · '+params.name:cfg.title
  const glyph=cfg.glyph||id
  const el=document.createElement('section')
  el.dataset.window=key
  el.className='win app-'+id
  el.setAttribute('aria-label',title)
  el.innerHTML=`<header class="titlebar"><div class="app-title">${tile(glyph,25)}<h1>${esc(title)}</h1></div><div class="title-tools">
- ${id==='terminal'?tool('plus','新建 SSH 窗口','newWindow'):''}${tool('refresh','刷新','reload')}<b></b>${tool('minus','最小化','minimize')}${tool('max','最大化','maximize')}${tool('close','关闭','closeWin')}</div></header>
+ ${tool('refresh','刷新','reload')}<b></b>${tool('minus','最小化','minimize')}${tool('max','最大化','maximize')}${tool('close','关闭','closeWin')}</div></header>
  <div class="content">${loading()}</div>`
  $('#area').append(el)
  const body=$('.content',el)
@@ -432,8 +431,7 @@ export function openApp(id,params){
   const b=e.target.closest('[data-act]')
   if(!b||b.disabled||!el.contains(b)||b.closest('dialog'))return
   const act=b.dataset.act
-  if(act==='newWindow'&&w.id==='terminal')openApp('terminal',{newWindow:true})
-  else if(act==='closeWin')w.close()
+  if(act==='closeWin')w.close()
   else if(act==='minimize')w.minimize()
   else if(act==='maximize')w.maximize()
   else if(act==='reload'||act==='retry')attempt(()=>w.reload())

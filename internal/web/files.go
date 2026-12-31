@@ -81,6 +81,12 @@ func (s *Server) fileAPI(w http.ResponseWriter, r *http.Request, a session) (any
 		return nil, err
 	}
 	q := r.URL.Query()
+	// Global recycle-bin operations require a deliberate admin scope,
+	// even for a signed-in administrator who knows another entry's ID.
+	recycle := who
+	if a.Admin && q.Get("view") != "admin" {
+		recycle = "personal:" + a.User
+	}
 	p := q.Get("path")
 	if p == "" {
 		p = "/"
@@ -93,9 +99,9 @@ func (s *Server) fileAPI(w http.ResponseWriter, r *http.Request, a session) (any
 		return s.files.Stat(who, p)
 	case "/api/trash":
 		if q.Get("paged") == "1" {
-			return s.files.BinPage(r.Context(), who, q.Get("cursor"), 300)
+			return s.files.BinPage(r.Context(), recycle, q.Get("cursor"), 300)
 		}
-		return s.files.Bin(who)
+		return s.files.Bin(recycle)
 	case "/api/content":
 		return nil, s.content(w, r, who, p, q.Get("inline") == "1", s.sessionFlow(a))
 	case "/api/archive":
@@ -217,7 +223,7 @@ func (s *Server) fileAPI(w http.ResponseWriter, r *http.Request, a session) (any
 				return nil, err
 			}
 		}
-		target, e = s.files.RestorePath(who, in.ID, in.Action == "purge")
+		target, e = s.files.RestorePath(recycle, in.ID, in.Action == "purge")
 	case "sha256":
 		var sum string
 		sum, e = s.files.ChecksumIf(r.Context(), who, in.Path, in.ETag)

@@ -1,11 +1,28 @@
 package host
 
 import (
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestMultiNICBoundaries(t *testing.T) {
+	const mac = "02:00:00:00:00:10"
+	items := []InterfaceStatus{{MAC: mac, Driver: "virtio_net", Token: "one"}, {MAC: mac, Driver: "virtio_net", Token: "two"}, {MAC: "02:00:00:00:00:12", Driver: "virtio_net", Token: "three"}}
+	rejectAmbiguousLinks(items)
+	if items[0].Token != "" || items[1].Blocked == "" || items[2].Token != "three" {
+		t.Fatal(items)
+	}
+	doc, err := (LinkConfig{Mode: "static", Address: "10.71.0.5/24"}).document(mac)
+	if err != nil || strings.Contains(string(doc), "Gateway=") || !strings.Contains(string(doc), "RequiredForOnline=no") {
+		t.Fatal(string(doc), err)
+	}
+	if filepath.Base(linkTrial) >= filepath.Base(savedLink(mac)) || savedLink(mac) >= primaryLink || primaryLink >= spareLink {
+		t.Fatal("unexpected networkd precedence")
+	}
+}
 
 func TestLinkConfiguration(t *testing.T) {
 	mac := "02:00:00:00:00:10"

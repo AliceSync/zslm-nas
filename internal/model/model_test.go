@@ -37,7 +37,6 @@ func TestACLAndPersistence(t *testing.T) {
 		v.Users["mon"] = Account{Role: "member", Revision: 1, Password: pw, Groups: []string{"media"}}
 		v.Groups = []string{"media"}
 		v.Rules = []Rule{{Subject: "user:mon", Path: "/", Deny: Create | Write | Delete}, {Subject: "group:media", Path: "/local", Allow: All, Deny: 0}, {Subject: "user:mei", Path: "/local/p", Allow: 0, Deny: Read | Delete}, {Subject: "user:mei", Path: "/local/p/k", Allow: Read, Deny: 0}, {Subject: "*", Path: "/local/no", Allow: 0, Deny: Browse}}
-		v.Plugins["index"] = Grant{User: "mei", Source: "/local", Enabled: true, Generation: secure.Random(16)}
 		return nil
 	})
 	if err != nil {
@@ -56,7 +55,7 @@ func TestACLAndPersistence(t *testing.T) {
 		{"admin", "/local/no", All, true}, {"mei", "/local/no/x", Read, false}, {"mei", "/local/p/k", Read, false},
 		{"mei", "/local/p", Write, true}, {"mei", "/local/pf", Read, true}, {"mei", "/locals", Read, false},
 		{"mon", "/local/x", Read, true}, {"mon", "/local", Create, false}, {"guest", "/", Browse, false},
-		{"plugin:index", "/local", Browse, true}, {"plugin:index", "/local", Read, false},
+		{"plugin:index", "/local", Browse, false}, {"plugin:index", "/local", Read, false},
 		{"plugin:index", "/local/no", Browse, false}, {"plugin:index", "/local2", Browse, false},
 	} {
 		if got := d.Can(v.who, v.p, v.need); got != v.ok {
@@ -87,7 +86,6 @@ func TestEffectiveAccessExplanation(t *testing.T) {
 			{Subject: "user:receiver", Path: "/docs/index/private", Allow: 0, Deny: Browse},
 			{Subject: "user:receiver", Path: "/reports", Allow: Browse | Create},
 		},
-		Plugins: map[string]Grant{"index": {User: "receiver", Enabled: true, Source: "/docs/index", Output: "/reports"}},
 	}
 	for _, test := range []struct {
 		who, p  string
@@ -99,8 +97,8 @@ func TestEffectiveAccessExplanation(t *testing.T) {
 		{"spectator", "/docs", Browse | Read, ""},
 		{"locked", "/docs", 0, ""},
 		{"owner", "/docs/restricted", All, ""},
-		{"plugin:index", "/reports", Browse | Create, ""},
-		{"plugin:index", "/docs/index/private/log", 0, "/docs/index/private"},
+		{"plugin:index", "/reports", 0, ""},
+		{"plugin:index", "/docs/index/private/log", 0, ""},
 		{"plugin:index", "/docs", 0, ""},
 	} {
 		d := s.Explain(test.who, test.p)
@@ -143,7 +141,7 @@ func TestParentBrowseOnlyAndInheritedDenial(t *testing.T) {
 func TestRejectUnknownRoleOnOpen(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "policy.json")
 	pw := secure.Password{Sum: secure.Random(32), Salt: secure.Random(16), Iterations: 600000}
-	d := State{Schema: 1, Users: map[string]Account{"adm": {Role: "admin", Revision: 1, Password: pw}, "readonly": {Role: "unrecognized", Revision: 1, Password: pw}}, Plugins: map[string]Grant{}, Rules: []Rule{{Subject: "user:readonly", Path: "/", Allow: All}}}
+	d := State{Schema: 1, Users: map[string]Account{"adm": {Role: "admin", Revision: 1, Password: pw}, "readonly": {Role: "unrecognized", Revision: 1, Password: pw}}, Tools: map[string]ToolPlan{}, Rules: []Rule{{Subject: "user:readonly", Path: "/", Allow: All}}}
 	if err := secure.Save(file, d); err != nil {
 		t.Fatal(err)
 	}

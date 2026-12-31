@@ -2,7 +2,7 @@
 # Local browser and QEMU under the same ordinary account. Use a dedicated
 # driver, a disposable home and the Chromium sandbox. No public endpoints.
 set -euo pipefail
-[[ $EUID != 0 && $# -ge 1 ]] || { echo "usage: browser-test.sh --entry|--raid1|--vm|--rebuild|--maintenance|--nested IMAGE SHA256 LAB [ISO_SHA256 | ISO ISO_SHA256 [--reference DIR] | --package-mirror ARCHIVE | --zfs-mirror ARCHIVE]" >&2; exit 1; }
+[[ $EUID != 0 && $# -ge 1 ]] || { echo "usage: browser-test.sh --entry|--raid1|--vm|--rebuild|--autotask|--maintenance|--nested IMAGE SHA256 LAB [AUTOTASK_TAR_GZ | ISO_SHA256 | ISO ISO_SHA256 [--reference DIR] | --package-mirror ARCHIVE | --zfs-mirror ARCHIVE]" >&2; exit 1; }
 umask 077
 ulimit -c 0
 bin=$(command -v node)
@@ -73,6 +73,10 @@ if [[ $1 == --rebuild ]]; then
     [[ $# == 4 || ( $# == 7 && $5 == --candidate-deb ) ]] || exit 1
     export ZSLMNAS_UI_LAB=1 ZSLMNAS_UI_SHOTS="$4"
     python3 -I -u "$here/smoke-storage.py" "$2" "$3" --rebuild "${@:5}"
+elif [[ $1 == --autotask ]]; then
+    [[ $# == 5 || ( $# == 8 && $6 == --candidate-deb ) ]] || exit 1
+    export ZSLMNAS_UI_LAB=1 ZSLMNAS_UI_SHOTS="$4"
+    python3 -I -u "$here/smoke-storage.py" "$2" "$3" --autotask "${@:5}"
 elif [[ $1 == --nested ]]; then
     [[ $# == 6 || ( $# == 8 && $7 == --reference ) ||
        ( $# == 9 && $7 == --candidate-deb ) || ( $# == 11 && $7 == --reference && $9 == --candidate-deb ) ]] || exit 1

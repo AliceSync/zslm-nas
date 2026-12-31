@@ -3,329 +3,433 @@ package plugin
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
-	"strings"
-	"testing"
-
 	"github.com/AliceSync/zslm-nas/internal/local"
 	"github.com/AliceSync/zslm-nas/internal/model"
 	"github.com/AliceSync/zslm-nas/internal/secure"
 	"github.com/AliceSync/zslm-nas/internal/vault"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
 )
 
-func TestWorkerIsolation(t *testing.T) {
-	tmp := t.TempDir()
-	store, e := model.Open(filepath.Join(tmp, "database"))
-	if e != nil {
-		t.Fatal(e)
+type lab struct {
+	t     *testing.T
+	b     *Broker
+	c     *http.Client
+	fs    *vault.FS
+	store *model.Store
+}
+
+func fixture(t *testing.T) *lab {
+	t.Helper()
+	dir := t.TempDir()
+	store, err := model.Open(filepath.Join(dir, "policy"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	ctx := context.Background()
-	if e = store.Update(func(s *model.State) error {
-		s.Users["alice"] = model.Account{Role: "admin", Revision: 1, Password: secure.Password{Sum: secure.Random(32), Salt: secure.Random(16), Iterations: 600000}}
-		s.Rules = []model.Rule{{Subject: "*", Path: "/main/share/hidden", Deny: model.All}, {Subject: "user:alice", Path: "/main", Allow: model.Browse | model.Read | model.Create}}
-		return nil
-	}); e != nil {
-		t.Fatal(e)
-	}
-	fs := vault.New(tmp, store)
-	for _, p := range []string{"main/data/share", "main/data/reports", "other/data"} {
-		if e = os.MkdirAll(filepath.Join(tmp, p), 0700); e != nil {
-			t.Fatal(e)
+	err = store.Update(func(s *model.State) error {
+		pw := secure.Password{Sum: secure.Random(32), Salt: secure.Random(16), Iterations: 600000}
+		s.HomePool = "main"
+		s.Users["alice"] = model.Account{Role: "admin", Revision: 1, Password: pw}
+		s.Users["bob"] = model.Account{Role: "member", Revision: 1, Password: pw, Groups: []string{"team"}}
+		s.Groups = []string{"team"}
+		s.Rules = []model.Rule{
+			{Subject: "user:alice", Path: "/main/alice/blocked", Deny: model.Read},
+			{Subject: "group:team", Path: "/main/bob/private", Deny: model.Browse},
+			{Subject: "user:bob", Path: "/main/alice", Allow: model.All},
 		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, p := range []string{"main/share/a", "main/share/b", "main/share/hidden", "other/private"} {
-		if _, e = fs.Put(ctx, "alice", "/"+p, strings.NewReader("identical"), vault.WriteOptions{}); e != nil {
+	fs := vault.New(dir, store)
+	for _, p := range []string{"main/data/alice", "main/data/bob/private", "main/data/public", "other/data"} {
+		if e := os.MkdirAll(filepath.Join(dir, p), 0700); e != nil {
 			t.Fatal(e)
 		}
 	}
 	uid := os.Getuid()
-	b, e := New(filepath.Join(tmp, "reports"), fs, store, nil, true, map[string]int{"index": uid, "dedup": uid, "verify": uid}, nil)
-	if e != nil {
-		t.Fatal(e)
+	b, err := New(filepath.Join(dir, "reports"), fs, store, nil, true, map[string]int{"index": uid, "dedup": uid, "verify": uid}, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	sock := filepath.Join(tmp, "broker.sock")
-	server, l, e := local.Listen(sock, -1, 0600, b)
-	if e != nil {
-		t.Fatal(e)
+	sock := filepath.Join(dir, "broker.sock")
+	server, listener, err := local.Listen(sock, -1, 0600, b)
+	if err != nil {
+		t.Fatal(err)
 	}
-	go server.Serve(l)
-	defer server.Close()
+	go server.Serve(listener)
+	t.Cleanup(func() { server.Close() })
 	c := local.Client(sock)
-	defer c.CloseIdleConnections()
+	t.Cleanup(c.CloseIdleConnections)
+	l := &lab{t, b, c, fs, store}
+	for _, p := range []string{"main/alice/a", "main/alice/b", "main/alice/blocked", "main/bob/bobfile", "main/bob/private/secret", "main/public/all", "other/private"} {
+		l.write("/"+p, "identical")
+	}
+	return l
+}
+func (l *lab) write(p, s string) {
+	l.t.Helper()
+	v, _ := l.fs.Stat("alice", p)
+	if _, err := l.fs.Put(context.Background(), "alice", p, strings.NewReader(s), vault.WriteOptions{ETag: v.ETag}); err != nil {
+		l.t.Fatal(p, err)
+	}
+}
+func (l *lab) status(user, id string) Status {
+	l.t.Helper()
+	for _, st := range l.b.Status(user) {
+		if st.ID == id {
+			return st
+		}
+	}
+	l.t.Fatal("missing tool", id)
+	return Status{}
+}
+func (l *lab) change(user, id, action string, interval int) {
+	l.t.Helper()
+	err := l.b.Configure(context.Background(), user, id, action, l.status(user, id).Token, interval)
+	if err != nil {
+		l.t.Fatal(action, user, id, err)
+	}
+}
+func (l *lab) once(id string) {
+	l.t.Helper()
+	if err := (worker{id, l.c}).once(context.Background()); err != nil {
+		l.t.Fatal(id, err)
+	}
+}
+func (l *lab) report(user, id string) Report {
+	l.t.Helper()
+	report, err := l.b.Report(user, id)
+	if err != nil {
+		l.t.Fatal(id, err)
+	}
+	return report
+}
+func (l *lab) take(id string) order {
+	l.t.Helper()
+	res, err := (worker{id, l.c}).send(context.Background(), "job", "", nil)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var job order
+	if err = json.NewDecoder(res.Body).Decode(&job); err != nil {
+		l.t.Fatal(err)
+	}
+	return job
+}
+
+func TestWorkerIsolation(t *testing.T) {
+	l := fixture(t)
 	for _, id := range IDs {
-		grant := model.Grant{User: "alice", Source: "/main/share", Output: "/main/reports", Enabled: true}
-		if e = b.Configure(ctx, id, "save", grant); e != nil {
-			t.Fatal(e)
+		if l.status("alice", id).Status != "idle" || l.status("bob", id).Last != nil {
+			t.Fatal("unexpected initial state")
 		}
-		who := "plugin:" + id
-		for _, p := range []string{"/main/share/hidden", "/other/private", "/main/shares/other"} {
-			if store.Snapshot().Can(who, p, model.Browse) {
-				t.Fatal("leaked", p)
-			}
+		l.change("alice", id, "run", 0)
+		l.change("bob", id, "run", 0)
+		l.once(id)
+		rep := l.report("alice", id)
+		if rep.Count != 2 || rep.Bytes != 18 || rep.Items[0].Path != "/main/alice/a" || rep.Items[1].Path != "/main/alice/b" {
+			t.Fatal("hidden or foreign content", rep)
 		}
-		if store.Snapshot().Can(who, "/main/share/a", model.Delete) || store.Snapshot().Can(who, "/main/share", model.Create) {
-			t.Fatal("mutation allowed")
-		}
-		w := worker{id, c}
-		if e = w.once(ctx); e != nil {
-			t.Fatal(id, e, b.Status())
-		}
-		rep, e := b.Report(id)
-		if e != nil || rep.Count != 2 {
-			t.Fatal(id, e, rep)
-		}
-		if id == "dedup" && rep.Alerts != 1 {
+		if id == "index" && rep.Items[0].Hash != "" || id == "dedup" && rep.Alerts != 1 || id == "verify" && rep.Alerts != 0 {
 			t.Fatal(rep)
 		}
-		if id == "index" {
-			if rep.Items[0].Hash != "" || store.Snapshot().Can(who, "/main/share/a", model.Read) {
-				t.Fatal("metadata worker read file")
-			}
-			if e = b.Configure(ctx, id, "run", model.Grant{}); e != nil {
-				t.Fatal(e)
-			}
-			r, e := w.send(ctx, "job", "", nil)
-			if e != nil {
-				t.Fatal(e)
-			}
-			var o order
-			if e = json.NewDecoder(r.Body).Decode(&o); e != nil {
-				t.Fatal(e)
-			}
-			r.Body.Close()
-			if _, e = w.send(ctx, "read?index=0", o.Token, nil); e == nil {
-				t.Fatal("broker gave bytes to indexer")
-			}
-			if _, e = (worker{"dedup", c}).send(ctx, "read?index=0", o.Token, nil); e == nil {
-				t.Fatal("token reused across services")
-			}
-			if e = b.Configure(ctx, id, "stop", model.Grant{}); e != nil {
-				t.Fatal(e)
-			}
-			if _, e = w.send(ctx, "finish", o.Token, strings.NewReader("{}")); e == nil {
-				t.Fatal("published revoked job")
-			}
+		if _, err := l.b.Report("bob", id); err == nil {
+			t.Fatal("read another account's results")
+		}
+		l.once(id)
+		bob := l.report("bob", id)
+		if bob.Count != 1 || bob.Items[0].Path != "/main/bob/bobfile" || bob.Scan == rep.Scan {
+			t.Fatal("wrong scope", bob)
+		}
+		if l.status("alice", id).Last.Items != nil {
+			t.Fatal("cached full report")
+		}
+		if l.status("alice", id).Last.Scan != rep.Scan {
+			t.Fatal("replaced another account's report")
 		}
 	}
-	entries, e := fs.List("alice", "/main/reports")
-	if e != nil || len(entries) != 3 {
-		t.Fatal("unexpected reports", e, entries)
-	}
-	v, _ := fs.Stat("alice", "/main/share/a")
-	_, e = fs.Put(ctx, "alice", v.Path, strings.NewReader("changed"), vault.WriteOptions{ETag: v.ETag})
-	if e != nil {
-		t.Fatal(e)
-	}
-	if e = b.Configure(ctx, "verify", "run", model.Grant{}); e != nil {
-		t.Fatal(e)
-	}
-	if e = (worker{"verify", c}).once(ctx); e != nil {
-		t.Fatal(e)
-	}
-	rep, e := b.Report("verify")
-	if e != nil || rep.Alerts != 1 {
-		t.Fatal("change missed", e, rep)
-	}
-	rescan := func() Report {
-		t.Helper()
-		if e := b.Configure(ctx, "verify", "run", model.Grant{}); e != nil {
-			t.Fatal(e)
+	for _, id := range []string{"x", "../alice", "alice:verify"} {
+		if _, err := l.b.Report("bob", id); err == nil {
+			t.Fatal(id)
 		}
-		if e := (worker{"verify", c}).once(ctx); e != nil {
-			t.Fatal(e)
+		if err := l.b.Configure(context.Background(), "alice", id, "run", "", 0); err == nil {
+			t.Fatal(id)
 		}
-		r, e := b.Report("verify")
-		if e != nil {
-			t.Fatal(e)
-		}
-		return r
-	}
-	_, e = fs.Trash("alice", "/main/share/b")
-	if e != nil {
-		t.Fatal(e)
-	}
-	if _, e = fs.Put(ctx, "alice", "/main/share/c", strings.NewReader("new"), vault.WriteOptions{}); e != nil {
-		t.Fatal(e)
-	}
-	r2 := rescan()
-	if r2.Count != 2 || r2.Missing != 1 || r2.Alerts != 3 || r2.Items[0].Expected == "" || r2.Items[2].Note != "已缺失" {
-		t.Fatalf("missing changes: %+v", r2)
-	}
-	if e = b.Accept(rep.Scan); e == nil {
-		t.Fatal("accepted stale scan")
-	}
-	if e = fs.Policy(nil, false, func(d *model.State) error {
-		d.Rules = append(d.Rules, model.Rule{Subject: "user:alice", Path: "/main/share/b", Deny: model.Read})
-		return nil
-	}); e != nil {
-		t.Fatal(e)
-	}
-	if r := rescan(); r.Missing != 0 || r.Alerts != 2 {
-		t.Fatal("leaked hidden historical entries", r)
-	}
-	if e = fs.Policy(nil, false, func(d *model.State) error { d.Rules = d.Rules[:2]; return nil }); e != nil {
-		t.Fatal(e)
-	}
-	r3 := rescan()
-	if r3.Missing != 1 || r3.Alerts != 3 {
-		t.Fatal(r3)
-	}
-	if e = b.Accept(r3.Scan); e != nil {
-		t.Fatal(e)
-	}
-	if e = b.Accept(r3.Scan); e == nil {
-		t.Fatal("accepted twice")
-	}
-	if r := rescan(); r.Alerts != 0 || r.ComparedTo == nil || !r.ComparedTo.Equal(r3.Time) {
-		t.Fatal("accept failed", r)
-	}
-	loaded, e := New(b.dir, fs, store, nil, true, b.uids, nil)
-	if e != nil || loaded.state["verify"].blocked || loaded.state["verify"].base == nil || len(loaded.state["verify"].base.Files) != 2 {
-		t.Fatal("baseline lost on restart", e)
-	}
-	if e = os.Remove(b.file("verify")); e != nil {
-		t.Fatal(e)
-	}
-	lost, e := New(b.dir, fs, store, nil, true, b.uids, nil)
-	if e != nil || !lost.state["verify"].blocked || lost.Configure(ctx, "verify", "run", model.Grant{}) == nil {
-		t.Fatal("missing reference trusted", e)
-	}
-	if e = b.Configure(ctx, "index", "save", model.Grant{User: "alice", Source: "/main/share", Output: "/main/share"}); e == nil {
-		t.Fatal("overlapping grants")
-	}
-	if e = b.Configure(ctx, "malicious", "save", model.Grant{Source: "/main"}); e == nil {
-		t.Fatal("arbitrary plugin")
 	}
 }
 
-func TestRevocationCancelsOutstandingWorker(t *testing.T) {
+func TestWorkerOrderAndStopBoundaries(t *testing.T) {
+	l := fixture(t)
 	ctx := context.Background()
-	tmp := t.TempDir()
-	store, err := model.Open(filepath.Join(tmp, "policy"))
+	l.change("alice", "index", "run", 0)
+	job := l.take("index")
+	idx := worker{"index", l.c}
+	if _, e := idx.hash(ctx, job, 0); e == nil {
+		t.Fatal("index read content")
+	}
+	l.change("alice", "index", "stop", 0)
+	l.change("alice", "verify", "run", 0)
+	l.change("bob", "verify", "run", 0)
+	job = l.take("verify")
+	if !l.b.Busy() || l.status("bob", "verify").Status != "waiting" {
+		t.Fatal("overlapping queue")
+	}
+	l.change("bob", "verify", "stop", 0)
+	if !l.b.Busy() {
+		t.Fatal("cancelled another account")
+	}
+	w := worker{"verify", l.c}
+	if _, e := (worker{"dedup", l.c}).hash(ctx, job, 0); e == nil {
+		t.Fatal("worker accepted a foreign token")
+	}
+	l.write("/main/alice/blocked", "hidden change")
+	if _, err := w.hash(ctx, job, 0); err != nil {
+		t.Fatal("hidden write cancelled scan", err)
+	}
+	if _, err := w.hash(ctx, job, 0); err == nil {
+		t.Fatal("replayed read")
+	}
+	if _, err := w.send(ctx, "read?index=42", job.Token, nil); err == nil {
+		t.Fatal("invalid index")
+	}
+	l.change("bob", "verify", "run", 0)
+	l.change("alice", "verify", "stop", 0)
+	if _, err := w.hash(ctx, job, 1); err == nil {
+		t.Fatal("stale token")
+	}
+	l.once("verify")
+	if l.report("bob", "verify").Count != 1 {
+		t.Fatal("cancelled waiting account")
+	}
+	if _, err := l.b.Report("alice", "verify"); err == nil {
+		t.Fatal("published cancelled run")
+	}
+}
+
+func TestPerUserReferenceAndRecovery(t *testing.T) {
+	l := fixture(t)
+	scan := func() Report {
+		l.change("alice", "verify", "run", 0)
+		l.once("verify")
+		return l.report("alice", "verify")
+	}
+	first := scan()
+	if first.ComparedTo == nil || !first.ComparedTo.Equal(first.Time) || first.Alerts != 0 || first.Accepted {
+		t.Fatal(first)
+	}
+	l.write("/main/alice/b", "replacement")
+	l.write("/main/alice/new", "")
+	basePath := filepath.Join(filepath.Dir(l.b.dir), "main/data/alice/a")
+	if err := os.Remove(basePath); err != nil {
+		t.Fatal(err)
+	}
+	second := scan()
+	if second.Alerts != 3 || second.Missing != 1 || second.Count != 2 || len(second.Items) != 3 ||
+		second.Items[0].Expected != first.Items[1].Hash || second.Items[0].Note != "已变化" ||
+		second.Items[1].Note != "已新增" || second.Items[2].Note != "已缺失" || second.Items[2].Expected != first.Items[0].Hash {
+		t.Fatal(second)
+	}
+	// Reload summaries exactly as on startup.
+	b, err := New(l.b.dir, l.fs, l.store, nil, true, l.b.uids, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = store.Update(func(s *model.State) error {
-		s.Users["alice"] = model.Account{Role: "admin", Revision: 1, Password: secure.Password{Sum: secure.Random(32), Salt: secure.Random(16), Iterations: 600000}}
-		s.HomePool = "main"
+	b.Restore(context.Background())
+	if _, err = b.Report("bob", "verify"); err == nil {
+		t.Fatal("foreign summary restored")
+	}
+	if st := b.Status("alice")[2]; st.Last == nil || st.Last.Scan != second.Scan || st.Last.Items != nil {
+		t.Fatal(st)
+	}
+	if err = b.Accept("bob", second.Scan); err == nil {
+		t.Fatal("foreign review")
+	}
+	third := scan()
+	if !third.ComparedTo.Equal(first.Time) || third.Alerts != 3 || third.Scan == second.Scan {
+		t.Fatal("lost reference", third)
+	}
+	if err = b.Accept("alice", second.Scan); err == nil {
+		t.Fatal("persisted stale review")
+	}
+	if err = l.b.Accept("alice", second.Scan); err == nil {
+		t.Fatal("stale review")
+	}
+	if err = l.b.Accept("alice", third.Scan); err != nil {
+		t.Fatal(err)
+	}
+	if err = l.b.Accept("alice", third.Scan); err == nil {
+		t.Fatal("replayed review")
+	}
+	if !l.report("alice", "verify").Accepted {
+		t.Fatal("missing acceptance")
+	}
+	fourth := scan()
+	if fourth.Alerts != 0 || !fourth.ComparedTo.Equal(third.Time) {
+		t.Fatal(fourth)
+	}
+	g := l.store.Snapshot().Tool("alice", "verify")
+	if err = os.Remove(l.b.file(g)); err != nil {
+		t.Fatal(err)
+	}
+	lost, err := New(l.b.dir, l.fs, l.store, nil, true, l.b.uids, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := lost.Status("alice")[2]
+	if !st.Blocked || st.Last != nil || lost.Configure(context.Background(), "alice", "verify", "run", st.Token, 0) == nil {
+		t.Fatal("silent reset", st)
+	}
+	l.change("alice", "verify", "clear", 0)
+	if _, err = os.Lstat(l.b.anchor(g)); !os.IsNotExist(err) {
+		t.Fatal("marker left behind")
+	}
+	fifth := scan()
+	if fifth.Generation == fourth.Generation || fifth.Alerts != 0 || fifth.Items[0].Note != "新基线" {
+		t.Fatal(fifth)
+	}
+	if err = os.WriteFile(l.b.anchor(g), []byte("damaged"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = l.b.Report("alice", "verify"); err == nil {
+		t.Fatal("damaged marker")
+	}
+}
+func TestRevocationAndRegrant(t *testing.T) {
+	l := fixture(t)
+	ctx := context.Background()
+	l.change("bob", "verify", "run", 0)
+	l.once("verify")
+	baseline := l.report("bob", "verify")
+	l.change("bob", "verify", "run", 0)
+	j := l.take("verify")
+	l.change("bob", "index", "run", 0)
+	if err := l.store.Update(func(s *model.State) error {
+		s.Rules = append(s.Rules, model.Rule{Subject: "group:team", Path: "/main/bob/bobfile", Deny: model.Read})
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	fs := vault.New(tmp, store)
-	const input, out = "/main/alice/doc", "/main/alice/reports"
-	for _, dir := range []string{"main/data/alice/doc/skip", "main/data/alice/reports"} {
-		if err := os.MkdirAll(filepath.Join(tmp, dir), 0700); err != nil {
-			t.Fatal(err)
+	if _, err := (worker{"verify", l.c}).hash(ctx, j, 0); err == nil {
+		t.Fatal("read after revocation")
+	}
+	if _, err := l.b.Report("bob", "verify"); err == nil {
+		t.Fatal("stale report disclosed")
+	}
+	l.b.Reconcile()
+	if l.b.Busy() || l.status("bob", "verify").Last != nil || l.status("bob", "index").Status != "idle" {
+		t.Fatal("active or queued work not revoked")
+	}
+	l.change("bob", "verify", "run", 0)
+	l.once("verify")
+	if r := l.report("bob", "verify"); r.Count != 0 || len(r.Items) > 0 || r.Alerts != 0 {
+		t.Fatal("hidden entry disclosed", r)
+	}
+	if err := l.store.Update(func(s *model.State) error { s.Rules = s.Rules[:len(s.Rules)-1]; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if l.status("bob", "verify").Last != nil {
+		t.Fatal("restored old results")
+	}
+	l.change("bob", "verify", "run", 0)
+	l.once("verify")
+	if r := l.report("bob", "verify"); r.Count != 1 || r.ComparedTo == nil || !r.ComparedTo.Equal(baseline.Time) || r.Alerts != 0 {
+		t.Fatal("lost reference", r)
+	}
+}
+
+func TestScheduleStopStaleAndFailure(t *testing.T) {
+	l := fixture(t)
+	ctx := context.Background()
+	initial := l.status("alice", "index").Token
+	for _, iv := range []int{-1, 1, 4, 10081} {
+		if l.b.Configure(ctx, "alice", "index", "schedule", initial, iv) == nil {
+			t.Fatal(iv)
 		}
 	}
-	for _, name := range []string{"a", "skip/o"} {
-		if _, err := fs.Put(ctx, "alice", input+"/"+name, strings.NewReader("identical"), vault.WriteOptions{}); err != nil {
-			t.Fatal(err)
-		}
+	l.change("alice", "index", "schedule", 5)
+	if l.b.Configure(ctx, "alice", "index", "clear", initial, 0) == nil {
+		t.Fatal("stale action")
 	}
-	b, err := New(filepath.Join(tmp, "reports"), fs, store, nil, true, map[string]int{"verify": os.Getuid()}, nil)
-	if err != nil {
+	st := l.status("alice", "index")
+	if st.Interval != 5 || time.Until(st.Next) < 4*time.Minute {
+		t.Fatal(st)
+	}
+	l.b.mu.Lock()
+	l.b.state["alice:index"].next = time.Now().Add(-time.Second)
+	l.b.mu.Unlock()
+	l.once("index")
+	original := l.report("alice", "index")
+	l.change("alice", "index", "schedule", 0)
+	if !l.status("alice", "index").Next.IsZero() {
+		t.Fatal("schedule still active")
+	}
+	l.change("alice", "index", "run", 0)
+	job := l.take("index")
+	bad := strings.NewReader(`{"notes":["已索引","已索引"],"hashes":["bad",""]}`)
+	if _, err := (worker{"index", l.c}).send(ctx, "finish", job.Token, bad); err == nil {
+		t.Fatal("accepted bad worker result")
+	}
+	if l.b.Busy() || l.status("alice", "index").Error == "" || l.report("alice", "index").Scan != original.Scan {
+		t.Fatal("lost previous scan on failure")
+	}
+	l.change("alice", "verify", "run", 0)
+	job = l.take("verify")
+	l.write("/main/alice/a", "edited")
+	if _, e := (worker{"verify", l.c}).hash(ctx, job, 0); e == nil {
+		t.Fatal("outdated read")
+	}
+	l.once("verify")
+	if l.b.Busy() || l.status("alice", "verify").Error == "" {
+		t.Fatal("modified input did not abort")
+	}
+}
+
+func TestQueueExpiryAndUnreadResults(t *testing.T) {
+	l := fixture(t)
+	l.change("alice", "index", "run", 0)
+	l.b.mu.Lock()
+	l.b.state["alice:index"].due = time.Now().Add(-5 * time.Minute)
+	l.b.mu.Unlock()
+	if st := l.status("alice", "index"); st.Status != "error" || st.Error == "" {
+		t.Fatal(st)
+	}
+	l.change("alice", "index", "run", 0)
+	l.once("index")
+	l.change("alice", "verify", "run", 0)
+	j := l.take("verify")
+	w := worker{"verify", l.c}
+	if _, e := w.hash(context.Background(), j, 1); e == nil {
+		t.Fatal("skipped a file")
+	}
+	data, _ := json.Marshal(output{Notes: []string{"已计算", "已计算"}, Hashes: []string{strings.Repeat("0", 64), strings.Repeat("1", 64)}})
+	if _, e := w.send(context.Background(), "finish", j.Token, strings.NewReader(string(data))); e == nil {
+		t.Fatal("report without reads")
+	}
+	if l.status("alice", "verify").Last != nil {
+		t.Fatal("created a false baseline")
+	}
+	l.write("/main/alice/0", "")
+	l.write("/main/alice/c", "")
+	l.change("alice", "dedup", "run", 0)
+	l.once("dedup")
+	if rep := l.report("alice", "dedup"); rep.Alerts != 1 || rep.Count != 4 || rep.Items[0].Note != "空文件" {
+		t.Fatal(rep)
+	}
+}
+
+func TestRejectSharedReportDirectory(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0750); err != nil {
 		t.Fatal(err)
 	}
-	sock := filepath.Join(tmp, "worker.sock")
-	srv, l, err := local.Listen(sock, -1, 0600, b)
-	if err != nil {
-		t.Fatal(err)
-	}
-	go srv.Serve(l)
-	defer srv.Close()
-	c := local.Client(sock)
-	defer c.CloseIdleConnections()
-	w := worker{"verify", c}
-	g := model.Grant{User: "alice", Source: input, Output: out, Enabled: true, Exclude: []string{input + "/typo"}}
-	if b.Configure(ctx, "verify", "save", g) == nil {
-		t.Fatal("missing exclusion accepted")
-	}
-	g.Exclude = []string{input + "/skip"}
-	if err = b.Configure(ctx, "verify", "save", g); err != nil {
-		t.Fatal(err)
-	}
-	if err = w.once(ctx); err != nil {
-		t.Fatal(err)
-	}
-	rep, err := b.Report("verify")
-	if err != nil || rep.Count != 1 || rep.Items[0].Path != input+"/a" {
-		t.Fatal(err, rep)
-	}
-	reviewed := grantToken(store.Snapshot().Plugins["verify"])
-	if err = b.ConfigureReviewed(ctx, "verify", "run", model.Grant{}, reviewed); err != nil {
-		t.Fatal(err)
-	}
-	resp, err := w.send(ctx, "job", "", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var o order
-	err = json.NewDecoder(resp.Body).Decode(&o)
-	resp.Body.Close()
-	if err != nil || len(o.Files) != 1 {
-		t.Fatal(err, o)
-	}
-	before := store.Snapshot()
-	for _, block := range []bool{true, false} {
-		if err := fs.Policy(nil, false, func(s *model.State) error {
-			s.Rules = nil
-			if block {
-				s.Rules = []model.Rule{{Subject: "user:alice", Path: input + "/a", Deny: model.Read}}
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err = b.Report("verify"); err == nil {
-			t.Fatal("stale report")
-		}
-		for _, status := range b.Status() {
-			if status.ID == "verify" && status.Last != nil {
-				t.Fatal("stale dashboard")
-			}
-		}
-	}
-	// Even when the unit stop is delayed and permissions have already
-	// returned, the earlier worker must not receive bytes or publish.
-	if _, err = w.hash(ctx, o, 0); err == nil {
-		t.Fatal("revoked job read")
-	}
-	raw, _ := json.Marshal(output{Hashes: []string{secure.Digest("identical")}, Notes: []string{""}})
-	if _, err = w.send(ctx, "finish", o.Token, strings.NewReader(string(raw))); err == nil {
-		t.Fatal("revoked publish")
-	}
-	if err = b.ConfigureReviewed(ctx, "verify", "save", g, reviewed); err == nil {
-		t.Fatal("stale edit")
-	}
-	b.Reconcile(ctx, before)
-	if jobs := b.state["verify"]; jobs.job != nil || jobs.base == nil {
-		t.Fatal("job was not dropped or reference lost")
-	}
-	files, err := fs.List("alice", out)
-	if err != nil || len(files) != 1 {
-		t.Fatal(err, files)
-	}
-	if err = b.Configure(ctx, "verify", "run", model.Grant{}); err != nil {
-		t.Fatal(err)
-	}
-	if err = w.once(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if next, err := b.Report("verify"); err != nil || next.ComparedTo == nil || !next.ComparedTo.Equal(rep.Time) || next.Alerts != 0 {
-		t.Fatal(err, next)
-	}
-	before = store.Snapshot()
-	if err := fs.Policy(nil, false, func(s *model.State) error {
-		s.Rules = []model.Rule{{Subject: "*", Path: out, Deny: model.Create}}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	b.Reconcile(ctx, before)
-	if store.Snapshot().Plugins["verify"].Enabled || b.Configure(ctx, "verify", "start", g) == nil {
-		t.Fatal("root revocation ignored")
+	if _, err := New(dir, nil, nil, nil, true, nil, nil); err == nil {
+		t.Fatal("group-accessible report directory")
 	}
 }

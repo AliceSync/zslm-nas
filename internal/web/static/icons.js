@@ -1,6 +1,7 @@
 // Small line icons use a shared 24 px view box. Application artwork below
 // is authored here; no external icon fonts or network assets are loaded.
 const shapes = {
+  pin:'M15 3l6 6M14 4l-6 6-4 1 9 9 1-4 6-6M9 15l-6 6',
   close:'M6 6l12 12M18 6L6 18', plus:'M5 12h14M12 5v14', minus:'M5 12h14', max:'M5 5h14v14H5z',
   restore:'M8 8V4h12v12h-4M4 8h12v12H4z', refresh:'M20 10a8 8 0 10-1.8 7M20 4v6h-6',
   up:'M12 20V4m-6 6 6-6 6 6', down:'M12 4v16m-6-6 6 6 6-6', right:'M9 5l7 7-7 7', left:'M15 5l-7 7 7 7',
@@ -43,6 +44,7 @@ const shapes = {
   log:'M4 3h16v18H4zM8 8h8M8 12h8m-8 4h5',
   logout:'M10 4H4v16h6m-1-8h12l-5-5m5 5-5 5',
   vm:'M3 3h18v14H3zM8 21h8m-4-4v4M9 10l3-3 3 3-3 3-3-3Z',
+  autotask:'M21.5 11A9.5 9.5 0 1 0 19 18M21.5 5v6h-6M9 8l6 4-6 4Z',
   plugins:'M12 2l9 5v10l-9 5-9-5V7l9-5ZM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5',
   services:'M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10M7 4h4v4H7zM13 10h4v4h-4zM7 16h4v4H7z',
   terminal:'M3 4h18v16H3zM7 9l3 3-3 3m6 0h4', play:'M6 4l14 8-14 8V4Z', stop:'M5 5h14v14H5z',
@@ -81,7 +83,7 @@ const tiles = {
   'gn-gn-notes':['#ffe39c','#ed9c52',`<path d="M15 10h34v35l-9 9H15Z" fill="#fff9ed"/><path d="M22 21h20M22 29h20M22 37h12" stroke="#e39b52" stroke-width="3.5" stroke-linecap="round"/><path d="M40 54V44h9" fill="#ffe0a2"/>`],
   'gn-gn-tasks':['#78e4cd','#1899a8',`<rect x="14" y="12" width="36" height="42" rx="5" fill="white"/><rect x="24" y="8" width="16" height="8" rx="4" fill="#b2f8e3"/><path d="M21 31l8 8 14-15" fill="none" stroke="#22b099" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>`],
   'gn-gn-shelf':['#afb9ff','#7659dc',`<path d="M11 49h42M16 16v28m10-32v32m11-26 10 24" stroke="white" stroke-width="6" stroke-linecap="round"/>`],
-  appaccess:['#a58cff','#5053db',`<path d="M32 8 52 16v15q0 17-20 25Q12 48 12 31V16Z" fill="#f4f5ff"/><rect x="21" y="28" width="22" height="16" rx="5" fill="#7660dc"/><path d="M25 28v-3a7 7 0 0 1 14 0v3" stroke="#7660dc" stroke-width="4" fill="none"/><circle cx="32" cy="36" r="2.5" fill="white"/>`],
+  autotask:['#46deb8','#157c9c',`<path d="M52 29a20 20 0 1 0-5 16m5-28v12H40" stroke="#fff" stroke-width="4.3" fill="none" stroke-linecap="round" stroke-linejoin="round"/><path d="m27 22 15 10-15 10Z" fill="#fff" stroke="#fff" stroke-linejoin="round" stroke-width="2"/>`],
   plugins:['#c19aff','#7350e2',`<g stroke-linejoin="round" stroke-width="2">
   <path d="M32 9 51 19 32 29 13 19Z" fill="#fff" stroke="#fff"/><path d="M12 24 29 33v20L12 43Z" fill="#eadfff" stroke="#eadfff"/>
   <path d="M52 24 35 33v20l17-10Z" fill="#c9bcff" stroke="#c9bcff"/><path d="M22 14 42 25" stroke="#ac85ff" stroke-width="3"/></g>`],
@@ -94,14 +96,20 @@ const tiles = {
   events:['#ffc98b','#f0764d',`<rect x="13" y="11" width="38" height="43" rx="6" fill="#fff8ec"/><rect x="24" y="8" width="16" height="7" rx="3" fill="#996056"/><path d="M22 25h20M22 33h20M22 41h13" stroke="#f79f58" stroke-width="3.5" stroke-linecap="round"/>`],
   trash:['#f3fcff','#aec7e4',`<path d="M15 22h34l-3 27q-.6 5-6 5H24q-5 0-6-5Z" fill="white" stroke="#b2c7df" stroke-width="1.5"/><path d="M24 29l1 17m7-17v17m8-17-1 17" stroke="#93b2cf" stroke-width="3.2" stroke-linecap="round"/><path d="M13 18h38" stroke="#fdfefe" stroke-width="6" stroke-linecap="round"/><path d="M25 16v-3q0-3 3-3h8q3 0 3 3v3" stroke="#fff" stroke-width="3" fill="none"/>`]
 }
+const pictogram={files:'folder',adminfiles:'folders',system:'shield',policy:'users',events:'log',folder:'folder',folderAdmin:'folders'}
 export function tile(id,size=52) {
-  const [a,b,drawing]=tiles[id]||tiles.grid, t='tile'+(++serial)
+  const [a,b,drawing]=tiles[id]||tiles[id==='folderAdmin'?'adminfiles':id==='folder'?'files':'grid'],t='tile'+(++serial)
+  const symbol=shapes[pictogram[id]||id]||shapes.grid
   return `<svg width="${size}" height="${size}" viewBox="0 0 64 64" class="tile" aria-hidden="true">
     <defs><linearGradient id="${t}" x1=".35" y1="0" x2=".55" y2="1"><stop stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient>
     <linearGradient id="${t}front" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#ffe783"/><stop offset=".98" stop-color="#ffbd3e"/></linearGradient></defs>
-    <rect x="1" y="1" width="62" height="62" rx="15" fill="url(#${t})" stroke="white" stroke-opacity=".42" stroke-width="1"/>
+    <g class="tile-color"><rect x="1" y="1" width="62" height="62" rx="15" fill="url(#${t})" stroke="white" stroke-opacity=".42" stroke-width="1"/>
     <path d="M3 27V17Q3 3 17 3H47Q61 3 61 17V27Q37 17 3 27Z" fill="#fff" opacity=".09"/>
-    ${drawing.replaceAll('#front','#'+t+'front')}</svg>`
+    ${drawing.replaceAll('#front','#'+t+'front')}</g>
+    <g class="tile-glass"><circle cx="32" cy="32" r="30" fill="url(#${t})" stroke="#fff" stroke-width="2" stroke-opacity=".65"/>
+     <circle cx="32" cy="32" r="28" fill="#0d264c" fill-opacity=".22"/><path d="M7 24Q32 6 57 24Q34 34 7 24" fill="#fff" opacity=".21"/></g>
+    <g class="tile-line"><rect width="60" height="60" x="2" y="2" rx="18" fill="var(--surface)" stroke="var(--line)" stroke-width="2"/></g>
+    <path class="tile-mark" transform="translate(11 11) scale(1.75)" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.95" d="${symbol}"/></svg>`
 }
 let avatarURL=''
 export function setAvatar(active){avatarURL=active?'/api/avatar?v='+Date.now():''}

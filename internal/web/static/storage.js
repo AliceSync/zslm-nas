@@ -8,17 +8,17 @@ const title=(name,desc,buttons='')=>`<div class="section-title"><div><h2>${esc(n
 const warningDemo=text=>demo()?hint(text||'本机演示使用模拟状态，操作不会改变真实系统。'):''
 const keyValues=rows=>`<dl class="kv">${rows.map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`
 
-const raidLevels={'0':'RAID 0 · 条带','1':'RAID 1 · 镜像','4':'RAID 4 · 独立校验','5':'RAID 5 · 单校验','6':'RAID 6 · 双校验','10':'RAID 10 · 镜像与条带'}
-const zfsLevels={zfs:'ZFS · 单盘','zfs-stripe':'ZFS · 条带','zfs-mirror':'ZFS · 镜像','zfs-raidz3':'ZFS · RAIDZ3','zfs-raidz1':'ZFS · RAIDZ1','zfs-raidz2':'ZFS · RAIDZ2'}
+const raidLevels={'0':'RAID 0 · Stripe','1':'RAID 1 · Mirror','4':'RAID 4 · 独立校验','5':'RAID 5 · 单校验','6':'RAID 6 · 双校验','10':'RAID 10 · Mirror + Stripe'}
+const zfsLevels={zfs:'ZFS · 单盘','zfs-stripe':'ZFS · Stripe','zfs-mirror':'ZFS · Mirror','zfs-raidz3':'ZFS · RAIDZ3','zfs-raidz1':'ZFS · RAIDZ1','zfs-raidz2':'ZFS · RAIDZ2'}
 const levelName=level=>raidLevels[level]||zfsLevels[level]||(level==='single'?'ext4 · 单盘':'暂不可用')
 function zfsSetup(f){
- if(f.zfs)return hint('OpenZFS 已就绪。支持单盘、多盘镜像、条带和一至三重校验的 RAIDZ。')
+ if(f.zfs)return hint('OpenZFS 已就绪。支持单盘、Mirror、Stripe 和一至三重校验的 RAIDZ。')
  if(f.zfsBlocked)return hint('ZFS 自动导入保护异常。请先按恢复指南检查 systemd 的导入和挂载配置。','warning')
  if(f.zfsTools&&!f.zfsModule)return hint('已安装 OpenZFS 工具，当前内核未加载模块。请核对内核头文件、DKMS 结果和安全启动签名。','warning')+
    `<div class="toolbar wrap">${action('查看加载日志','zfsJournal','log','compact')}${state.me.managed?action('维护记录','zfsHistory','list','compact')+action('检查并安装组件','prepareZFS','storage','compact'):''}</div>`
- return title('OpenZFS · 可选','安装后可新建 ZFS 单盘、镜像或 RAIDZ 存储池。',state.me.managed?action('准备 OpenZFS','prepareZFS','storage','compact'):'')
+ return title('OpenZFS · 可选','安装后可新建 ZFS 单盘、Mirror、Stripe 或 RAIDZ 存储池。',state.me.managed?action('准备 OpenZFS','prepareZFS','storage','compact'):'')
 }
-const stripe=['无冗余','可并行读写。任意一块成员盘损坏都可能导致整个存储池的数据丢失。']
+const stripe=['无冗余','数据分散到各盘，可并行读写。任意一块成员盘损坏都可能导致整个存储池的数据丢失。']
 const mirror=[null,'每盘保存完整副本，并发读取可分摊，写入需同步到所有成员。']
 const advice={
  single:['无冗余','读写由单盘决定，适合有独立备份的非关键数据。'],

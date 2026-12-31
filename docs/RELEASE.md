@@ -6,7 +6,7 @@
 
 1. 将完整源码推送到 GitHub 默认分支，保留 `.github/workflows`、脚本的可执行位和所有静态资源。fork 需要在自己的仓库启用 Actions。
 2. 在 **Settings → Actions → General** 核对组织策略，允许仓库内的工作流运行所列 GitHub 官方 Action，允许发行任务获得 `contents: write`。使用 GitHub 托管的 Ubuntu 24.04 runner。无需保存 PAT、SSH 私钥或服务器凭据。
-3. 在 `internal/version/version.go` 设置三段数字版本，提交并合并到默认分支。例如 `0.8.0` 对应 `v0.8.0`。不要预建同名标签。
+3. 在 `internal/version/version.go` 设置三段数字版本，提交并合并到默认分支。例如 `0.9.0` 对应 `v0.9.0`。不要预建同名标签。
 
 ## 发行 NAS 系统
 
@@ -26,7 +26,7 @@
 
 1. 修改 `cloud/protocol/protocol.go` 中的 `Version`，运行 `./cloud/scripts/version.sh` 和 `./cloud/scripts/build.sh dist/server`。检查两个架构和校验清单。与 NAS 的版本号独立。
 2. 提交到默认分支后，在 **Actions → 作死Nas Server 自建中继手动发行 → Run workflow** 选择默认分支。默认创建草稿，勾选 `publish` 才直接公开。
-3. 检查 `server-v1.1.0` 下的 `zslm-nas-server-1.1.0-linux-amd64.tar.gz`、`zslm-nas-server-1.1.0-linux-arm64.tar.gz`、`SHA256SUMS`。实际文件名随中继版本变化。公网服务器只装所需架构。标签和已有草稿均不可覆盖。
+3. 检查 `server-v1.1.1` 下的 `zslm-nas-server-1.1.1-linux-amd64.tar.gz`、`zslm-nas-server-1.1.1-linux-arm64.tar.gz`、`SHA256SUMS`。实际文件名随中继版本变化。公网服务器只装所需架构。标签和已有草稿均不可覆盖。
 4. 以 `--latest=false` 创建中继版本。在 GitHub 网页手工公开草稿时，保持 **Set as the latest release** 关闭。官网依据标签前缀分别选择中继和 NAS，且要求两个中继包属于同一完整版本。
 
 构建任务运行离线测试，对 AMD64 成品执行本机回环 HTTPS、证书与管理入口隔离检查。ARM64 可按[双架构测试](QEMU.md#中继包独立测试)在原生主机或本地模拟器下复测。工作流不制镜、不安装 NAS、不需要服务器密钥。系统的 `source` 包保留中继源码、独立工作流和工具脚本。fork 后仅需在自身仓库运行。不从中继包读取或执行任何发布脚本。
@@ -63,7 +63,7 @@ sha256sum --ignore-missing -c SHA256SUMS
 从可信工作树运行 `scripts/verify-download.sh`。支持安装包、ISO、整盘、源码、中继及官网压缩包，保持下载文件原名。以下两种方式任选一种。使用 `--sha256` 时，`TRUSTED_SHA256` 应来自独立可信渠道。使用 `--signers` 时，先独立核对签名公钥，在附件同目录保存 `SHA256SUMS` 和 `SHA256SUMS.sig`，按上面的格式准备受信任的 `allowed_signers`。
 
 ```sh
-iso=zslm-nas-0.8.0-install-amd64.iso
+iso=zslm-nas-0.9.0-install-amd64.iso
 ./scripts/verify-download.sh --sha256 "$TRUSTED_SHA256" "$iso"
 ./scripts/verify-download.sh --signers ./allowed_signers "$iso"
 ```

@@ -285,6 +285,15 @@ func (m *Machine) checkForwards(v VM, ips []string) error {
 	if err != nil && !os.IsNotExist(err) {
 		return errors.New("无法确认管理端口，暂停配置映射")
 	}
+	live, le := liveBindings()
+	if le != nil && !os.IsNotExist(le) {
+		return errors.New("无法确认实际网页监听端口，暂停配置映射")
+	}
+	for _, f := range v.Forwards {
+		if slices.Contains([]int{config.RedirectPort(), live.HTTP, live.HTTPS, live.TrialHTTP, live.TrialHTTPS}, f.Listen) {
+			return errors.New("管理端口禁止映射")
+		}
+	}
 	if err = checkPortBindings(v, ips, config.Port, existing); err != nil {
 		return err
 	}

@@ -1,5 +1,5 @@
 .sync-menu{position:relative}
-#file-count{position:absolute;right:-2px;top:0;min-width:15px;padding:1px 3px;background:var(--blue);border-radius:10px;color:white;font-size:10px;line-height:13px;font-style:normal;font-weight:700}
+#file-count{position:absolute;right:-2px;top:0;min-width:15px;padding:1px 3px;background:var(--accent);border-radius:10px;color:var(--on-accent);font-size:10px;line-height:13px;font-style:normal;font-weight:700}
 .transfer-center{gap:12px}
 .transfer-center .file-event,.transfer-row .line{display:flex;align-items:center;gap:12px}
 .transfer-center .file-event{padding:13px 15px}

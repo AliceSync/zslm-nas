@@ -107,12 +107,39 @@ printf 'GET /api/session HTTP/1.0\r\nHost: 127.0.0.1:18443\r\nConnection: close\
 
     wait_for(mapped_web, "mapped nested HTTPS", 520)
     print("PASS  passt TCP from host loopback to installed guest with matching certificate and setup page")
+
+    # QMP powerdown is the outer test VM's ACPI power button, independent
+    # of the NAS Web guard. Keep only this disposable guest's journal so we
+    # can distinguish a successful libvirt shutdown from a forced stop.
+    g.sudo(r"""
+test "$(lsblk -dn -o SERIAL /dev/nvme0n1)" = ZSLMNAS-QEMU-01
+systemctl is-active --quiet libvirt-guests.service
+mkdir -p /var/log/journal
+systemd-tmpfiles --create --prefix /var/log/journal
+journalctl --flush
+journalctl --sync
+""")
+    g.cold_boot()
+    report = g.sudo("journalctl -b -1 --no-pager -o cat -u libvirt-guests.service")
+    require("Shutdown of guest zslmnas-nested complete." in report and "Can't connect" not in report,
+            "missing orderly libvirt shutdown on ACPI power button: "+report[-600:])
+    wait_for(lambda: (g.pool("vmdata") or {}).get("mounted"), "VM data pool after host cold boot", 180)
+    saved, = g.api("host?op=vms")["vms"]
+    require(saved["uuid"] == v["uuid"] and saved["state"] == "shut off" and
+            saved["forwards"] == [mapping] and saved["disks"][0]["fsid"] == pool["fsid"],
+            "guest identity, disk or mapping changed on host reboot")
+    g.passt_route()
+    ident["revision"] = saved["revision"]
+    g.host("vm", action="start", **ident)
+    wait_for(mapped_web, "same installed guest after host power cycle", 520)
+    print("PASS  outer ACPI shutdown waited for libvirt, original nested guest and TLS recovered")
     g.host("vm", action="shutdown", **ident)
     wait_for(lambda: g.api("host?op=vms")["vms"][0]["state"] == "shut off", "mapped guest shutdown", 150)
     g.host("vm", action="delete", confirm="DELETE nested", **ident)
     require(not g.api("host?op=vms").get("vms"), "guest not removed")
     net = g.api("host?op=vm-network")["vmNetwork"]
     require(net["ports"] == 0, "guest network port left behind")
-    g.host("vm-network", name="default", action="stop", token=net["token"])
+    if net["active"]:
+        g.host("vm-network", name="default", action="stop", token=net["token"])
     g.remove("vmdata")
     print("PASS  Web VNC ISO installation, hard disk boot, console, ACPI and guest removal")

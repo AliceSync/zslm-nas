@@ -1,0 +1,17 @@
+.addon-info strong{font-size:18px;color:var(--ink)}
+.addon-scope{display:flex;gap:5px 8px;flex-wrap:wrap;color:var(--note);font-size:12px}
+.addon-scope span{background:var(--tint);border-radius:7px;padding:5px 9px}
+.addon-info p{color:var(--text);font-size:14px;line-height:1.65}
+.addon-options{display:flex;align-items:end;flex-wrap:wrap;gap:12px}
+.addon-options .field{min-width:0;flex:1 1 220px}
+.addon-options select{width:100%;min-width:0}
+.addon-more>summary{cursor:pointer;color:var(--muted);font-size:13px;padding:7px}
+.addon-more[open]>summary{margin-bottom:7px}
+.addon-progress progress{width:100%;height:8px;accent-color:var(--accent,var(--blue))}
+.addon-check{overflow-wrap:anywhere}
+.app-autotask>.content{overflow:hidden}
+.addon-frame,.addon-frame iframe,.addon-offline{width:100%;height:100%;border:0}
+.addon-frame iframe:not([hidden]){display:block}
+.addon-frame iframe[hidden]{display:none}
+.addon-offline{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:14px;padding:20px;overflow:auto}
+.addon-offline .empty{min-height:0;height:auto;padding:0}

@@ -40,7 +40,7 @@ func TestPortTransaction(t *testing.T) {
 				return nil, e
 			}
 			scheme := "https://"
-			if port == 80 {
+			if port == 80 || port == 18080 {
 				scheme = "http://"
 			}
 			urls[port] = scheme + ln.Addr().String()
@@ -70,7 +70,7 @@ func TestPortTransaction(t *testing.T) {
 	probe(443, "GET", 200, "")
 	probe(80, "GET", 307, "https://127.0.0.1/")
 	probe(80, "POST", 405, "")
-	for _, v := range []Config{{Port: 22}, {Port: 80}, {Port: 443, From443: true}, {Port: 9999}, {Port: 70000}} {
+	for _, v := range []Config{{Port: 22}, {Port: 80}, {Port: 443, From443: true}, {Port: 9999}, {Port: 70000}, {Port: 443, HTTPPort: 22}, {Port: 443, HTTPPort: 2022}, {Port: 443, HTTPPort: 9999}, {Port: 3443, HTTPPort: 3443}, {Port: 443, HTTPPort: 65536}} {
 		if m.Try(v) == nil {
 			t.Fatal(v)
 		}
@@ -110,6 +110,72 @@ func TestPortTransaction(t *testing.T) {
 		t.Fatal("unable to return to 443")
 	}
 	probe(443, "GET", 200, "")
+	dual := Config{Port: 8443, HTTPPort: 18080}
+	if err := m.Try(dual); err != nil {
+		t.Fatal(err)
+	}
+	probe(18080, "GET", 307, "https://127.0.0.1:8443/")
+	probe(80, "GET", 307, "https://127.0.0.1/")
+	probe(18080, "POST", 405, "")
+	b := m.Status().Bindings()
+	if !b.Valid(time.Now()) || b.TrialHTTP != 18080 || b.HTTP != 80 || b.Active(time.Now().Add(3*time.Minute)) != (Bindings{HTTPS: 443, HTTP: 80}) {
+		t.Fatal(b)
+	}
+	if m.Cancel(m.Status().TrialID) != nil || m.active[18080] != nil || m.active[8443] != nil {
+		t.Fatal("cancel kept a listener")
+	}
+	if m.Try(dual) != nil || m.Confirm(8443, m.Status().TrialID) != nil || m.active[80] != nil {
+		t.Fatal("old listener still active")
+	}
+	if m.Try(Config{Port: 18080, HTTPPort: 80}) == nil || m.Try(Config{Port: 9443, HTTPPort: 8443}) == nil || m.active[9443] != nil {
+		t.Fatal("protocol collision or leaked endpoint")
+	}
+	m.Close()
+	m = manager()
+	if m.Status().Config != dual {
+		t.Fatal(m.Status())
+	}
+	probe(18080, "GET", 307, "https://127.0.0.1:8443/")
+	if m.Try(Config{Port: 443}) != nil || m.Confirm(443, m.Status().TrialID) != nil || m.Status().RedirectPort() != 18080 {
+		t.Fatal("lost custom redirect")
+	}
+	probe(18080, "GET", 307, "https://127.0.0.1/")
+	if m.Try(Config{Port: 443, HTTPPort: 80}) != nil || m.Confirm(443, m.Status().TrialID) != nil || m.active[18080] != nil {
+		t.Fatal("HTTP-only confirmation failed")
+	}
+	probe(80, "GET", 307, "https://127.0.0.1/")
+}
+
+func TestHTTPSCanChangeWithUnavailableHTTP(t *testing.T) {
+	dir := t.TempDir()
+	cert, err := secure.NewWebTLS(dir, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := New(dir, cert)
+	m.listen = func(port int) (net.Listener, error) {
+		if port == 80 {
+			return nil, os.ErrPermission
+		}
+		return net.Listen("tcp", "127.0.0.1:0")
+	}
+	if err = m.Start(http.NotFoundHandler()); err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if err = m.Try(Config{Port: 8443}); err != nil {
+		t.Fatal(err)
+	}
+	b := m.Status().Bindings()
+	if !b.Valid(time.Now()) || b.HTTP != 0 || b.TrialHTTP != 0 || !m.Status().TrialHTTPUnavailable {
+		t.Fatal(b)
+	}
+	if m.Confirm(8443, m.Status().TrialID) != nil || m.Status().HTTP || m.Status().Warning == "" {
+		t.Fatal(m.Status())
+	}
+	if m.Try(Config{Port: 8443, HTTPPort: 18080}) != nil || m.Confirm(8443, m.Status().TrialID) != nil || !m.Status().HTTP || m.Status().Warning != "" {
+		t.Fatal(m.Status())
+	}
 }
 
 func TestHTTPSAvailableAfterPortConflictOrBrokenConfig(t *testing.T) {

@@ -1,20 +1,17 @@
 package plugin
 
 import (
-	"bytes"
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
-	"path"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -48,304 +45,400 @@ type Report struct {
 	Alerts     int        `json:"alerts"`
 	Items      []Item     `json:"items,omitempty"`
 }
+
 type Status struct {
-	Token     string      `json:"token"`
-	ID        string      `json:"id"`
-	Installed bool        `json:"installed"`
-	Grant     model.Grant `json:"grant"`
-	Last      *Report     `json:"last,omitempty"`
-	Status    string      `json:"status"`
-	Next      time.Time   `json:"next"`
-	Error     string      `json:"error,omitempty"`
+	Token    string    `json:"token"`
+	ID       string    `json:"id"`
+	Home     string    `json:"home,omitempty"`
+	Interval int       `json:"interval"`
+	Last     *Report   `json:"last,omitempty"`
+	Status   string    `json:"status"`
+	Next     time.Time `json:"next,omitzero"`
+	Error    string    `json:"error,omitempty"`
+	Blocked  bool      `json:"blocked,omitempty"`
 }
 
 type run struct {
 	watch     *vault.TreeWatch
-	base      *baseline
 	policy    *model.State
 	revoked   atomic.Bool
-	token     string
 	until     time.Time
-	grant     model.Grant
+	token     string
+	grant     model.ToolScope
 	files     []vault.Entry
 	nextRead  int
+	issued    bool
+	serial    sync.Mutex
 	finishing bool
+	timer     *time.Timer
+	cancel    context.CancelFunc
 }
+
+// Store only summaries for idle accounts. A full report or integrity
+// reference is loaded on demand and never shared with a different user.
 type runtimeState struct {
-	base       *baseline
-	blocked    bool
-	job        *run
+	generation string
+	epoch      uint64
+	event      string
 	last       *Report
-	next, seen time.Time
+	next, due  time.Time
+	blocked    bool
 	err        string
-	due        bool
 }
-
 type Broker struct {
-	mu        sync.Mutex
-	configure sync.Mutex
-	fs        *vault.FS
-	store     *model.Store
-	host      host.API
-	dir       string
-	demo      bool
-	state     map[string]*runtimeState
-	uids      map[string]int
-	audit     func(string, string, bool)
+	mu         sync.Mutex
+	configure  sync.Mutex
+	fs         *vault.FS
+	store      *model.Store
+	host       host.API
+	dir        string
+	demo       bool
+	state      map[string]*runtimeState // account:tool
+	active     map[string]*run          // one isolated worker per kind
+	lastWorker map[string]time.Time
+	uids       map[string]int
+	audit      func(user, id, target string, ok bool)
 }
 
-func New(dir string, fs *vault.FS, store *model.Store, api host.API, demo bool, uids map[string]int, audit func(string, string, bool)) (*Broker, error) {
-	if e := os.MkdirAll(dir, 0700); e != nil {
-		return nil, e
+func New(dir string, fs *vault.FS, store *model.Store, api host.API, demo bool, uids map[string]int, audit func(string, string, string, bool)) (*Broker, error) {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
 	}
-	if st, e := os.Lstat(dir); e != nil || !st.IsDir() || st.Mode().Perm()&0022 != 0 {
+	if st, err := os.Lstat(dir); err != nil || !st.IsDir() || st.Mode().Perm()&0077 != 0 {
 		return nil, os.ErrPermission
 	}
-	b := &Broker{dir: dir, fs: fs, store: store, host: api, demo: demo, state: map[string]*runtimeState{}, uids: uids, audit: audit}
-	for _, id := range IDs {
-		g := store.Snapshot().Plugins[id]
-		st := &runtimeState{}
-		var saved savedReport
-		e := secure.LoadBounded(b.file(id), &saved, 32<<20)
-		if id == "verify" && g.Generation != "" {
-			ref, err := b.loadBase(g, &saved, e)
-			if err != nil {
-				st.blocked = true
-				st.err = err.Error()
-			} else {
-				st.base = ref
-			}
-		}
-		if !st.blocked && e == nil && saved.Generation == g.Generation && g.Generation != "" {
-			st.last = &saved.Report
-			if g.Interval > 0 {
-				st.next = saved.Time.Add(time.Duration(g.Interval) * time.Minute)
-			}
-		} else if e != nil && !errors.Is(e, os.ErrNotExist) && !st.blocked {
-			st.err = "无法读取旧报告，请检查状态目录或重新配置"
-		}
-		st.due = g.Enabled && st.last == nil && !st.blocked
-
-		b.state[id] = st
-	}
+	b := &Broker{dir: dir, fs: fs, store: store, host: api, demo: demo, state: make(map[string]*runtimeState), active: make(map[string]*run), lastWorker: make(map[string]time.Time), uids: uids, audit: audit}
 	return b, nil
 }
-func (b *Broker) file(id string) string { return filepath.Join(b.dir, id+".json") }
 
-func grantToken(g model.Grant) string {
-	return secure.Digest(fmt.Sprintf("%s/%d/%t", g.Generation, g.Epoch, g.Enabled))
+func (b *Broker) file(g model.ToolScope) string { return filepath.Join(b.dir, g.User+"."+g.ID+".json") }
+func (st *runtimeState) token(g model.ToolScope) string {
+	return secure.Digest(fmt.Sprintf("%s/%s/%s/%d/%d/%s", g.Key(), g.Source, g.Generation, g.Epoch, g.Interval, st.event))
 }
-func validReport(g model.Grant, r *Report) bool {
-	return g.Enabled && r != nil && r.Generation == g.Generation && r.Epoch == g.Epoch
+func validReport(g model.ToolScope, r *Report) bool {
+	return r != nil && g.Generation != "" && r.ID == g.ID && r.Generation == g.Generation && r.Epoch == g.Epoch
 }
-
-func (b *Broker) Status() []Status {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	out := []Status{}
-	for _, id := range IDs {
-		st := b.state[id]
-		snapshot := b.store.Snapshot()
-		g, ok := snapshot.Plugins[id]
-		s := Status{Token: grantToken(g), ID: id, Installed: ok, Grant: g, Status: "disabled", Error: st.err, Next: st.next}
-		if ok {
-			if err := snapshot.CheckGrant(id, g); err != nil {
-				s.Status = "disabled"
-				s.Error = err.Error()
-				out = append(out, s)
-				continue
-			}
-		}
-		if validReport(g, st.last) {
-			last := *st.last
-			last.Items = nil
-			s.Last = &last
-		}
-		if g.Enabled {
-			switch {
-			case st.job != nil && time.Now().Before(st.job.until):
-				s.Status = "running"
-			case st.err != "":
-				s.Status = "error"
-			case st.due || time.Since(st.seen) > 20*time.Second:
-				s.Status = "waiting"
-			default:
-				s.Status = "idle"
-			}
-		}
-		out = append(out, s)
+func summary(r Report) *Report { r.Items = nil; return &r }
+func schedule(g model.ToolScope, at time.Time) time.Time {
+	if g.Interval == 0 {
+		return time.Time{}
 	}
-	return out
+	return at.Add(time.Duration(g.Interval) * time.Minute)
 }
-func (b *Broker) Report(id string) (Report, error) {
+func (b *Broker) slot(g model.ToolScope) *runtimeState {
+	st := b.state[g.Key()]
+	if st != nil && st.generation == g.Generation && st.epoch == g.Epoch {
+		return st
+	}
+	st = &runtimeState{generation: g.Generation, epoch: g.Epoch, event: secure.Random(12)}
+	b.state[g.Key()] = st
+	if g.Generation == "" {
+		return st
+	}
+	saved, err := b.readSaved(g)
+	if err != nil {
+		st.blocked = g.ID == "verify"
+		st.err = err.Error()
+	} else if validReport(g, &saved.Report) {
+		st.last = summary(saved.Report)
+	}
+	if st.last != nil {
+		st.next = schedule(g, st.last.Time)
+	} else {
+		st.next = schedule(g, time.Now())
+	}
+	return st
+}
+
+// An unavailable worker must not leave a manual request shown as
+// queued indefinitely. Time spent working for another account is free.
+func (b *Broker) expireQueue(g model.ToolScope, st *runtimeState, now time.Time) {
+	if st.due.IsZero() || b.active[g.ID] != nil {
+		return
+	}
+	last := b.lastWorker[g.ID]
+	if last.Before(st.due) {
+		last = st.due
+	}
+	if now.Sub(last) > 2*time.Minute {
+		st.due = time.Time{}
+		st.err = "存储工具进程未响应，请检查服务或重新运行"
+		st.next = schedule(g, now)
+		st.event = secure.Random(12)
+	}
+}
+func (b *Broker) Status(user string) []Status {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	st := b.state[id]
-	snapshot := b.store.Snapshot()
-	g := snapshot.Plugins[id]
-	if st == nil || !validReport(g, st.last) || snapshot.CheckGrant(id, g) != nil {
+	s := b.store.Snapshot()
+	if u, ok := s.Users[user]; !ok || u.Disabled {
+		return nil
+	}
+	result := make([]Status, 0, len(IDs))
+	for _, id := range IDs {
+		g := s.Tool(user, id)
+		st := b.slot(g)
+		b.expireQueue(g, st, time.Now())
+		row := Status{Token: st.token(g), ID: id, Home: g.Source, Interval: g.Interval, Status: "idle", Error: st.err, Next: st.next, Blocked: st.blocked}
+		if err := s.CheckTool(g); err != nil {
+			row.Error = err.Error()
+			row.Status = "unavailable"
+		} else {
+			if validReport(g, st.last) {
+				row.Last = summary(*st.last)
+			}
+			switch {
+			case b.active[id] != nil && b.active[id].grant.Key() == g.Key():
+				row.Status = "running"
+			case !st.due.IsZero():
+				row.Status = "waiting"
+			case st.err != "":
+				row.Status = "error"
+			}
+		}
+		result = append(result, row)
+	}
+	return result
+}
+func (b *Broker) Busy() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.active) > 0
+}
+
+func (b *Broker) Report(user, id string) (Report, error) {
+	if !model.Plugin(id) || !model.Name(user) {
 		return Report{}, os.ErrNotExist
 	}
-	return *st.last, nil
+	s := b.store.Snapshot()
+	g := s.Tool(user, id)
+	if g.Generation == "" || s.CheckTool(g) != nil {
+		return Report{}, os.ErrNotExist
+	}
+	saved, err := b.readSaved(g)
+	if err != nil {
+		return Report{}, err
+	}
+	if !validReport(g, &saved.Report) {
+		return Report{}, os.ErrNotExist
+	}
+	for _, v := range saved.Items {
+		if !s.Can(g.Principal(), v.Path, model.Browse) {
+			return Report{}, os.ErrNotExist
+		}
+	}
+	if b.store.Snapshot().Tool(user, id) != g {
+		return Report{}, os.ErrNotExist
+	}
+	return saved.Report, nil
 }
 
-func (b *Broker) unit(ctx context.Context, id, action string) error {
+func (b *Broker) start(ctx context.Context, id string) error {
 	if b.demo {
 		return nil
 	}
-	_, e := b.host.Do(ctx, host.Request{Op: "plugin", Name: id, Action: action})
-	return e
+	_, err := b.host.Do(ctx, host.Request{Op: "plugin", Name: id, Action: "start"})
+	return err
 }
+
+// Workers are shared only by tool kind. A user operation must never
+// restart the systemd unit or disconnect somebody else's active job.
 func (b *Broker) Restore(ctx context.Context) {
-	for _, id := range IDs {
-		snap := b.store.Snapshot()
-		if g := snap.Plugins[id]; g.Enabled && snap.CheckGrant(id, g) == nil {
-			if e := b.unit(ctx, id, "start"); e != nil {
-				b.fail(id, nil, e)
+	s := b.store.Snapshot()
+	started := make(map[string]bool)
+	for key, plan := range s.Tools {
+		user, id, _ := strings.Cut(key, ":")
+		g := s.Tool(user, id)
+		if plan.Interval == 0 || started[id] || s.CheckTool(g) != nil {
+			continue
+		}
+		if err := b.start(ctx, id); err != nil {
+			b.mu.Lock()
+			b.slot(g).err = "无法启动存储工具进程"
+			b.mu.Unlock()
+			if b.audit != nil {
+				b.audit(user, id, "启动失败", false)
 			}
+		} else {
+			started[id] = true
 		}
 	}
 }
 
-// Configure revokes the previous generation before it talks to systemd.
-// A delayed worker cannot publish results after a change in its grants.
-func (b *Broker) Configure(ctx context.Context, id, action string, g model.Grant) error {
-	return b.ConfigureReviewed(ctx, id, action, g, grantToken(b.store.Snapshot().Plugins[id]))
-}
-func (b *Broker) ConfigureReviewed(ctx context.Context, id, action string, g model.Grant, token string) error {
-	if !model.Plugin(id) {
-		return errors.New("该应用不可用")
+// Configure creates scheduling state on first use only. A user's scope is
+// derived afresh under the policy lock, never accepted as request data.
+func (b *Broker) Configure(ctx context.Context, user, id, action, token string, interval int) error {
+	if !model.Plugin(id) || !model.Name(user) || !model.ValidInterval(interval) || action != "schedule" && interval != 0 {
+		return os.ErrInvalid
 	}
 	b.configure.Lock()
 	defer b.configure.Unlock()
-	snapshot := b.store.Snapshot()
-	prior, exists := snapshot.Plugins[id]
-	if token != grantToken(prior) {
-		return errors.New("应用权限已更新，请刷新后重试")
+	snap := b.store.Snapshot()
+	g := snap.Tool(user, id)
+	if u, ok := snap.Users[user]; !ok || u.Disabled {
+		return os.ErrPermission
 	}
-	if !exists && action != "save" {
-		return errors.New("请先配置应用权限")
-	}
-	switch action {
-	case "run":
-		if err := snapshot.CheckGrant(id, prior); err != nil {
-			return err
-		}
-		if !prior.Enabled {
-			return errors.New("请先启用应用")
-		}
-		b.mu.Lock()
-		if b.state[id].blocked {
-			b.mu.Unlock()
-			return errReference
-		}
-		if job := b.state[id].job; job != nil && time.Now().Before(job.until) {
-			b.mu.Unlock()
-			return errors.New("已有任务正在运行")
-		}
-		b.state[id].due = true
-		b.state[id].err = ""
+	b.mu.Lock()
+	st := b.slot(g)
+	if !secure.Same(st.token(g), token) {
 		b.mu.Unlock()
-		return b.unit(ctx, id, "start")
-	case "save":
-		g.Generation = secure.Random(16)
-		g.Epoch = 1
-		g.Exclude = slices.Clone(g.Exclude)
-	case "start", "stop", "remove":
-		g = prior
-		g.Enabled = action == "start"
-	default:
-		return errors.New("无效操作")
+		return errors.New("任务状态已更新，请刷新后重试")
 	}
-	var paths []string
-	if action == "save" || action == "start" {
-		if err := snapshot.CheckGrant(id, g); err != nil {
-			return err
+	active := b.active[id]
+	running := active != nil && active.grant.User == user
+	if action == "stop" {
+		if running {
+			b.release(active)
 		}
-		paths = append(paths, g.Source)
-		if action == "save" {
-			for _, dir := range g.Exclude {
-				if !snapshot.Can("personal:"+g.User, dir, model.Browse) {
-					return errors.New("请选择授权用户可见的排除目录")
-				}
-				paths = append(paths, dir)
+		st.due = time.Time{}
+		st.next = schedule(g, time.Now())
+		st.event = secure.Random(12)
+		b.mu.Unlock()
+		return nil
+	}
+	if running || !st.due.IsZero() {
+		b.mu.Unlock()
+		return errors.New("已有任务正在排队或扫描")
+	}
+	blocked := st.blocked
+	b.mu.Unlock()
+	switch action {
+	case "run", "schedule":
+		if action == "run" || interval > 0 {
+			if blocked {
+				return errReference
 			}
-		}
-		if g.Output != "" {
-			paths = append(paths, g.Output)
-		}
-	}
-	e := b.fs.Policy(paths, true, func(s *model.State) error {
-		if token != grantToken(s.Plugins[id]) {
-			return errors.New("授权用户或目录权限已改变，请刷新")
-		}
-		if action == "start" || action == "save" {
-			if err := s.CheckGrant(id, g); err != nil {
+			if err := snap.CheckTool(g); err != nil {
 				return err
 			}
+			if v, e := b.fs.Stat("personal:"+user, g.Source); e != nil || !v.Dir {
+				return errors.New("个人目录尚未就绪，请检查默认存储池")
+			}
 		}
-		if action == "remove" {
-			delete(s.Plugins, id)
-		} else {
-			s.Plugins[id] = g
+	case "clear":
+		if g.Generation == "" {
+			return os.ErrNotExist
 		}
-		return nil
-	})
-	if e != nil {
-		return e
+	default:
+		return os.ErrInvalid
+	}
+	if g.Generation == "" || action == "clear" || action == "schedule" {
+		err := b.store.Update(func(d *model.State) error {
+			if _, ok := d.Users[user]; !ok || d.Tool(user, id) != g || d.Users[user].Disabled {
+				return os.ErrPermission
+			}
+			if action == "clear" {
+				delete(d.Tools, g.Key())
+				return nil
+			}
+			if action == "run" || interval > 0 {
+				if e := d.CheckTool(g); e != nil {
+					return e
+				}
+			}
+			plan := g.ToolPlan
+			if g.Generation == "" {
+				plan.Generation = secure.Random(16)
+				plan.Epoch = 1
+			}
+			if action == "schedule" {
+				plan.Interval = interval
+			}
+			d.Tools[g.Key()] = plan
+			return nil
+		})
+		if err != nil {
+			return err
+		}
 	}
 	b.mu.Lock()
-	if j := b.state[id].job; j != nil {
-		j.revoked.Store(true)
-		j.watch.Close()
-	}
-	st := &runtimeState{due: g.Enabled}
-	if action == "start" || action == "stop" {
-		st.last = b.state[id].last
-		st.base = b.state[id].base
-		st.blocked = b.state[id].blocked
-		if st.blocked {
-			st.err = errReference.Error()
-			st.due = false
+	if action == "clear" {
+		delete(b.state, g.Key())
+		for _, name := range []string{b.file(g), b.anchor(g)} {
+			if err := os.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+				b.mu.Unlock()
+				return errors.New("已撤销报告，清理文件失败")
+			}
 		}
+		b.mu.Unlock()
+		return nil
 	}
-	b.state[id] = st
+	updated := b.store.Snapshot()
+	latest := updated.Tool(user, id)
+	if latest.Generation == "" || latest.Source != g.Source || g.Generation != "" && (latest.Generation != g.Generation || latest.Epoch != g.Epoch) || (action == "run" || interval > 0) && updated.CheckTool(latest) != nil {
+		b.mu.Unlock()
+		return errors.New("账户或扫描范围已变化，请刷新")
+	}
+	g = latest
+	st = b.slot(g)
+	st.event = secure.Random(12)
+	if !st.blocked {
+		st.err = ""
+	}
+	if action == "schedule" {
+		st.next = schedule(g, time.Now())
+	} else {
+		st.due = time.Now()
+	}
 	b.mu.Unlock()
-	if action == "remove" || action == "save" {
-		if e = os.Remove(b.file(id)); e != nil && !errors.Is(e, os.ErrNotExist) {
-			return e
+	if action == "schedule" && interval == 0 {
+		return nil
+	}
+	if err := b.start(ctx, id); err != nil {
+		b.mu.Lock()
+		if b.active[id] == nil || b.active[id].grant.Key() != g.Key() {
+			st.err = "存储工具进程启动失败"
+			st.due = time.Time{}
 		}
+		b.mu.Unlock()
+		return err
 	}
-	op := "stop"
-	if g.Enabled {
-		op = "restart"
-	}
-	if e = b.unit(ctx, id, op); e != nil {
-		b.fail(id, nil, e)
-	}
-	return e
+	return nil
 }
 
-func (b *Broker) fail(id string, job *run, e error) {
+// Requires b.mu. The worker can only continue with a fresh per-job token.
+func (b *Broker) release(job *run) {
+	job.revoked.Store(true)
+	job.timer.Stop()
+	job.cancel()
+	job.watch.Close()
+	delete(b.active, job.grant.ID)
+	b.lastWorker[job.grant.ID] = time.Now()
+}
+func (b *Broker) fail(job *run, e error) {
 	b.mu.Lock()
-	s := b.state[id]
-	if s.job != job {
+	id := job.grant.ID
+	if b.active[id] != job {
 		b.mu.Unlock()
 		return
 	}
-	s.err = e.Error()
-	if job != nil {
-		job.revoked.Store(true)
-		job.watch.Close()
-	}
-	s.job = nil
-	s.due = false
-	if g := b.store.Snapshot().Plugins[id]; g.Interval > 0 {
-		s.next = time.Now().Add(time.Duration(g.Interval) * time.Minute)
-	}
+	b.release(job)
+	st := b.slot(job.grant)
+	st.event = secure.Random(12)
+	st.err = e.Error()
+	st.next = schedule(job.grant, time.Now())
 	b.mu.Unlock()
 	if b.audit != nil {
-		b.audit(id, "执行失败", false)
+		b.audit(job.grant.User, id, "执行失败", false)
+	}
+}
+
+func (b *Broker) Reconcile() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.store.Snapshot()
+	for id, j := range b.active {
+		if j.grant == s.Tool(j.grant.User, id) && s.CheckTool(j.grant) == nil {
+			continue
+		}
+		b.release(j)
+	}
+	for key, st := range b.state {
+		user, id, _ := strings.Cut(key, ":")
+		g := s.Tool(user, id)
+		if g.Generation != st.generation || g.Epoch != st.epoch || s.CheckTool(g) != nil || st.last != nil && !validReport(g, st.last) {
+			delete(b.state, key)
+		}
 	}
 }
 
@@ -361,8 +454,17 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b.mu.Lock()
-	job := b.state[id].job
-	if job == nil || job.finishing || !secure.Same(job.token, r.Header.Get("X-Job")) || time.Now().After(job.until) || !b.valid(id, job) {
+	job := b.active[id]
+	if job == nil || job.finishing || !job.issued || !secure.Same(job.token, r.Header.Get("X-Job")) || time.Now().After(job.until) || !b.valid(id, job) {
+		b.mu.Unlock()
+		http.Error(w, "expired", 403)
+		return
+	}
+	b.mu.Unlock()
+	job.serial.Lock()
+	defer job.serial.Unlock()
+	b.mu.Lock()
+	if b.active[id] != job || job.finishing || !b.valid(id, job) {
 		b.mu.Unlock()
 		http.Error(w, "expired", 403)
 		return
@@ -370,45 +472,51 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/read":
 		i, e := strconv.Atoi(r.URL.Query().Get("index"))
-		if e != nil || id == "index" || i < job.nextRead || i < 0 || i >= len(job.files) {
+		if e != nil || id == "index" || i < 0 || i >= len(job.files) || i != job.nextContent() {
 			b.mu.Unlock()
 			http.Error(w, "denied", 403)
 			return
 		}
 		item := job.files[i]
-		job.nextRead = i + 1
 		b.mu.Unlock()
-		f, v, e := b.fs.Read("plugin:"+id, item.Path)
+		f, v, e := b.fs.Read(job.grant.Principal(), item.Path)
 		if e != nil {
+			b.fail(job, errors.New("文件不可读，请检查权限"))
 			http.Error(w, "denied", 403)
 			return
 		}
 		defer f.Close()
 		if v.ETag != item.ETag {
+			b.fail(job, errors.New("扫描期间文件已变化"))
 			http.Error(w, "changed", 409)
 			return
 		}
 		w.Header().Set("Content-Length", strconv.FormatInt(item.Size, 10))
-		buf := make([]byte, 256<<10)
-		for {
-			if !b.valid(id, job) || !b.store.Snapshot().Can("plugin:"+id, item.Path, model.Browse|model.Read) {
+		buf := make([]byte, 128<<10)
+		for remain := item.Size; remain > 0; {
+			if !b.valid(id, job) || !b.store.Snapshot().Can(job.grant.Principal(), item.Path, model.Browse|model.Read) {
+				b.fail(job, errors.New("文件或权限发生变化"))
 				return
 			}
-			n, err := f.Read(buf)
+			n, readErr := f.Read(buf[:min(remain, int64(len(buf)))])
 			if n > 0 {
-				if _, e = w.Write(buf[:n]); e != nil {
+				if nw, err := w.Write(buf[:n]); err != nil || nw != n {
+					b.fail(job, errors.New("存储工具进程已断开"))
 					return
 				}
+				remain -= int64(n)
 			}
-			if err != nil {
+			if n == 0 || readErr != nil && remain != 0 {
+				b.fail(job, errors.New("读取不完整，请检查文件状态"))
 				return
 			}
 		}
+		job.nextRead = i + 1
 	case "/finish":
 		job.finishing = true
 		b.mu.Unlock()
 		if e := b.finish(r.Context(), id, job, http.MaxBytesReader(w, r.Body, 1<<20)); e != nil {
-			b.fail(id, job, e)
+			b.fail(job, e)
 			http.Error(w, "failed", 409)
 			return
 		}
@@ -418,59 +526,112 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 	}
 }
-func (b *Broker) valid(id string, j *run) bool {
-	snapshot := b.store.Snapshot()
-	g := snapshot.Plugins[id]
-	return !j.revoked.Load() && !j.watch.Changed() && g.Enabled &&
-		g.Generation == j.grant.Generation && g.Epoch == j.grant.Epoch && time.Now().Before(j.until) &&
-		(j.policy == snapshot || snapshot.CheckGrant(id, g) == nil)
-}
 
-func (b *Broker) assign(w http.ResponseWriter, r *http.Request, id string) {
-	b.mu.Lock()
-	st := b.state[id]
-	snapshot := b.store.Snapshot()
-	g := snapshot.Plugins[id]
-	now := time.Now()
-	st.seen = now
-	if st.job != nil && !b.valid(id, st.job) {
-		st.job.revoked.Store(true)
-		st.job.watch.Close()
-		st.job = nil
-		st.err = "执行超时、源文件或权限已更改，请重新运行"
-		if g.Interval > 0 {
-			st.next = now.Add(time.Duration(g.Interval) * time.Minute)
+// Called only under the job's serial lock. Dedup skips empty files.
+func (j *run) nextContent() int {
+	i := j.nextRead
+	if j.grant.ID == "dedup" {
+		for i < len(j.files) && j.files[i].Size == 0 {
+			i++
 		}
 	}
-	if !g.Enabled || snapshot.CheckGrant(id, g) != nil || st.blocked || st.job != nil || !st.due && (st.next.IsZero() || now.Before(st.next)) {
+	return i
+}
+func (b *Broker) valid(id string, j *run) bool {
+	if j.revoked.Load() || j.watch.Changed() || time.Now().After(j.until) || j.grant.ID != id {
+		return false
+	}
+	s := b.store.Snapshot()
+	return j.policy == s || j.grant == s.Tool(j.grant.User, id) && s.CheckTool(j.grant) == nil
+}
+
+// Called with the broker locked. Prefer the oldest queued or scheduled
+// request. A hot account cannot starve other accounts polling this worker.
+func (b *Broker) take(id string, s *model.State, now time.Time) *run {
+	if old := b.active[id]; old != nil {
+		if b.valid(id, old) {
+			return nil
+		}
+		b.release(old)
+		if old.grant == s.Tool(old.grant.User, id) {
+			st := b.slot(old.grant)
+			st.err = "源文件或权限已变化，请重新运行"
+			st.next = schedule(old.grant, now)
+			st.event = secure.Random(12)
+		}
+	}
+	var chosen model.ToolScope
+	var earliest time.Time
+	for key := range s.Tools {
+		user, kind, _ := strings.Cut(key, ":")
+		if kind != id {
+			continue
+		}
+		g := s.Tool(user, id)
+		st := b.slot(g)
+		b.expireQueue(g, st, now)
+		at := st.due
+		if at.IsZero() {
+			at = st.next
+		}
+		if at.IsZero() || at.After(now) || st.blocked || !earliest.IsZero() && !at.Before(earliest) || s.CheckTool(g) != nil {
+			continue
+		}
+		chosen, earliest = g, at
+	}
+	b.lastWorker[id] = now
+	if earliest.IsZero() {
+		return nil
+	}
+	st := b.slot(chosen)
+	st.due, st.next = time.Time{}, time.Time{}
+	st.event = secure.Random(12)
+	st.err = ""
+	job := &run{policy: s, grant: chosen, token: secure.Random(24), until: now.Add(30 * time.Minute)}
+	job.watch = b.fs.WatchScan(chosen.Source, chosen.Principal())
+	b.active[id] = job
+	return job
+}
+func (b *Broker) assign(w http.ResponseWriter, r *http.Request, id string) {
+	b.configure.Lock()
+	b.mu.Lock()
+	job := b.take(id, b.store.Snapshot(), time.Now())
+	b.configure.Unlock()
+	if job == nil {
 		b.mu.Unlock()
-		w.WriteHeader(204)
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	job := &run{watch: b.fs.Watch(g.Source), base: st.base, policy: snapshot, token: secure.Random(24), grant: g, until: now.Add(30 * time.Minute)}
-	st.job = job
-	st.due = false
-	st.err = ""
+	ctx, cancel := context.WithDeadline(r.Context(), job.until)
+	job.cancel = cancel
+	job.timer = time.AfterFunc(time.Until(job.until), func() { b.fail(job, errors.New("扫描超时，请稍后重试")) })
 	b.mu.Unlock()
+	defer cancel()
 	payload := order{Token: job.token}
-	var bytes int64
+	var size int64
 	var files []vault.Entry
-	e := b.fs.Walk(r.Context(), "plugin:"+id, g.Source, MaxEntries, func(item vault.Entry) error {
+	g := job.grant
+	err := b.fs.Walk(ctx, g.Principal(), g.Source, MaxEntries, func(item vault.Entry) error {
+		if !b.valid(id, job) {
+			return os.ErrPermission
+		}
 		if item.Dir {
 			return nil
 		}
-		if id != "index" && item.Rights&model.Read == 0 {
-			return nil
+		if id != "index" && (item.Size < 0 || item.Size > maxBytes-size) {
+			return errors.New("单次内容扫描最多 64 GiB")
 		}
-		bytes += item.Size
-		if id != "index" && bytes > maxBytes {
-			return errors.New("单次内容扫描最多 64 GiB，请缩小授权目录")
-		}
+		size += item.Size
 		files = append(files, item)
 		return nil
 	})
-	if e != nil {
-		b.fail(id, job, e)
+	if err != nil {
+		if errors.Is(err, vault.ErrLimit) {
+			err = errors.New("个人目录超过单次 5000 项的扫描上限")
+		} else if !strings.Contains(err.Error(), "64 GiB") {
+			err = errors.New("扫描中断，请核对个人目录状态与权限")
+		}
+		b.fail(job, err)
 		http.Error(w, "failed", 409)
 		return
 	}
@@ -479,128 +640,104 @@ func (b *Broker) assign(w http.ResponseWriter, r *http.Request, id string) {
 		payload.Files = append(payload.Files, workItem{item.Path, item.Size, item.Modified})
 	}
 	b.mu.Lock()
-	if b.state[id].job != job || !b.valid(id, job) {
+	if b.active[id] != job || !b.valid(id, job) {
 		b.mu.Unlock()
+		b.fail(job, errors.New("扫描期间目录或权限发生变化"))
 		http.Error(w, "revoked", 403)
 		return
 	}
 	job.files = files
+	job.issued = true
 	b.mu.Unlock()
-	if e = json.NewEncoder(w).Encode(payload); e != nil {
-		b.fail(id, job, e)
+	if err = json.NewEncoder(w).Encode(payload); err != nil {
+		b.fail(job, errors.New("工作进程已断开"))
 	}
 }
 
+// Derive labels from the verified order and validated digests. Metadata,
+// filenames and counts supplied by workers are never accepted as facts.
 func (b *Broker) finish(ctx context.Context, id string, j *run, r io.Reader) error {
-	var data output
-	if e := secure.Decode(r, &data); e != nil || data.Failed || len(data.Notes) != len(j.files) || len(data.Hashes) != len(j.files) {
-		return errors.New("输入文件已改变、权限被撤销或报告不完整")
+	var out output
+	if err := secure.Decode(r, &out); err != nil || out.Failed || id != "index" && j.nextContent() != len(j.files) || len(out.Notes) != len(j.files) || len(out.Hashes) != len(j.files) {
+		return errors.New("文件已改变、权限被撤销或报告不完整")
 	}
+	g := j.grant
 	now := time.Now().UTC()
-	report := Report{Epoch: j.grant.Epoch, Scan: secure.Random(16), ID: id, Generation: j.grant.Generation, Time: now, Count: len(j.files)}
+	report := Report{Epoch: g.Epoch, Scan: secure.Random(16), ID: id, Generation: g.Generation, Time: now, Count: len(j.files)}
+	seen := make(map[string]bool)
 	for i, v := range j.files {
-		if !b.store.Snapshot().Can("plugin:"+id, v.Path, model.SourceRights(id)) {
+		if !b.valid(id, j) || !b.store.Snapshot().Can(g.Principal(), v.Path, model.Browse) {
 			return os.ErrPermission
 		}
-		hash, note := data.Hashes[i], data.Notes[i]
-		if len(note) > 32 {
-			return errors.New("无效的报告")
+		if current, e := b.fs.Stat(g.Principal(), v.Path); e != nil || v.ETag != current.ETag {
+			return errors.New("扫描期间文件已变化")
 		}
-		if id != "index" && !(id == "dedup" && v.Size == 0) {
-			raw, e := hex.DecodeString(hash)
-			if e != nil || len(raw) != 32 {
+		hash, note := out.Hashes[i], ""
+		if id == "index" || id == "dedup" && v.Size == 0 {
+			if hash != "" {
+				return errors.New("超出权限的摘要")
+			}
+			note = "已索引"
+			if id == "dedup" {
+				note = "空文件"
+			}
+		} else {
+			if !secure.Hex(hash, 32) || hash != strings.ToLower(hash) {
 				return errors.New("无效的文件摘要")
 			}
-		} else if hash != "" {
-			return errors.New("超出权限的摘要")
+			if id == "dedup" {
+				if seen[hash] {
+					note = "重复"
+					report.Alerts++
+				} else {
+					note = "首份"
+					seen[hash] = true
+				}
+			} else {
+				note = "已计算"
+			}
+		}
+		if note != out.Notes[i] {
+			return errors.New("结果与扫描类型不符")
 		}
 		report.Bytes += v.Size
-		if id == "dedup" && note == "重复" {
-			report.Alerts++
-		}
 		report.Items = append(report.Items, Item{Path: v.Path, Size: v.Size, Modified: v.Modified, Hash: hash, Note: note})
-	}
-	if !b.valid(id, j) || b.store.Snapshot().CheckGrant(id, j.grant) != nil {
-		return os.ErrPermission
 	}
 	var ref *baseline
 	if id == "verify" {
-		var err error
-		ref, err = b.compare(ctx, j, &report)
+		stored, err := b.readSaved(g)
+		if err != nil {
+			return err
+		}
+		ref, err = b.compare(ctx, j, stored.Base, &report)
 		if err != nil {
 			return err
 		}
 	}
-	if dir := j.grant.Output; dir != "" {
-		raw, e := json.MarshalIndent(report, "", "  ")
-		if e != nil {
-			return e
-		}
-		dst := path.Join(dir, fmt.Sprintf("%s-%s-%s.json", id, now.Format("20060102-150405"), secure.Random(3)))
-		if _, e = b.fs.Put(ctx, "plugin:"+id, dst, bytes.NewReader(raw), vault.WriteOptions{Limit: 64 << 20, Authorize: func() bool { return b.valid(id, j) }}); e != nil {
-			return e
-		}
-	}
 	b.mu.Lock()
-	s := b.state[id]
-	if s.job != j || !b.valid(id, j) {
+	if b.active[id] != j || !b.valid(id, j) {
 		b.mu.Unlock()
 		return os.ErrPermission
 	}
-	if id == "verify" && j.base == nil {
-		if e := secure.Replace(b.anchor(), []byte(j.grant.Generation)); e != nil {
+	if id == "verify" {
+		if err := secure.Replace(b.anchor(g), []byte(g.Generation)); err != nil {
 			b.mu.Unlock()
-			return e
+			return errReference
 		}
 	}
-	if e := secure.Save(b.file(id), savedReport{report, ref}); e != nil {
+	if err := secure.Save(b.file(g), savedReport{report, ref}); err != nil {
 		b.mu.Unlock()
-		return e
+		return errors.New("扫描报告写入失败")
 	}
-	s.job = nil
-	j.watch.Close()
-	s.base = ref
-	s.last = &report
-	s.err = ""
-	if j.grant.Interval > 0 {
-		s.next = now.Add(time.Duration(j.grant.Interval) * time.Minute)
-	}
+	st := b.slot(g)
+	b.release(j)
+	st.last = summary(report)
+	st.err = ""
+	st.next = schedule(g, now)
+	st.event = secure.Random(12)
 	b.mu.Unlock()
 	if b.audit != nil {
-		b.audit(id, fmt.Sprintf("已扫描 %d 个文件", report.Count), true)
+		b.audit(g.User, id, fmt.Sprintf("已扫描 %d 个文件，%d 项需关注", report.Count, report.Alerts), true)
 	}
 	return nil
-}
-
-// Reconcile closes any revoked task immediately after the policy transaction.
-// The immutable grant was already invalidated before the systemd call, so a
-// delayed or lost unit response never extends access to the vault.
-func (b *Broker) Reconcile(ctx context.Context, prev *model.State) {
-	b.configure.Lock()
-	defer b.configure.Unlock()
-	current := b.store.Snapshot()
-	for _, id := range IDs {
-		before, after := prev.Plugins[id], current.Plugins[id]
-		if before.Generation != after.Generation || before.Epoch == after.Epoch {
-			continue
-		}
-		b.mu.Lock()
-		st := b.state[id]
-		if j := st.job; j != nil && j.grant.Epoch != after.Epoch {
-			j.revoked.Store(true)
-			j.watch.Close()
-			st.job = nil
-			st.err = "授权范围已更改，原任务已停止"
-		}
-		if !after.Enabled {
-			st.due = false
-			st.next = time.Time{}
-		}
-		b.mu.Unlock()
-		if before.Enabled && !after.Enabled {
-			if err := b.unit(ctx, id, "stop"); err != nil {
-				b.fail(id, nil, err)
-			}
-		}
-	}
 }

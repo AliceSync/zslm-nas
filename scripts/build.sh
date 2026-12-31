@@ -39,6 +39,8 @@ for unit in packaging/*.service packaging/*.socket packaging/*.slice packaging/*
     case "$unit" in packaging/zslm-nas-fetch.service|packaging/zslm-nas-app@.*|packaging/zslmnasapps.slice) continue;; esac
     install -Dm644 "$unit" "$root/usr/lib/systemd/system/$(basename "$unit")"
 done
+install -Dm644 packaging/libvirt-guests.conf \
+    "$root/usr/lib/systemd/system/libvirt-guests.service.d/90-zslm-nas.conf"
 jail=$root/usr/lib/zslm-nas/empty
 for dir in broker dev proc sys run tmp etc usr; do
     install -dm755 "$jail/$dir"

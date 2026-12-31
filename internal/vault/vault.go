@@ -75,6 +75,7 @@ type Entry struct {
 	Size     int64        `json:"size"`
 	Modified time.Time    `json:"modified"`
 	ETag     string       `json:"etag"`
+	Owner    string       `json:"owner,omitempty"`
 	Rights   model.Access `json:"rights"`
 	Total    int64        `json:"total,omitempty"`
 	Free     int64        `json:"free,omitempty"`
@@ -90,7 +91,11 @@ func (fs *FS) info(who, p string, f *os.File, s *model.State) (Entry, error) {
 	if fi.IsDir() {
 		tag += fmt.Sprintf("-%x", max(fs.dirFloor, fs.dirVersions[p]))
 	}
-	return Entry{Name: path.Base(p), Path: p, Dir: fi.IsDir(), Size: fi.Size(), Modified: fi.ModTime(), ETag: tag, Rights: s.Rights(who, p)}, nil
+	entry := Entry{Name: path.Base(p), Path: p, Dir: fi.IsDir(), Size: fi.Size(), Modified: fi.ModTime(), ETag: tag, Rights: s.Rights(who, p)}
+	if fi.IsDir() && s.Users[who].Role == "admin" {
+		entry.Owner = s.Folder(p).Owner
+	}
+	return entry, nil
 }
 
 func split(p string) (string, string) {
@@ -204,6 +209,31 @@ func (fs *FS) Policy(paths []string, dirs bool, update func(*model.State) error)
 		f.Close()
 	}
 	return fs.homePolicy(update)
+}
+
+// DirectoryPolicy verifies the object and policy revision inside the same
+// namespace lock as moves and deletes. A stale editor cannot grant rights
+// to a different directory created under a name that was just reused.
+func (fs *FS) DirectoryPolicy(who, p, etag string, revision uint64, update func(*model.State) error) error {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	s := fs.store.Snapshot()
+	if u, ok := s.Users[who]; !ok || u.Disabled || u.Role != "admin" || p == "/" || !model.Clean(p) {
+		return os.ErrPermission
+	}
+	v, err := fs.stat(who, p, s)
+	if err != nil {
+		return err
+	}
+	if !v.Dir || etag == "" || v.ETag != etag {
+		return ErrChanged
+	}
+	return fs.store.Update(func(d *model.State) error {
+		if d.Revision != revision {
+			return ErrChanged
+		}
+		return update(d)
+	})
 }
 
 func validTarget(p string) bool { return model.Clean(p) && path.Dir(p) != "/" }

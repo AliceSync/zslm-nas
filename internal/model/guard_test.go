@@ -38,7 +38,7 @@ func TestEnrolledPolicyMissingOrInvalid(t *testing.T) {
 	if _, e = os.Lstat(file); !os.IsNotExist(e) {
 		t.Fatal("file recreated")
 	}
-	if e = secure.Save(file, State{Schema: 1, Users: map[string]Account{}, Plugins: map[string]Grant{}}); e != nil {
+	if e = secure.Save(file, State{Schema: 1, Users: map[string]Account{}, Tools: map[string]ToolPlan{}}); e != nil {
 		t.Fatal(e)
 	}
 	if _, e = Open(file); e == nil {

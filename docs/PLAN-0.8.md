@@ -1,6 +1,6 @@
 # 作死Nas 0.8 开发与验收
 
-目标为 Debian 13 全新安装。基线为 0.7.0。表内每项同时检查权限、错误提示与失败后的状态。按功能更新此表，实测结果和未覆盖范围写入[验收记录](VALIDATION.md)。
+本页是 0.8.0 历史计划，以 0.7.0 为基线。实测结果和未覆盖范围见[0.8.0 验收记录](https://github.com/AliceSync/zslm-nas/blob/c03550c2803c1dee34d921aca2a0df70e68a8c27/docs/VALIDATION.md)。当前功能见[用户手册](USER-GUIDE.md)。
 
 | 编号 | 范围和验收条件 | 状态 |
 | --- | --- | --- |

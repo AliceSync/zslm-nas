@@ -10,10 +10,10 @@
 
 ## 安装
 
-从项目 GitHub Releases 选择 `server-v1.1.0`，下载对应压缩包和同一版本的 `SHA256SUMS`。核对仓库、发布记录和独立可信渠道提供的摘要。同一下载源的校验文件只能检查完整性。以 amd64 为例，arm64 请替换文件名中的架构。
+从项目 GitHub Releases 选择 `server-v1.1.1`，下载对应压缩包和同一版本的 `SHA256SUMS`。核对仓库、发布记录和独立可信渠道提供的摘要。同一下载源的校验文件只能检查完整性。以 amd64 为例，arm64 请替换文件名中的架构。
 
 ```sh
-name=zslm-nas-server-1.1.0-linux-amd64
+name=zslm-nas-server-1.1.1-linux-amd64
 sha256sum "$name.tar.gz"
 # 核对后在私有空目录解压
 tar -xzf "$name.tar.gz"

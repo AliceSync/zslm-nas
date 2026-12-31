@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/AliceSync/zslm-nas/internal/ports"
 )
 
 func TestFirewallStructuredBatch(t *testing.T) {
@@ -15,7 +17,7 @@ func TestFirewallStructuredBatch(t *testing.T) {
 	}
 	p.Enabled = true
 	p.Rules = []FirewallRule{{"drop", "0.0.0.0/0", "any", 0, 0}, {"accept", "2001:db8::1", "udp", 1001, 1005}, {"drop", "", "tcp", 22, 0}}
-	s, err = p.batch([]int{443, 10443, 11443})
+	s, err = p.batch([]int{80, 443, 10443, 11443})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,32 +46,37 @@ func TestFirewallStructuredBatch(t *testing.T) {
 	}
 }
 
-func TestFirewallFollowsBoundHTTPSListener(t *testing.T) {
+func TestFirewallFollowsBothListeners(t *testing.T) {
 	m := new(Machine)
+	now := time.Now()
 	for _, p := range []int{0, 1, 22, 80, 1023, 2022, 65536} {
-		if validListener(p) {
-			t.Fatal("invalid listener", p)
+		if (ports.Bindings{HTTPS: p}).Valid(now) {
+			t.Fatal(p)
 		}
 	}
 	for _, p := range []int{443, 8443, 9443, 10443, 15001, 65535} {
-		if !validListener(p) {
-			t.Fatal("invalid fallback", p)
+		b := ports.Bindings{HTTPS: p, HTTP: 8081, TrialHTTPS: 12443, TrialHTTP: 18080, Until: now.Add(time.Minute).UnixMilli()}
+		if !b.Valid(now) {
+			t.Fatal(b)
 		}
-		m.fw.listener = p
-		m.fw.trial = 12443
-		m.fw.until = time.Now().Add(time.Minute)
-		got := m.managementPorts()
-		if !slices.Contains(got, 443) || !slices.Contains(got, p) || !slices.Contains(got, 12443) {
-			t.Fatal(got)
+		m.fw.ports = b
+		list := m.managementPorts()
+		for _, v := range []int{22, 443, p, 8081, 12443, 18080} {
+			if !slices.Contains(list, v) {
+				t.Fatal(list)
+			}
 		}
-		m.fw.until = time.Now().Add(-time.Second)
-		got = m.managementPorts()
-		if slices.Contains(got, 12443) || !slices.Contains(got, p) {
-			t.Fatal(got)
+		if slices.Contains(list, 80) {
+			t.Fatal("retired HTTP port protected", list)
+		}
+		m.fw.ports.Until = now.Add(-time.Second).UnixMilli()
+		list = m.managementPorts()
+		if slices.Contains(list, 18080) || slices.Contains(list, 12443) || !slices.Contains(list, 8081) || !slices.Contains(list, p) {
+			t.Fatal(list)
 		}
 	}
-	m.fw.listener = 443
-	if got := m.managementPorts(); !slices.Equal(got, []int{443}) {
-		t.Fatal("retired port open", got)
+	m.fw.ports = ports.Bindings{HTTPS: 443, HTTP: 80}
+	if list := m.managementPorts(); !slices.Equal(list, []int{22, 80, 443}) {
+		t.Fatal(list)
 	}
 }

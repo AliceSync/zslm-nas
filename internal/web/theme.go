@@ -27,6 +27,10 @@ type theme struct {
 	Format       string `json:"format"`
 	Version      int    `json:"version"`
 	Name         string `json:"name"`
+	Mode         string `json:"mode"`
+	Taskbar      string `json:"taskbar"`
+	Titlebar     string `json:"titlebar"`
+	Icons        string `json:"icons"`
 	Accent       string `json:"accent"`
 	Wallpaper    string `json:"wallpaper"`
 	Start        string `json:"start"`
@@ -39,10 +43,13 @@ type theme struct {
 }
 
 func defaultTheme() theme {
-	return theme{Format: "zslm-nas-theme", Version: 1, Name: "夏日海岸", Accent: "#176ddd", Wallpaper: "coast", Start: "#a3d8ff", End: "#a89cf4", Opacity: 93, Radius: 19, Shortcuts: true}
+	return theme{Format: "zslm-nas-theme", Version: 2, Mode: "system", Icons: "color", Name: "夏日海岸", Accent: "#176ddd", Wallpaper: "coast", Start: "#a3d8ff", End: "#a89cf4", Opacity: 93, Radius: 19, Shortcuts: true}
 }
 func (t theme) valid() bool {
-	return t.Format == "zslm-nas-theme" && t.Version == 1 && strings.TrimSpace(t.Name) != "" && utf8.RuneCountInString(t.Name) <= 32 &&
+	validBar := func(value string) bool { return value == "" || colorHex.MatchString(value) }
+	return t.Format == "zslm-nas-theme" && t.Version == 2 &&
+		slices.Contains([]string{"light", "dark", "system"}, t.Mode) && slices.Contains([]string{"color", "glass", "line"}, t.Icons) && validBar(t.Taskbar) && validBar(t.Titlebar) &&
+		strings.TrimSpace(t.Name) != "" && utf8.RuneCountInString(t.Name) <= 32 &&
 		strings.IndexFunc(t.Name, unicode.IsControl) < 0 && colorHex.MatchString(t.Accent) && colorHex.MatchString(t.Start) && colorHex.MatchString(t.End) &&
 		slices.Contains([]string{"coast", "dusk", "plain", "gradient", "custom"}, t.Wallpaper) && t.Opacity >= 72 && t.Opacity <= 100 && t.Radius >= 4 && t.Radius <= 30 &&
 		(len(t.Image) > 0) == (t.Wallpaper == "custom") && len(t.Image) <= 2<<20
@@ -99,6 +106,9 @@ func readTheme(path string) (theme, error) {
 func (s *Server) themeAPI(w http.ResponseWriter, r *http.Request, a session) (any, error) {
 	path := filepath.Join(s.dir, "themes", a.User+".json")
 	if r.Method == "DELETE" {
+		if err := s.alive(a); err != nil {
+			return nil, err
+		}
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return nil, err
 		}

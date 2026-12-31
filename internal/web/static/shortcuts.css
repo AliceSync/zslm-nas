@@ -1,0 +1,41 @@
+/* The icon grid always reserves space for the status widget. The Dock
+   uses a separate overflow menu instead of dropping arbitrary shortcuts. */
+#shortcuts{
+ display:grid;grid-template-rows:repeat(auto-fill,95px);grid-auto-flow:column;grid-auto-columns:80px;
+ width:max-content;max-width:max(81px,100% - 390px);height:calc(100% - clamp(16px,4.4vh,58px) - 8px);
+ align-content:start;gap:clamp(6px,1.8vh,22px);overscroll-behavior:contain;overflow:auto;
+ scrollbar-width:thin;scrollbar-color:#ffffffa0 transparent;pointer-events:none
+}
+#shortcuts .app-link{pointer-events:auto}
+#shortcuts .app-link:focus-visible{outline-offset:-2px;outline-color:white}
+#shortcuts .pin-title{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center;width:100%;padding:0 1px}
+#shortcuts .app-link:is(:hover,:focus-visible) .pin-title{background:#12264260;border-radius:6px}
+.app-link .folder-mark{position:absolute;bottom:0;right:-3px;width:18px;height:18px;line-height:17px;
+ background:var(--surface);border:1px solid var(--line);border-radius:7px;text-align:center;
+ color:var(--blue);text-shadow:none;font-weight:700;font-size:14px;font-style:normal}
+#shortcuts .folder-mark{right:10px;bottom:31px}
+#dock .dock-more{background:var(--translucent);color:var(--ink);width:36px;height:36px;border-radius:14px}
+#popup.pin-popup{max-width:min(360px,100vw - 20px);overflow-wrap:anywhere}
+.pin-caption{max-width:255px;font-size:12px;color:var(--muted);padding:6px 14px}
+.shortcut-form .card{padding:14px}
+.pin-list{display:grid;overflow:auto;overscroll-behavior:contain;max-height:min(59cqh,450px)}
+.pin-row{display:flex;align-items:center;gap:6px;padding:8px 4px}
+.pin-row+.pin-row{border-top:1px solid var(--line)}
+.pin-row button:first-child{display:flex;gap:12px;align-items:center;flex:1}
+.pin-row:hover{background:var(--surface-hover)}
+.pin-row button:last-child:hover{color:var(--red);background:var(--danger-bg)}
+.pin-row .stack-info{text-align:left}
+@media(max-width:800px),(max-height:720px){
+ #shortcuts{grid-template-rows:repeat(auto-fill,85px)}
+ #shortcuts .folder-mark{bottom:26px}
+}
+@media(max-width:760px){#shortcuts{max-width:81px;grid-auto-flow:row;grid-template-rows:none;grid-auto-rows:85px}}
+@media(max-height:530px){#shortcuts{grid-template-rows:none;grid-auto-flow:row;grid-auto-rows:76px}}
+@container app (width<490px){
+ .pin-row{gap:1px}
+ .pin-row button:first-child{gap:6px}
+ .pin-row .tile{width:28px;height:28px}
+ .shortcut-form .card{padding:8px}
+ .shortcut-form .line{gap:4px}
+ .shortcut-form .btn{padding:0 7px}
+}

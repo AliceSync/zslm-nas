@@ -25,6 +25,7 @@ if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
         systemctl daemon-reload
         echo 'Dedicated SSH policy, accounts, ZFS import restrictions and APT sources preserved. Arrange OS maintenance after removal.'
     fi
+    systemctl disable --now zslm-nas-autotask.service
     deb-systemd-invoke stop zslm-nas-ups.service zslm-nas-net.service zslm-nas-link.service zslm-nas.service zslm-nas-agent.service
     if [ -f /etc/zslm-nas/appliance ]; then
         # Unit shutdown alone does not release the agent's read-only binds.

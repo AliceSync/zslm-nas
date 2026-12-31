@@ -46,30 +46,20 @@ type Rule struct {
 	SelfOnly bool   `json:"selfOnly,omitempty"` // principal grants apply here only, deny bits always propagate
 }
 
-type Grant struct {
-	User       string   `json:"user"`
-	Epoch      uint64   `json:"epoch"`
-	Exclude    []string `json:"exclude,omitempty"`
-	Source     string   `json:"source"`
-	Output     string   `json:"output"`
-	Interval   int      `json:"interval"` // minutes, 0 means one run per trigger
-	Enabled    bool     `json:"enabled"`
-	Generation string   `json:"generation"`
-}
-
 type State struct {
-	Shares      []Share             `json:"shares,omitempty"`
-	HomePool    string              `json:"homePool,omitempty"`
-	SystemName  string              `json:"systemName,omitempty"`
-	SFTPEnabled bool                `json:"sftpEnabled,omitempty"`
-	Media       *MediaGrant         `json:"media,omitempty"`
-	Apps        map[string]AppGrant `json:"apps,omitempty"`
-	Schema      int                 `json:"schema"`
-	Revision    uint64              `json:"revision"`
-	Users       map[string]Account  `json:"users"`
-	Groups      []string            `json:"groups"`
-	Rules       []Rule              `json:"rules"`
-	Plugins     map[string]Grant    `json:"plugins"`
+	Shares      []Share                 `json:"shares,omitempty"`
+	HomePool    string                  `json:"homePool,omitempty"`
+	SystemName  string                  `json:"systemName,omitempty"`
+	SFTPEnabled bool                    `json:"sftpEnabled,omitempty"`
+	Media       *MediaGrant             `json:"media,omitempty"`
+	Apps        map[string]AppGrant     `json:"apps,omitempty"`
+	Schema      int                     `json:"schema"`
+	Revision    uint64                  `json:"revision"`
+	Users       map[string]Account      `json:"users"`
+	Groups      []string                `json:"groups"`
+	Folders     map[string]FolderPolicy `json:"folders,omitempty"`
+	Rules       []Rule                  `json:"rules"`
+	Tools       map[string]ToolPlan     `json:"tools"`
 }
 
 type Store struct {
@@ -93,7 +83,7 @@ func Open(file string) (*Store, error) {
 		if enrolled {
 			return nil, errState
 		}
-		data = State{Schema: 1, Users: map[string]Account{}, Plugins: map[string]Grant{}, Groups: []string{}, Rules: []Rule{}}
+		data = State{Schema: 1, Users: map[string]Account{}, Tools: map[string]ToolPlan{}, Groups: []string{}, Rules: []Rule{}}
 		if err = secure.Save(file, data); err != nil {
 			return nil, err
 		}
@@ -162,7 +152,7 @@ func (s *Store) Update(update func(*State) error) error {
 	if err = update(&next); err != nil {
 		return err
 	}
-	if err = next.reconcileApplications(s.Snapshot()); err != nil {
+	if err = next.reconcileTools(s.Snapshot()); err != nil {
 		return err
 	}
 	if err = next.Validate(); err != nil {
@@ -282,7 +272,7 @@ func (s *State) Validate() error {
 	if s.SystemName != "" && !ValidSystemName(s.SystemName) {
 		return errors.New("系统名称可含 1 至 24 个文字、数字、空格、点、短横线或下划线，须包含文字或数字")
 	}
-	if s.Schema != 1 || s.Users == nil || s.Plugins == nil {
+	if s.Schema != 1 || s.Users == nil || s.Tools == nil {
 		return errors.New("策略文件版本或结构错误")
 	}
 	if len(s.Users) > 512 || len(s.Groups) > 128 || len(s.Rules) > 4096 {
@@ -325,6 +315,9 @@ func (s *State) Validate() error {
 	if len(s.Users) > 0 && !admin {
 		return errors.New("至少要保留一个可用管理员")
 	}
+	if err := s.validateFolders(); err != nil {
+		return err
+	}
 	seenRules := map[[2]string]bool{}
 	for _, r := range s.Rules {
 		key := [2]string{r.Subject, r.Path}
@@ -341,10 +334,8 @@ func (s *State) Validate() error {
 			return errors.New("请指定已有用户、用户组或所有用户")
 		}
 	}
-	for id, g := range s.Plugins {
-		if _, ok := s.Users[g.User]; !ok || !Plugin(id) || !g.validScope() || g.Interval != 0 && (g.Interval < 5 || g.Interval > 10080) || !secure.Hex(g.Generation, 16) {
-			return errors.New("应用授权无效，输入和报告目录必须分开，周期为 0 或 5 至 10080 分钟")
-		}
+	if err := s.validateTools(); err != nil {
+		return err
 	}
 	if e := s.validateMedia(); e != nil {
 		return e
@@ -378,8 +369,8 @@ func (s *State) resolve(who, p string, why *Decision) Access {
 	if personal && !Name(who) {
 		return 0
 	}
-	if id, isApplication := strings.CutPrefix(who, "plugin:"); isApplication {
-		return s.applicationRights(id, p, why)
+	if key, isTool := strings.CutPrefix(who, "tool:"); isTool {
+		return s.toolRights(key, p, why)
 	}
 	u, ok := s.Users[who]
 	var allow, deny Access
@@ -411,26 +402,17 @@ func (s *State) resolve(who, p string, why *Decision) Access {
 			}
 		}
 	}
-	// A pool-wide allow must not make newly created personal folders
-	// public. Grant a group directly on a home or one of its descendants.
-	private := s.NamedFolder(p)
-	for _, r := range s.Rules {
-		if private != "" && !Under(private, r.Path) {
-			r.Allow = 0
-			if r.Deny == 0 {
-				continue
-			}
+	folder := s.Folder(p)
+	if folder.Owner == who && folder.Home == "" {
+		allow = All
+		if why != nil {
+			why.Scope = "owner"
 		}
-		if !Under(r.Path, p) {
+	}
+	for _, rule := range s.Rules {
+		r := folder.Applicable(rule, p)
+		if r.Allow|r.Deny == 0 {
 			continue
-		}
-		if r.SelfOnly && p != r.Path {
-			// Keep inherited denials. Do not display an out-of-scope allow
-			// as a match when explaining the effective permissions.
-			r.Allow = 0
-			if r.Deny == 0 {
-				continue
-			}
 		}
 		if r.Subject == "*" || (r.Subject == "user:"+who || strings.HasPrefix(r.Subject, "group:") && slices.Contains(u.Groups, r.Subject[6:])) {
 			if why != nil {
@@ -459,8 +441,8 @@ func (s *State) Can(who, p string, need Access) bool {
 		}
 		root = g.Root
 	}
-	if strings.HasPrefix(who, "plugin:") {
-		// applicationRights already checks scope and every parent up to /
+	if strings.HasPrefix(who, "tool:") {
+		// toolRights already checks scope and every parent up to /
 		// through the owner's personal view. Do not repeat that walk at
 		// each depth for every member of a large scan.
 		return true
@@ -476,6 +458,11 @@ func (s *State) Can(who, p string, need Access) bool {
 
 // Block namespace changes that would strand rules or redirect a grant.
 func (s *State) Pinned(p string) bool {
+	for dir := range s.Folders {
+		if Under(p, dir) {
+			return true
+		}
+	}
 	if s.ShareUnder(p) {
 		return true
 	}
@@ -495,11 +482,6 @@ func (s *State) Pinned(p string) bool {
 	}
 	for _, r := range s.Rules {
 		if Under(p, r.Path) {
-			return true
-		}
-	}
-	for _, g := range s.Plugins {
-		if Under(p, g.Source) || g.Output != "" && Under(p, g.Output) || slices.ContainsFunc(g.Exclude, func(ex string) bool { return Under(p, ex) }) {
 			return true
 		}
 	}

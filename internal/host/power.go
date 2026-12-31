@@ -27,10 +27,16 @@ func (m *Machine) power(ctx context.Context, req Request) error {
 		return err
 	}
 	defer m.storageOps.leave()
-	if !m.vmMu.TryLock() {
+	// An install can still be committing or rolling back after its HTTP
+	// client disconnected and the Web write lock was released.
+	if !m.addonMu.TryRLock() {
+		return errors.New("请等待附加组件操作完成")
+	}
+	defer m.addonMu.RUnlock()
+	if !m.vmMu.TryRLock() {
 		return errors.New("虚拟机操作正在进行")
 	}
-	defer m.vmMu.Unlock()
+	defer m.vmMu.RUnlock()
 	running, e := m.virsh(ctx, "list", "--name")
 	if e != nil {
 		return errors.New("无法核对虚拟机状态，请先检查 libvirt")

@@ -1,6 +1,5 @@
-import {prompts,formTabs,formNav,$,$$,state,demo,api,hostInfo,hostAction,icon,tile,esc,action,tool,badge,pill,hint,empty,field,select,check,pre,bytes,date,fmt,ago,openApp,notice,attempt,copyText,defaultDir,join,parent,paths,localDownload} from './core.js'
+import {prompts,$,demo,api,hostInfo,hostAction,tile,esc,action,tool,badge,pill,hint,empty,field,check,pre,bytes,date,openApp,notice,attempt,localDownload} from './core.js'
 import {sync} from './overview.js'
-import {pathField,bindPaths,picker} from './files.js'
 const {dialog,view}=prompts('plugins')
 export {storage} from './storage.js'
 
@@ -44,7 +43,7 @@ const pluginInfo={
  dedup:['重复文件检查','copy','对比非空文件的 SHA-256，标记多余副本。不会自动删除。','浏览与读取'],
  verify:['完整性校验','shield','对照固定基线，持续标记文件新增、变化与缺失。','浏览与读取']
 }
-const health={disabled:'已停用',waiting:'等待进程',running:'正在扫描',idle:'服务就绪',error:'运行异常'}
+const health={unavailable:'目录不可用',waiting:'等待扫描',running:'正在扫描',idle:'就绪',error:'运行异常'}
 async function report(id,reload){
  const rep=await api('report?id='+id)
  const entries=rep.items||[],verify=id==='verify'
@@ -94,96 +93,42 @@ async function report(id,reload){
 function appTabs(rows,selected){
  return `<div class="tabs tool-tabs">${rows.map(p=>`<button type="button" class="${p.id===selected?'active':''}" data-act="toolTab" data-tool="${p.id}" aria-pressed="${p.id===selected}">${pluginInfo[p.id][0]}</button>`).join('')}</div>`
 }
-const grantPost=(p,action,grant)=>api('plugins',{action,id:p.id,token:p.token,grant})
-const grantRow=(name,value)=>`<div class="net-row"><span>${esc(name)}</span><strong class="selectable">${esc(value)}</strong></div>`
-function card(p,controls){
- const [name,glyph,desc,rights]=pluginInfo[p.id],g=p.grant
- return `<article class="card stack plugin-card" data-id="${p.id}">
-  <div class="line"><span class="mini-icon">${icon(glyph,21)}</span><div class="grow">
-   <div class="line wrap"><h3>${name}</h3>${p.installed?pill(health[p.status],p.status==='disabled'?'gray':p.status==='error'?'red':p.status==='waiting'?'orange':'green'):badge('未配置','gray')}</div><p>${desc}</p>
-  </div></div>
-  <div class="chips">${badge(rights)}${badge('无设备访问','gray')}${badge('无外网','gray')}${g.output?badge('只新增报告','green'):''}</div>
-  ${p.installed?grantRow('授权用户',g.user+' · 我的文件')+grantRow('输入目录',g.source)+
-   (g.exclude?.length?`<details><summary>排除目录 · ${g.exclude.length}</summary>${g.exclude.map(x=>`<p class="selectable">${esc(x)}</p>`).join('')}</details>`:'')+
-   grantRow('新建报告',g.output||'仅控制台')+grantRow('扫描周期',g.interval?g.interval+' 分钟':'启动时扫描一次，之后手动触发'):''}
-  ${p.error?hint(p.error,'warning'):''}
-  <div class="toolbar wrap">${controls}</div>
- </article>`
-}
-async function editGrant(w,p,users){
- const g=p.grant,[name,,,permission]=pluginInfo[p.id]
- const choices=Object.fromEntries(users.filter(x=>!x.disabled).map(x=>[x.name,x.name+' · '+x.home]))
- const user=Object.hasOwn(choices,g.user)?g.user:state.me.user
- const home=u=>users.find(x=>x.name===u)?.home||'/'
- const same=g.user===user
- const body=`${formNav({scope:'目录授权',exclude:'排除目录',schedule:'运行设置'})}
- <div class="stack" data-fields="scope">
-  ${select('授权用户 · 按“我的文件”计算权限','user',choices,user,'required')}
-  ${pathField('输入目录 · '+permission,'source',same?g.source:home(user))}
-  ${pathField('报告目录（可选，只允许新建）','output',same?g.output:'','dir',false)}
-  ${hint('可选目录随用户切换，管理员的全盘访问权不会传给应用。输出目录须与输入目录分开。')}
- </div>
- <div class="stack" data-fields="exclude">
-  <div class="space-between wrap"><strong>跳过以下子目录</strong>${action('选择子目录','exclude-add','plus','compact')}</div>
-  <label class="field"><textarea name="exclude" spellcheck="false" rows="5" placeholder="每行一个完整子目录路径，最多 32 项">${esc(same?(g.exclude||[]).join('\n'):'')}</textarea></label>
-  ${hint('应用不会收到排除目录及其中的文件。更改输入目录后请重新核对。')}
- </div>
- <div class="stack" data-fields="schedule">
-  ${field('运行间隔（分钟）','interval',g.interval||0,'number','min="0" max="10080" required')}
-  <small>0 表示启动时扫描一次，之后手动触发。定时扫描间隔为 5 至 10080 分钟。每次最多 5000 项，内容读取最多 64 GiB。</small>
- </div>
- ${check('保存后启用服务','enabled',p.installed?g.enabled:true)}
- ${p.installed?hint('重新授权将清除上次控制台报告'+(p.id==='verify'?'并重建校验基线':'')+'。已保存到目录的报告保留。','warning'):''}`
- return w.dialog('应用权限 · '+name,body,{ok:'保存授权',wide:true,className:'grant-editor',ready:form=>{
-  const f=form.elements
-  formTabs(form,'scope')
-  const directory=key=>{
-   const who=f.user.value
-   const entries=(path,cursor='')=>api('application-directories?'+new URLSearchParams({user:who,path,cursor}))
-   return {entries,title:who+' · 可见目录',need:key==='output'?5:key==='source'&&p.id!=='index'?3:1}
-  }
-  bindPaths(form,{directory})
-  f.user.onchange=()=>{f.source.value=home(f.user.value);f.output.value='';f.exclude.value=''}
-  $('[data-act=exclude-add]',form).onclick=()=>attempt(async()=>{
-   const path=await picker('dir',f.source.value,directory('exclude'))
-   if(!path)return
-   const list=f.exclude.value.split('\n').filter(Boolean)
-   if(!list.includes(path))list.push(path)
-   f.exclude.value=list.join('\n')
-  })
- },submit:x=>{
-  if(+x.interval>0&&+x.interval<5)throw Error('定时扫描间隔至少 5 分钟')
-  const grant={user:x.user,source:x.source,output:x.output,exclude:x.exclude.split('\n').filter(Boolean),enabled:!!x.enabled,interval:Number(x.interval)}
-  return grantPost(p,'save',grant)
- }})
-}
-async function toolPanel(w,params={},permissions=false){
- let list=[],focused='index',seq=0,signature=''
+export async function plugins(w,params={}){
+ let list=[],focused='index',signature='',busy=false,seq=0
+ const send=(p,action,extra={})=>api('plugins',{action,id:p.id,token:p.token,...extra})
  const draw=()=>{
-  if(!list.length)return
-  const p=list.find(v=>v.id===focused)||list[0],g=p.grant
-  const controls=permissions?
-    action(p.installed?'修改授权':'配置权限','save','shield','compact primary')+
-     (p.installed?action('撤销授权','remove','trash','danger compact'):'')+action('打开存储工具','tools','plugins','compact'):
-    (g.enabled?action('立即运行','run','play','compact primary',p.status==='running'?'disabled':''):'')+
-     (p.installed?action(g.enabled?'停用':'启用',g.enabled?'stop':'start','','compact'):'')+
-     action('应用权限','access','shield','compact')
-  const description=permissions?'按用户授予指定目录的最小权限。停用用户或移除必要授权将中止关联任务。':'各工具在独立的服务账户和系统沙箱内运行。'
-  const footer=permissions?
-   hint('SMB、NFS、FTP、WebDAV、DLNA 等全局共享在系统设置中单独管理。'):
-   `<div class="card space-between wrap"><div class="stack-info"><strong>最近扫描</strong><small>${p.last?date(p.last.time):'暂无当前授权下的报告'}</small></div>
-    <div class="toolbar">${p.last?.alerts&&!p.last.accepted?badge(p.last.alerts+' 项需关注','orange'):''}${p.last?action('报告 · '+p.last.count+' 项','report','log','compact'):''}</div></div>`
-  w.html(`<div class="page">
-   ${title(permissions?'应用权限':'存储工具',description,permissions?action('用户管理','users','users','compact'):'')}
-   ${appTabs(list,p.id)}${card(p,controls)}${footer}
-  </div>`)
+  const p=list.find(r=>r.id===focused)
+  if(!p)return
+  const [name,glyph,desc]=pluginInfo[p.id],pending=['running','waiting'].includes(p.status),r=p.last
+  const canRun=!p.blocked&&p.status!=='unavailable'
+  const schedule=p.interval?'每 '+p.interval+' 分钟':'手动'
+  const controls=(pending?action('停止本次','stop','stop','danger compact'):canRun?action('立即扫描','run','play','primary compact'):'')+
+   (r?action('查看报告','report','list','compact'):'')+
+   (canRun||p.interval?action('扫描计划','schedule','clock','compact'):'')+
+   (pending||!(r||p.interval||p.error&&p.status==='error')?'':tool('trash','清除本工具的个人记录','clear'))
+  w.html(`<div class="page storage-tools">
+    ${title('存储工具','仅处理个人目录内可浏览且可读取的文件。报告和扫描计划仅本人可用。')}
+    ${appTabs(list,p.id)}
+    <article class="card stack plugin-card" data-id="${p.id}">
+     <div class="space-between wrap"><div class="line">${tile('plugins',40)}<div class="stack-info"><h3>${name}</h3><small>${desc}</small></div></div>
+     ${pill(health[p.status],p.status==='error'?'red':pending?'orange':canRun?'green':'gray')}</div>
+     <div class="net-row"><span>个人目录</span>${p.home?`<button class="link selectable" data-act="home">${esc(p.home)}</button>`:'未配置'}</div>
+     <div class="net-row"><span>扫描计划</span><b>${schedule}${p.next?' · '+date(p.next):''}</b></div>
+     ${p.error?hint(p.error,'warning'):''}
+     ${r?pair([['文件',r.count],['总大小',bytes(r.bytes)],[r.alerts&&!r.accepted?'需关注':'未处理',r.accepted?0:r.alerts]])+
+        `<small>上次扫描 · ${date(r.time)}${r.accepted?' · 已采纳基线':''}</small>`:''}
+     <div class="toolbar wrap">${controls}</div>
+    </article>
+    ${p.id==='verify'?hint('首次扫描保存校验基线。后续报告与它比较，只有手动确认才会替换基线。'):''}
+    <small>每次最多 5000 个文件和目录。重复文件检查及完整性校验单次最多读取 64 GiB。</small>
+   </div>`)
  }
  async function load(force=false){
-  const n=++seq,data=await api('plugins',undefined,{background:true})
-  if(n!==seq||w.closed)return
-  const s=JSON.stringify(data)
-  if(!force&&s===signature&&$('.plugin-card',w.body))return
-  list=data;signature=s;draw()
+  const ticket=++seq
+  const result=await api('plugins',undefined,{background:true})
+  if(ticket!==seq||w.closed)return
+  const raw=JSON.stringify(result)
+  if(force||signature!==raw||!$('.plugin-card',w.body)){signature=raw;list=result;draw()}
  }
  w.refresh=()=>load(true)
  w.navigate=async({id}={})=>{
@@ -191,37 +136,31 @@ async function toolPanel(w,params={},permissions=false){
   await load(true)
  }
  w.act=async(act,b)=>{
+  if(busy)return
   if(act==='toolTab'){focused=b.dataset.tool;draw();return}
-  if(act==='users')return openApp('policy')
-  if(act==='access')return openApp('appaccess',{id:focused})
-  if(act==='tools')return openApp('plugins',{id:focused})
   const p=list.find(v=>v.id===focused)
   if(!p)return
-  const name=pluginInfo[p.id][0],g=p.grant
+  if(act==='home')return openApp('files',{path:p.home})
   if(act==='report')return report(p.id,load)
-  let ok
-  if(act==='run')ok=await grantPost(p,'run')
-  else if(act==='save'){
-   const policy=await api('policy')
-   if(w.closed||focused!==p.id)return
-   ok=await editGrant(w,p,policy.users)
-  }else if(['remove','start','stop'].includes(act)){
-   const remove=act==='remove'
-   ok=await w.dialog((remove?'撤销授权':act==='start'?'启用':'停用')+' · '+name,
-    hint(remove?'将停止任务并移除控制台报告和校验基线。已写入目录的报告会保留。':'授权用户 '+g.user+' · 输入范围 '+g.source,remove?'warning':'info'),
-    {danger:remove,ok:'确认',submit:()=>grantPost(p,act)})
-  }
-  if(ok){
-   notice(act==='run'?'任务已提交':'应用设置已生效')
-   await load(true)
-   const other=state.windows.get(permissions?'plugins':'appaccess')
-   if(other&&!other.layers.length)await other.refresh()
+  busy=true
+  try{
+   let ok
+   if(act==='run'||act==='stop')ok=await send(p,act)
+   else if(act==='schedule'){
+    ok=await w.dialog('扫描计划 · '+pluginInfo[p.id][0],
+      field('间隔分钟数','interval',p.interval,'number','min="0" max="10080" required')+
+      hint('0 仅手动运行，自动扫描间隔为 5 至 10080 分钟。停止本次任务不影响以后自动运行。'),
+      {ok:'保存计划',submit:x=>send(p,'schedule',{interval:Number(x.interval)})})
+   }else if(act==='clear'){
+    ok=await w.dialog('清除个人扫描记录',hint('仅清除本人的“'+pluginInfo[p.id][0]+'”报告、计划及相关基线。个人文件会保留。','warning')+
+      check('确认清除上述记录','review',false,'yes','required'),{danger:true,ok:'清除记录',submit:()=>send(p,'clear',{confirm:'CLEAR'})})
+   }
+   if(ok)notice(({run:'已加入个人扫描队列',stop:'已停止本次任务',clear:'个人记录已清除'})[act]||'已保存扫描计划')
+  }finally{
+   busy=false
+   if(!w.closed)await load(true)
   }
  }
- w.repeat(()=>!w.layers.length?load():undefined,4000)
+ w.repeat(()=>!busy&&!w.layers.length?load():undefined,3500)
  await w.navigate(params)
 }
-function plugins(w,params){return toolPanel(w,params)}
-function appAccess(w,params){return toolPanel(w,params,true)}
-
-export {plugins,appAccess}

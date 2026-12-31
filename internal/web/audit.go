@@ -197,7 +197,7 @@ func (a *audit) logbook(who string, admin, system bool) []Event {
 		if system && !ev.System && ev.OK {
 			kind, _, _ := strings.Cut(ev.Action, " · ")
 			switch kind {
-			case "主机", "系统", "安装虚拟机", "网页端口", "网络诊断", "远程访问", "插件扫描", "设置 DLNA", "停用 DLNA", "共享协议", "SFTP 授权", "登录自动封禁",
+			case "主机", "系统", "安装虚拟机", "网页端口", "网络诊断", "远程访问", "AutoTask", "存储工具扫描", "存储工具", "权限", "设置 DLNA", "停用 DLNA", "共享协议", "SFTP 授权", "登录自动封禁",
 				"WebDAV PUT", "WebDAV MKCOL", "WebDAV MOVE", "WebDAV COPY", "WebDAV DELETE", "SFTP 新增文件", "SFTP 新建目录", "SFTP 登录":
 			default:
 				continue

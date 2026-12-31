@@ -81,10 +81,11 @@ function interfaces(d){
   return `<div class="card stack net-device">
    <div class="space-between wrap"><div class="line"><span class="mini-icon">${icon(item.wireless?'wifi':'network',22)}</span><div class="stack-info"><b>${esc(item.name)}</b><small>${esc([item.driver,item.mac].filter(Boolean).join(' · '))}</small></div></div>
     <div class="line wrap">${pill(item.up?(item.speed?item.speed+' Mbps':'已连接'):'未连接',item.up?'green':'gray')}${item.blocked?'':action('配置网卡','link-edit','settings','compact',`data-index="${i}" ${t?'disabled':''}`)}</div></div>
-   ${line(methods[c.mode]||'当前地址',(item.addresses||[]).join(' · ')||'未分配')}
+   ${line(item.spare?'待启用':methods[c.mode]||'当前地址',(item.addresses||[]).join(' · ')||'未分配')}
    ${line('网关',item.gateway||'未设置')}
    ${line('MTU 与优先级',item.mtu+' · '+(c.metric||'自动'))}
    ${c.dns?.length?line('网卡 DNS',c.dns.join(' · ')):''}
+   ${item.spare?hint('安装时未选择此网口。配置后可与主网卡同时使用。'):''}
    ${item.blocked?`<small>${esc(item.blocked)}</small>`:''}</div>`
  }).join('')||hint('没有可显示的网卡。'))
 }
@@ -93,6 +94,7 @@ async function linkAction(w,d,act,i){
  if(act==='link-edit'&&!t&&item&&!item.blocked){
   const c=item.config
   return w.dialog('网卡配置 · '+item.name,
+   (item.spare?hint('建议使用独立网段。仅连接存储网络时选择静态地址，网关留空。DHCP 默认使用较低的路由优先级。'):'')+
    select('地址分配','mode',methods,c.mode)+
    `<div class="grid2 link-static">${field('IPv4 与前缀长度','address',c.address||'','text','placeholder="192.168.1.20/24" maxlength="18"')}${field('默认网关（可选）','gateway',c.gateway||'','text','placeholder="192.168.1.1" maxlength="15"')}</div>`+
    `<div class="grid2">${field('路由优先级 · 越小越优先','metric',c.metric||'','number','min="0" max="65535" placeholder="自动"')}${field('MTU','mtu',c.mtu||'','number','min="1280" max="9216" placeholder="自动"')}</div>`+

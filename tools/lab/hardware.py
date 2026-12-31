@@ -1,5 +1,6 @@
 """Exercise the VM API against libvirt inside the disposable QEMU guest."""
 import hashlib
+import secrets
 
 
 def test(g, require, wait_for):
@@ -48,6 +49,21 @@ def test(g, require, wait_for):
 
     running = wait_for(lambda: current("running"), "guest start")
     control("configure", 400, hardware=running)
+    # A paused domain also owns its disks. Exercise the real agent's guard,
+    # including removal of the browser watch when the reboot was refused.
+    g.sudo("virsh suspend zslmnas-trial")
+    wait_for(lambda: current("paused"), "guest paused")
+    ticket = secrets.token_hex(24)
+    for request in (dict(action="reboot", confirm="REBOOT", watch=ticket),
+                    dict(action="poweroff", confirm="POWEROFF")):
+        result = g.api("power", request, 400)
+        require("关闭所有运行中或暂停的虚拟机" in result.get("error", ""), "wrong power rejection")
+        paused = current("paused")
+        require(paused and paused["uuid"] == running["uuid"], "paused guest changed")
+        g.api("reboot-status", expected=404, watch=ticket)
+    g.sudo("virsh resume zslmnas-trial")
+    wait_for(lambda: current("running"), "guest resumed")
+    print("PASS  paused guest blocks reboot and shutdown, watch cleared, original guest resumed")
     control("destroy")
     v = wait_for(lambda: current("shut off"), "guest off")
     require(v["disks"][0]["format"] == "raw" and v["revision"] == 1, "defaults")

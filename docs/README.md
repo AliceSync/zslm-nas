@@ -5,7 +5,7 @@
 | 下载、制作 U 盘、PVE 虚拟机、选盘、配网、初始化和卸载 | [安装指南](INSTALL.md) |
 | 桌面、个人目录、配额、文件和虚拟机 | [用户手册](USER-GUIDE.md) |
 | 验证码、自动封禁和 IP 访问规则 | [登录防护](USER-GUIDE.md#登录防护) |
-| 墙纸、窗口外观和主题导入导出 | [桌面外观](USER-GUIDE.md#保存和分享外观) |
+| 夜间模式、栏色、图标主题和导入导出 | [桌面外观](USER-GUIDE.md#保存和分享外观) |
 | 共享目录、设备与独立凭据 | [WebDAV、SMB、NFS、FTP、SFTP 与 DLNA](SHARING.md) |
 | 维护记录、用户和系统日志 | [日志中心](USER-GUIDE.md#日志中心) |
 | 选盘、RAID、健康检查和休眠 | [存储管理](USER-GUIDE.md#存储管理) |
@@ -14,7 +14,10 @@
 | 虚拟机、虚拟磁盘、DHCP、网桥和端口映射 | [虚拟机](USER-GUIDE.md#通过网页安装虚拟机) |
 | 网卡、代理、DNS、DoH、静态映射与回滚 | [网络设置](NETWORK.md) |
 | 同步状态、取消与分块续传 | [文件管理](USER-GUIDE.md#文件管理和回收站) |
-| 应用目录授权、索引、重复检查和完整性校验 | [存储工具](USER-GUIDE.md#存储工具) |
+| 桌面、Dock 和文件夹快捷方式 | [整理图标](USER-GUIDE.md#整理桌面和-dock) |
+| 目录归属、继承、用户和用户组 | [编辑目录权限](USER-GUIDE.md#编辑目录权限) |
+| 选择版本、在线或离线安装、备份与复核 | [AutoTask 附加组件](AUTOTASK.md) |
+| 个人文件索引、重复检查和完整性校验 | [存储工具](USER-GUIDE.md#存储工具) |
 | SSH 与网页放行、来源和端口规则 | [入站防火墙](NETWORK.md#入站防火墙) |
 | 供电监测与自动关机 | [UPS 不间断电源](SYSTEM.md#ups-不间断电源) |
 | SSH、系统更新和驱动 | [系统设置](SYSTEM.md) |
@@ -28,4 +31,4 @@
 | 桌面与服务端的数据接口 | [HTTP API](API.md) |
 | 已验证的配置和未覆盖的情形 | [验证记录](VALIDATION.md) |
 
-[开发验收清单](PLAN-0.8.md) · [项目首页](../README.md) · [贡献指南](../CONTRIBUTING.md) · [安全报告](../SECURITY.md)
+[开发验收清单](PLAN-0.9.md) · [项目首页](../README.md) · [贡献指南](../CONTRIBUTING.md) · [安全报告](../SECURITY.md)

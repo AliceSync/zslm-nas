@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/AliceSync/zslm-nas/internal/model"
 	"github.com/AliceSync/zslm-nas/internal/netcfg"
 	"github.com/AliceSync/zslm-nas/internal/notify"
 )
@@ -112,6 +113,18 @@ func (s *Server) notifications(w http.ResponseWriter, r *http.Request, a session
 	return success, err
 }
 
+func storageToolName(id string) string {
+	switch id {
+	case "verify":
+		return "完整性校验"
+	case "dedup":
+		return "重复文件检查"
+	case "index":
+		return "文件索引"
+	}
+	return ""
+}
+
 // Only stable, system-authored text is forwarded. Do not propagate user file
 // names, URLs, commands, app-provided content, or secrets to push services.
 func (s *Server) event(v Event) {
@@ -187,13 +200,25 @@ func (s *Server) event(v Event) {
 		ev.User, ev.Category, ev.App, ev.Tab, ev.Title = "", "service", "shares", protocol, label+" · "+change
 	case "SFTP 授权":
 		ev.Category, ev.App, ev.Tab, ev.Title = "service", "shares", "sftp", "SFTP 授权变更"
-	case "应用商店", "存储工具扫描", "存储工具", "应用权限", "定时应用":
-		ev.Category, ev.App, ev.Title = "app", "market", name
-		if name == "应用权限" {
-			ev.App = "appaccess"
-		} else if name == "存储工具" || name == "存储工具扫描" {
-			ev.App = "plugins"
+	case "存储工具扫描":
+		label := storageToolName(op)
+		if label == "" || !model.Name(v.User) {
+			return
 		}
+		ev.App, ev.Tab, ev.Category, ev.Title = "plugins", op, "app", label+"已完成"
+		if !v.OK {
+			ev.Title = label + "失败"
+		}
+		ev.Detail = "请在存储工具中查看个人报告。"
+	case "AutoTask":
+		if op != "安装" && op != "启动" && op != "停止" && op != "卸载" {
+			return
+		}
+		ev.User, ev.Category, ev.App, ev.Tab = "", "service", "system", "addons"
+		ev.Title = "AutoTask · " + op
+		ev.Detail = "可在系统设置的附加组件中查看状态和日志。"
+	case "应用商店", "应用权限", "定时应用":
+		ev.Category, ev.App, ev.Title = "app", "market", name
 		if name != "定时应用" {
 			ev.User = ""
 		} else {
@@ -303,8 +328,8 @@ func (s *Server) watchAlerts(ctx context.Context) {
 				break
 			}
 			var rows []notify.Event
-			for _, a := range s.notices(ctx, volumes) {
-				cat := map[string]string{"storage": "storage", "files": "storage", "system": "update", "events": "update", "settings": "security", "plugins": "app", "appaccess": "app", "market": "app", "shares": "service"}[a.App]
+			for _, a := range s.notices(ctx, volumes, "") {
+				cat := map[string]string{"storage": "storage", "files": "storage", "system": "update", "events": "update", "settings": "security", "plugins": "app", "market": "app", "shares": "service"}[a.App]
 				if cat == "" || a.Tab == "ups" {
 					cat = "system"
 				}

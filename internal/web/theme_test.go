@@ -32,6 +32,10 @@ func TestPersonalThemePreviewAndRestore(t *testing.T) {
 	cfg := get(other)
 	cfg.Wallpaper = "custom"
 	cfg.Name = "清晨"
+	cfg.Mode = "dark"
+	cfg.Taskbar = "#fefefe"
+	cfg.Titlebar = "#102a49"
+	cfg.Icons = "line"
 	var buf bytes.Buffer
 	raster := image.NewRGBA(image.Rect(0, 0, 42, 14))
 	raster.Set(0, 0, color.White)
@@ -45,7 +49,7 @@ func TestPersonalThemePreviewAndRestore(t *testing.T) {
 	}
 	other.call(403, "PUT", path, cfg, "X-CSRF-Token", "no")
 	other.call(200, "PUT", path, cleaned)
-	if get(other).Name != cfg.Name || get(owner).Name == cfg.Name {
+	if got := get(other); got.Name != cfg.Name || get(owner).Name == cfg.Name || got.Mode != "dark" || got.Icons != "line" || got.Taskbar != cfg.Taskbar || got.Titlebar != cfg.Titlebar || get(owner).Mode != "system" {
 		t.Fatal("theme scope")
 	}
 	first := get(other)
@@ -69,6 +73,10 @@ func TestThemeInputRestrictions(t *testing.T) {
 	cfg := defaultTheme()
 	for _, bad := range []func(*theme){
 		func(c *theme) { c.Version++ },
+		func(c *theme) { c.Mode = "midnight" },
+		func(c *theme) { c.Taskbar = "var(--x)" },
+		func(c *theme) { c.Titlebar = "#11223344" },
+		func(c *theme) { c.Icons = "https://example.invalid" },
 		func(c *theme) { c.Accent = "#335577;url(https://example.invalid)" },
 		func(c *theme) { c.Wallpaper = "https://example.invalid" },
 		func(c *theme) { c.Opacity = 0 },

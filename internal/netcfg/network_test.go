@@ -400,3 +400,53 @@ func TestUpdateProbeSeparatesDNSProxyAndTLS(t *testing.T) {
 		t.Fatal("TLS rejection was not distinguished from connection failure")
 	}
 }
+
+func TestPinnedReleaseProxyResolution(t *testing.T) {
+	var calls atomic.Int32
+	got := make(chan string, 4)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method != "CONNECT" {
+			t.Error(r.Method)
+		}
+		got <- r.Host
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer proxy.Close()
+	for _, p := range []Profile{
+		{GitHubProxyDNS: true},
+		{GitHubProxyDNS: true, Proxy: proxy.URL, DNS: "manual", Resolvers: []string{"192.0.2.1"}},
+	} {
+		if _, e := p.Normalized(); e == nil {
+			t.Fatal("accepted conflicting profile")
+		}
+	}
+	p := profile(t, Profile{Proxy: proxy.URL, Required: true, GitHubProxyDNS: true, Hosts: map[string][]string{
+		"github.com": {"93.184.216.34"}, "objects.githubusercontent.com": {"127.0.0.1"},
+	}})
+	for _, s := range []struct{ endpoint, want string }{
+		{"api.github.com:443", "api.github.com:443"},
+		{"github.com:443", "93.184.216.34:443"},
+		{"release-assets.githubusercontent.com:443", "release-assets.githubusercontent.com:443"},
+	} {
+		if _, e := p.DialRelease(t.Context(), s.endpoint); e != ErrConnect {
+			t.Fatal("proxy failure not propagated", e)
+		}
+		select {
+		case target := <-got:
+			if target != s.want {
+				t.Error(target)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("no proxy call")
+		}
+	}
+	for _, v := range []string{"api.github.com:8443", "github.com.evil.invalid:443", "objects.githubusercontent.com:443", "127.0.0.1:443"} {
+		if _, e := p.DialRelease(t.Context(), v); e != ErrPolicy {
+			t.Fatal(v, e)
+		}
+	}
+	if calls.Load() != 3 {
+		t.Fatal("unexpected resolution", calls.Load())
+	}
+}

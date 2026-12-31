@@ -170,6 +170,12 @@ func TestNotificationRoutesAndRedaction(t *testing.T) {
 		{"远程访问 · connect", "network", "system", "远程访问", true},
 		{"文件 · trash", "file", "trash", "回收站", false},
 		{"文件 · restore", "file", "files", "还原", false},
+		{"存储工具扫描 · dedup", "app", "plugins", "重复文件检查已完成", false},
+		{"存储工具扫描 · verify", "app", "plugins", "完整性校验已完成", false},
+		{"AutoTask · 安装", "service", "system", "AutoTask", true},
+		{"AutoTask · 启动", "service", "system", "AutoTask", true},
+		{"AutoTask · 停止", "service", "system", "AutoTask", true},
+		{"AutoTask · 卸载", "service", "system", "AutoTask", true},
 		{"上传文件", "file", "files", "上传完成", false},
 		{"下载 · complete", "download", "downloads", "下载完成", false},
 	} {
@@ -182,11 +188,21 @@ func TestNotificationRoutesAndRedaction(t *testing.T) {
 		if r.Category != tc.category || r.App != tc.app || !strings.Contains(r.Title, tc.title) || (r.User == "") != tc.admin || strings.Contains(r.Title+r.Detail, "private-") {
 			t.Fatal(tc.action, r)
 		}
+		if tc.app == "plugins" && !strings.HasSuffix(tc.action, " · "+r.Tab) || strings.HasPrefix(tc.action, "AutoTask") && r.Tab != "addons" {
+			t.Fatal("notification destination", tc, r)
+		}
 		if tc.action == "系统 · package-apply" && !strings.Contains(r.Detail, "已提交") {
 			t.Fatal("queued work must not be reported as finished")
 		}
 	}
-	s.event(Event{Action: "文件 · private-input", User: "tester", OK: true})
+	previous, _ := s.inbox.Inbox("tester", true, 1)
+	for _, action := range []string{"文件 · private-input", "AutoTask · 面板操作", "存储工具扫描 · private-input"} {
+		s.event(Event{Action: action, User: "tester", Target: "private-secret", OK: true})
+	}
+	current, _ := s.inbox.Inbox("tester", true, 1)
+	if len(current) != 1 || current[0].ID != previous[0].ID {
+		t.Fatal("unexpected notification", current)
+	}
 	rows, _ := s.inbox.Inbox("tester", false, 20)
 	for _, r := range rows {
 		if r.User != "tester" || strings.Contains(r.Title+r.Detail, "private-") {

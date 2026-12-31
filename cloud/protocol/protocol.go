@@ -25,7 +25,7 @@ import (
 )
 
 const (
-	Version    = "1.1.0"
+	Version    = "1.1.1"
 	Marker     = "zslm-nas-link/1"
 	Control    = "/v1/connect"
 	Channel    = "/v1/channel"

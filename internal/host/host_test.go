@@ -7,11 +7,13 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -299,5 +301,51 @@ func TestLastResortMountRefused(t *testing.T) {
 	a.State = "inactive"
 	if e := mountCandidate(v, a); e == nil {
 		t.Fatal("inactive accepted")
+	}
+}
+
+func TestPowerLostAcknowledgement(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "host.sock")
+	c := NewClient(sock)
+	req := Request{Op: "power", Action: "reboot", Confirm: "REBOOT"}
+	if _, err := c.Do(t.Context(), req); !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrPowerUnconfirmed) {
+		t.Fatal("failed to connect is a definite pre-dispatch error", err)
+	}
+	var commands atomic.Int32
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer r.Body.Close()
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			t.Error(err)
+			return
+		}
+		switch commands.Add(1) {
+		case 1:
+			http.Error(w, "maintenance running", 400)
+		case 2:
+			panic(http.ErrAbortHandler)
+		case 3:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte("{"))
+		default:
+			t.Error("unexpected automatic retry")
+			http.Error(w, "unexpected request", 500)
+		}
+	})
+	server, l, err := local.Listen(sock, -1, 0600, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go server.Serve(l)
+	defer server.Close()
+	if _, err = c.Do(t.Context(), req); err == nil || err.Error() != "maintenance running" {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err = c.Do(t.Context(), req); !errors.Is(err, ErrPowerUnconfirmed) {
+			t.Fatal("lost reply", err)
+		}
+	}
+	if commands.Load() != 3 {
+		t.Fatal("command count", commands.Load())
 	}
 }

@@ -1,12 +1,13 @@
 import {$,api,icon,openApp,esc,fmt,bytes,date,ago,state,admin,demo,humanPath,action,empty,pill,tool,attempt,closePopup} from './core.js'
 
+import {observePins} from './shortcuts.js'
 const pad=n=>String(n).padStart(2,'0')
 const upTime=t=>`${Math.floor(t/86400)} 天 ${pad(Math.floor(t%86400/3600))} 小时 ${pad(Math.floor(t%3600/60))} 分`
 const rate=n=>n>=1048576?[fmt(n/1048576),'MiB/s']:n>=1024?[fmt(n/1024),'KiB/s']:[fmt(n),'B/s']
 function gauge(label,percent,color,tip){
   const val=Math.max(0,Math.min(100,Math.round(percent||0)))
   return `<div class="gauge" title="${esc(tip)}"><div><svg viewBox="0 0 80 80" aria-hidden="true">
-    <circle cx="40" cy="40" r="33" stroke="#fff" fill="#ffffff6b" stroke-width="7"/>
+    <circle cx="40" cy="40" r="33" stroke="var(--surface)" fill="var(--translucent)" stroke-width="7"/>
     <circle cx="40" cy="40" r="33" stroke="${color}" stroke-width="7" fill="none" pathLength="100" stroke-dasharray="${val} 100" stroke-linecap="round" transform="rotate(-90 40 40)"/>
   </svg><strong>${val}<small>%</small></strong></div><span>${label}</span></div>`
 }
@@ -47,15 +48,19 @@ function space(v,idx){
 
 export function labelEvent(action){
  const [k,v]=action.split(' · ')
+ if(k==='存储工具扫描'){
+  const label={index:'文件索引',dedup:'重复文件检查',verify:'完整性校验'}[v]
+  if(typeof label==='string')return k+' · '+label
+ }
  if(k==='共享协议'){
   const op={add:'添加授权',update:'修改授权',delete:'撤销授权',disable:'停用',enable:'启用',rotate:'重置密码',retry:'重启服务'}[v]
   if(typeof op==='string')return '共享协议 · '+op
  }
- const labels={discover:'扫描已有池','delete-plan':'预览空池删除','destroy-plan':'预览销毁','disk-settings':'设置休眠','disk-test':'磁盘自检','smart-scan':'扫描磁盘健康','smart-settings':'更改健康计划','pool-maintenance':'维护存储池',quota:'调整个人配额',homePool:'更改默认存储池',adopt:'接管存储池',unmount:'卸载存储池',destroy:'销毁存储池','stop-maintenance':'停止维护','package-plan':'生成软件包计划','package-apply':'安装软件包',check:'检查更新',upgrade:'安装更新',settings:'保存维护计划',driver:'安装驱动',reboot:'重启',poweroff:'关机',mkdir:'新建文件夹',copy:'复制',move:'移动或重命名',trash:'移入回收站',restore:'还原',purge:'永久删除',sha256:'校验文件',plan:'预览存储计划',commit:'创建存储池',delete:'删除存储池',mount:'挂载存储卷',service:'系统服务',vm:'虚拟机操作',addUser:'新建用户',addGroup:'新建用户组',removeGroup:'移除用户组',updateUser:'调整用户',rule:'设置权限',removeRule:'移除规则',resetPassword:'重置密码',clearMFA:'重置二步验证',revokeApps:'撤销 SFTP 设备授权',complete:'已完成',failed:'失败',cancelled:'已取消',save:'保存授权',run:'运行',accept:'采纳新基线',start:'启用',stop:'停用',remove:'移除',password:'更改密码',enableMFA:'启用动态口令',disableMFA:'关闭动态口令',signoutOthers:'撤销其他会话'}
- return v&&labels[v]?k+' · '+labels[v]:action
+ const labels={discover:'扫描已有池','delete-plan':'预览空池删除','destroy-plan':'预览销毁','disk-settings':'设置休眠','disk-test':'磁盘自检','smart-scan':'扫描磁盘健康','smart-settings':'更改健康计划','pool-maintenance':'维护存储池',quota:'调整个人配额',homePool:'更改默认存储池',adopt:'接管存储池',unmount:'卸载存储池',destroy:'销毁存储池','stop-maintenance':'停止维护','package-plan':'生成软件包计划','package-apply':'安装软件包',check:'检查更新',upgrade:'安装更新',settings:'保存维护计划',driver:'安装驱动',reboot:'重启',poweroff:'关机',mkdir:'新建文件夹',copy:'复制',move:'移动或重命名',trash:'移入回收站',restore:'还原',purge:'永久删除',sha256:'校验文件',plan:'预览存储计划',commit:'创建存储池',delete:'删除存储池',mount:'挂载存储卷',service:'系统服务',vm:'虚拟机操作',addUser:'新建用户',addGroup:'新建用户组',removeGroup:'移除用户组',updateUser:'调整用户',rule:'设置权限',removeRule:'移除规则',resetPassword:'重置密码',clearMFA:'重置二步验证',revokeDevices:'撤销 SFTP 设备授权',complete:'已完成',failed:'失败',cancelled:'已取消',save:'保存授权',run:'运行',accept:'采纳新基线',start:'启用',stop:'停用',remove:'移除',password:'更改密码',enableMFA:'启用动态口令',disableMFA:'关闭动态口令',signoutOthers:'撤销其他会话'}
+ return v&&typeof labels[v]==='string'?k+' · '+labels[v]:action
 }
 function eventRow(e){
- const type=!e.ok?'warn':e.action.includes('登录')?'shield':(e.action.includes('应用权限')||e.action.includes('存储工具'))?'plugins':e.action.includes('文件')?'folder':e.action.includes('下载')?'download':'power'
+ const type=!e.ok?'warn':e.action.includes('登录')?'shield':(e.action.includes('AutoTask')||e.action.includes('存储工具'))?'plugins':e.action.includes('文件')?'folder':e.action.includes('下载')?'download':'power'
  return `<div class="activity-row"><span class="mini-icon ${!e.ok?'red':type==='shield'?'mint':''}">${icon(type,15)}</span>
   <span>${esc(labelEvent(e.action))}${e.ok?'':' · 失败'}<small>${esc(e.target||e.user)}</small></span>
   <time title="${esc(date(e.time))}">${ago(e.time)}</time></div>`
@@ -93,7 +98,8 @@ export function showAlerts(){
   if(b.dataset.job)return openApp('events',{tab:'maintenance',job:b.dataset.job})
   if(id==='shares')return admin()?openApp('system',{tab:'shares',protocol:b.dataset.tab||'webdav'}):openApp('settings',{tab:'sftp'})
   if(id==='system')return openApp('system',{tab:b.dataset.tab||'patch'})
-  if(id==='events')return openApp(id,{tab:admin()?'system':'user'})
+  if(id==='plugins')return openApp(id,{id:b.dataset.tab})
+  if(id==='events')return openApp(id,{tab:admin()&&b.dataset.tab!=='user'?'system':'user'})
   openApp(id,id==='settings'?{tab:b.dataset.tab||'account'}:undefined)
  })
  document.addEventListener('pointerdown',e=>{
@@ -218,6 +224,7 @@ export async function sync(background=false){
  pollRunning=true
  try{
   state.overview=await api('overview',undefined,{background})
+  observePins(state.overview.shortcutTag)
   const status=$('#connectivity')
   if(status){status.classList.remove('offline');status.title='已连接 · '+state.overview.host}
   drawDashboard()

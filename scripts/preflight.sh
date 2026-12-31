@@ -44,6 +44,11 @@ for path in /srv /srv/zslm-nas /srv/zslm-nas/local /srv/zslm-nas/local/data /var
         missing "Expected a directory $path"
     fi
 done
+if [ -c /dev/loop-control ] || { command -v modprobe >/dev/null && modprobe -n loop >/dev/null 2>&1; }; then
+    passed 'Loop device support for the optional AutoTask filesystem'
+else
+    advice 'Optional AutoTask needs kernel loop devices and systemd MountImages'
+fi
 [ -x /usr/sbin/smartctl ] && passed 'smartctl present' || advice 'Install smartmontools for SMART'
 [ -x /usr/sbin/sshd ] && passed 'sshd present' || advice 'Web SSH also needs the local OpenSSH server'
 if [ -x /usr/bin/virsh ] && [ -x /usr/bin/qemu-system-x86_64 ] && getent passwd libvirt-qemu >/dev/null; then

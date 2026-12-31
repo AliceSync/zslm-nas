@@ -20,6 +20,8 @@ go version
 
 系统盘保留许可证与[终端排障说明](CONSOLE.md)，可用 `cat /usr/share/doc/zslm-nas/README.Debian` 阅读。完整图文手册随安装包的 `help/` 一起提供。
 
+系统构建只包含附加组件适配器和隔离单元。AutoTask 标准版由管理员选定后单独安装。复核候选版本时使用[离线验证脚本](AUTOTASK.md#复核发行版本)，无需在常规构建中访问该仓库。
+
 ## 独立构建中继
 
 ```sh
@@ -101,7 +103,7 @@ python3 -I tools/debian-mirror.py "$cache" --verify-only --builder --wifi-lab --
 
 ### 独立安装器工具
 
-Debian 13 amd64 构建机上没有系统级 Pillow 和 Noto CJK 时，可用签名缓存解出专用 Python、字体与许可文件。构建机仍需上文的 Go、dpkg、QEMU 和基础命令。目录必须由当前普通账户拥有，权限为 `0700`。不要使用来历不明的工具目录。
+Debian 13 amd64 构建机上没有系统级 Pillow 和 Noto CJK 时，可用签名缓存解出专用 Python、字体与许可文件。字体生成器使用同一份签名缓存里的 Debian 动态加载器与运行库，避免和宿主的 libc 混用。构建机仍需上文的 Go、dpkg、QEMU 和基础命令。目录必须由当前普通账户拥有，权限为 `0700`。不要使用来历不明的工具目录。
 
 在上节缓存有效的联网机器上执行第一条命令，补齐所需软件包。只向离线构建机复制缓存。在离线机核对缓存、解包到新目录后制镜。两台机器相同时使用第一条命令生成的工具目录即可。
 

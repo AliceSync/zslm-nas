@@ -169,6 +169,12 @@ for ((i=1;i<=count;i++)); do
     args+=(-drive "if=none,id=d$i,file=data$i.img,format=raw,discard=unmap"
            -device "$device,drive=d$i,serial=ZSLMNAS-DATA-$i")
 done
+case "${ZSLMNAS_VM_SPARE:-0}" in
+    0) ;;
+    1) args+=(-netdev user,id=spare,net=10.71.0.0/24,restrict=on
+             -device virtio-net-pci,netdev=spare,romfile=,mac=52:54:00:3a:00:02);;
+    *) fail 'invalid spare NIC option';;
+esac
 echo "VM $dir  ·  HTTPS https://127.0.0.1:$port  ·  monitor $dir/qmp.sock"
 # File paths for the monitor and writable disk stay relative to a private
 # directory. No public listeners, bridged adapters, host mounts or passthrough.

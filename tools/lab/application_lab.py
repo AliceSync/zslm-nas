@@ -1,6 +1,5 @@
-"""Personal scope and production worker isolation in a disposable guest."""
+"""Personal scopes and production storage workers in a disposable guest."""
 import copy
-import json
 import secrets
 
 
@@ -9,60 +8,67 @@ def test(g, require, wait_for):
         return g.api("policy", dict(action=action, revision=g.api("policy")["revision"], **fields))
 
     member = copy.copy(g)
-    member.cookie = member.csrf = ""
     member.user, member.password = "labreader", secrets.token_urlsafe(20)
     created = policy("addUser", name=member.user, role="member", newPassword=member.password)
     home = next(u["home"] for u in created["users"] if u["name"] == member.user)
-    require(home == "/local/labreader", "unexpected default home")
-    data, reports = home+"/src", home+"/reports"
-    for path in (data, reports, data+"/skip", data+"/denied"):
+    admin = next(u["home"] for u in created["users"] if u["name"] == g.user)
+    require(home == "/local/labreader" and admin == "/local/"+g.user, "unexpected default home")
+    data = home+"/src"
+    for path in (data, data+"/skip", data+"/denied"):
         g.api("files", dict(action="mkdir", path=path))
     for name in ("one", "two", "skip/private", "denied/protected"):
         g.api("files?path="+data+"/"+name, b"same", (200, 201, 204))
+    for name in ("allowed", "hidden"):
+        g.api("files?path="+admin+"/"+name, b"own", (200, 201, 204))
     policy("rule", rule=dict(subject="user:"+member.user, path=data+"/denied", deny=1))
-    member.csrf = member.api("login", dict(user=member.user, password=member.password))["csrf"]
-    picker = "application-directories?user="+member.user+"&path="
-    for key in ("plugins", "report?id=dedup", picker+home):
-        member.api(key, expected=403)
-    require([item["path"] for item in g.api(picker+data)["items"]] == [data+"/skip"],
-            "application picker exposed a file or private subtree")
-    g.api(picker+"/local/"+g.user, expected=403)
+    policy("rule", rule=dict(subject="user:"+member.user, path=data+"/skip/private", deny=2))
+    policy("rule", rule=dict(subject="user:"+g.user, path=admin+"/hidden", deny=2))
+
+    def login():
+        member.child = g.child
+        member.cookie = member.csrf = ""
+        info = member.api("login", dict(user=member.user, password=member.password))
+        require(info["role"] == "member", "expected a limited account")
+        member.csrf = info["csrf"]
+
+    login()
     g.api("access?user=plugin:index&path=/local", expected=404)
+    g.api("application-directories?user="+member.user+"&path="+home, expected=404)
 
-    def status(tool):
-        return next(row for row in g.api("plugins") if row["id"] == tool)
+    def status(who, tool):
+        return next(row for row in who.api("plugins") if row["id"] == tool)
 
-    def submit(tool, action, expected=200, **fields):
-        return g.api("plugins", dict(id=tool, action=action, token=status(tool)["token"], **fields), expected)
+    def submit(who, tool, action, expected=200, **fields):
+        return who.api("plugins", dict(id=tool, action=action, token=status(who, tool)["token"], **fields), expected)
 
-    def ready(tool):
-        state = status(tool)
+    def ready(who, tool, previous=None):
+        state = status(who, tool)
         require(not state.get("error"), tool+": "+state.get("error", ""))
-        return state.get("last", {}).get("scan")
+        scan = state.get("last", {}).get("scan")
+        return scan if scan != previous else None
 
-    grant = dict(user=member.user, source=data, output=reports, enabled=True, exclude=[data+"/skip"])
-    submit("dedup", "save", 400, grant=dict(grant, user=g.user))
-    submit("verify", "save", 400, grant=dict(grant, output=data))
+    submit(member, "dedup", "run", 400, user=g.user)
+    submit(g, "index", "run", 400, grant=dict(source=home))
     tools = ("index", "dedup", "verify")
     old = {}
     for tool in tools:
-        token = status(tool)["token"]
-        submit(tool, "save", grant=grant)
-        g.api("plugins", dict(id=tool, action="stop", token=token), 400)
-        old[tool] = wait_for(lambda: ready(tool), "first "+tool+" report", 55)
-        report = g.api("report?id="+tool)
-        require(report["count"] == 2 and {row["path"] for row in report["items"]} == {data+"/one", data+"/two"},
-                "read outside the authorized scope")
-        require(all(("sha256" in row) == (tool != "index") for row in report["items"]), "content authority")
-        if tool == "dedup":
-            require(report["alerts"] == 1, "missing duplicate")
-    output = member.api("files?path="+reports)["items"]
-    require(len(output) == 3, "missing scoped output")
-    for obj in output:
-        body = member.api("content?path="+obj["path"], raw=True)
-        require(json.loads(body)["count"] == 2 and b"/skip" not in body and b"/denied" not in body,
-                "hidden input leaked in report")
-
+        require(status(member, tool)["home"] == home and status(g, tool)["home"] == admin, "wrong scope")
+        token = status(member, tool)["token"]
+        submit(member, tool, "run")
+        submit(g, tool, "run")
+        member.api("plugins", dict(id=tool, action="stop", token=token), 400)
+        for who in (member, g):
+            old[who.user, tool] = wait_for(lambda: ready(who, tool), "first "+tool+" report", 70)
+            report = who.api("report?id="+tool)
+            expected = {data+"/one", data+"/two"} if who is member else {admin+"/allowed"}
+            require(report["count"] == len(expected) and {row["path"] for row in report["items"]} == expected,
+                    "scanned an unreadable or foreign path")
+            require(all(("sha256" in row) == (tool != "index") for row in report["items"]), "content authority")
+            if tool == "dedup":
+                require(report["alerts"] == (1 if who is member else 0), "wrong duplicate count")
+        require(old[member.user, tool] != old[g.user, tool], "shared report IDs")
+    require([v["path"] for v in member.api("files?path="+home)["items"]] == [data], "wrote files to home")
+    submit(member, "index", "schedule", interval=60)
     g.sudo(r"""
 for tool in index dedup verify; do
     unit="zslm-nas-plugin@$tool.service"
@@ -76,33 +82,44 @@ for tool in index dedup verify; do
     grep -q '^NoNewPrivs:[[:space:]]*1$' "/proc/$pid/status"
 done
 """)
-    print("OK distinct OS accounts, private network namespaces, confined roots and scoped reports")
+
+    print("OK personal scopes, distinct worker identities, private namespaces and confined roots")
     g.cold_boot()
+    login()
     for tool in tools:
-        require(wait_for(lambda: ready(tool), "restored "+tool+" report") == old[tool], "lost report after boot")
+        for who in (member, g):
+            require(wait_for(lambda: ready(who, tool), "restored "+tool+" report") == old[who.user, tool],
+                    "lost personal report after boot")
+    require(status(member, "index")["interval"] == 60 and not status(g, "index")["interval"], "shared schedule")
+    g.sudo("systemctl is-active --quiet zslm-nas-plugin@index.service")
     g.api("files?path="+data+"/new", b"new", (200, 201, 204))
-    submit("verify", "run")
-    wait_for(lambda: ready("verify") != old["verify"], "new integrity scan")
-    report = g.api("report?id=verify")
+    submit(member, "verify", "run")
+    wait_for(lambda: ready(member, "verify", old[member.user, "verify"]), "new integrity scan")
+    report = member.api("report?id=verify")
     require(report["alerts"] == 1 and report.get("comparedTo"), "lost integrity reference")
+    g.api("plugins", dict(id="verify", action="accept", scan=report["scan"]), 400)
     deny = dict(subject="user:"+member.user, path=data, deny=1)
     policy("rule", rule=deny)
     for tool in tools:
-        state = status(tool)
-        require(not state["grant"]["enabled"] and not state.get("last"), "root revocation ignored")
-        g.api("report?id="+tool, expected=404)
-        submit(tool, "start", 400)
-    g.api("plugins", dict(id="verify", action="accept", scan=report["scan"]), 400)
-    g.sudo('for tool in index dedup verify; do ! systemctl is-active --quiet "zslm-nas-plugin@$tool.service" || exit 1; done')
+        require(not status(member, tool).get("last"), "stale report disclosed")
+        member.api("report?id="+tool, expected=404)
+        require(ready(g, tool) == old[g.user, tool], "revoked a different user")
+    member.api("plugins", dict(id="verify", action="accept", scan=report["scan"]), 400)
+    submit(member, "verify", "run")
+    wait_for(lambda: ready(member, "verify"), "empty scan")
+    hidden = member.api("report?id=verify")
+    require(not hidden.get("items") and not hidden["alerts"], "hidden file disclosed as missing")
     policy("removeRule", rule=deny)
+    require(not status(member, "verify").get("last"), "old report restored")
+    submit(member, "verify", "run")
+    wait_for(lambda: ready(member, "verify"), "re-granted scan")
+    report = member.api("report?id=verify")
+    require(report["alerts"] == 1, "revocation reset the reference")
+    member.api("plugins", dict(id="verify", action="accept", scan=report["scan"]))
     for tool in tools:
-        require(not status(tool)["grant"]["enabled"], "grant reactivated silently")
-    submit("verify", "start")
-    wait_for(lambda: ready("verify"), "explicit restart")
-    require(g.api("report?id=verify")["alerts"] == 1, "revocation reset the reference")
+        submit(member, tool, "clear", confirm="CLEAR")
+        require(not status(member, tool).get("last") and not status(member, tool)["interval"], "failed clear")
+        require(ready(g, tool) == old[g.user, tool], "cleared another account")
     policy("updateUser", name=member.user, role="member", disabled=True)
-    require(not status("verify")["grant"]["enabled"], "account suspension ignored")
-    for tool in tools:
-        submit(tool, "remove")
-        require(not status(tool)["installed"], "failed to revoke")
-    print("PASS  application grants, real storage workers, cold boot, ACL and user revocation")
+    member.api("plugins", expected=401)
+    print("PASS  personal storage tools, real workers, cold boot, schedules, ACL and account isolation")

@@ -39,13 +39,13 @@
     </div><h2>磁盘与阵列</h2><p>先选磁盘，再比较 RAID 或 ZFS 的容量和容错能力。检查磁盘健康和占用，接管已有存储池或复用离线盘。</p></article>
     <article><div class="symbol">
       <svg viewBox="0 0 28 28" aria-hidden="true"><path d="M3 10V7a2 2 0 0 1 2-2h6l3 3h8a2 2 0 0 1 2 2v3M5 23a2 2 0 0 1-2-2V10h9l2 2h10a1.5 1.5 0 0 1 1.5 2l-2 7a3 3 0 0 1-3 2H5Z"/></svg>
-    </div><h2>文件与共享</h2><p>后台上传可暂停、续传和取消。用 WebDAV、SMB、NFS、FTPS 或 SFTP 共享目录，用 DLNA 在电视上播放。</p></article>
+    </div><h2>文件与共享</h2><p>上传可暂停、续传和转入后台。通过 WebDAV、SMB、NFS、FTPS 和 SFTP 共享文件，用 DLNA 播放媒体。</p></article>
     <article><div class="symbol">
       <svg viewBox="0 0 28 28" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="2"/><rect x="16" y="16" width="8" height="8" rx="2"/><rect x="4" y="16" width="8" height="8" rx="2"/><path d="M20 4v8m-4-4h8"/></svg>
-    </div><h2>用户管理</h2><p>每人都有自己的目录和配额。按用户和组共享文件，为内置应用单独指定可访问的目录。</p></article>
+    </div><h2>用户管理</h2><p>每人都有个人目录和配额。可指定目录所有者，设置用户和组的继承权限，预览每位成员能读写的范围。</p></article>
     <article><div class="symbol">
       <svg viewBox="0 0 28 28" aria-hidden="true"><rect x="3.5" y="4" width="21" height="16" rx="3"/><path d="m9 10 2.5 2.5L9 15m5 0h4m-8 9h8m-4-4v4"/></svg>
-    </div><h2>系统与虚拟机</h2><p>安排 Debian 更新，配置 UPS 和入站防火墙。在浏览器中安装虚拟机、设置 DHCP 和映射端口。</p></article>
+    </div><h2>系统与虚拟机</h2><p>配置多张网卡和防火墙，安排 Debian 更新。用多标签 Web SSH 维护主机，在浏览器中安装和管理虚拟机。</p></article>
   </div>
 
   <section class="showcase" id="desktop" aria-labelledby="preview-title" data-gallery>
@@ -57,11 +57,14 @@
         <button type="button" data-category="storage" aria-controls="views-storage" aria-pressed="false">文件与存储</button>
         <button type="button" data-category="access" aria-controls="views-access" aria-pressed="false">用户与安全</button>
         <button type="button" data-category="admin" aria-controls="views-admin" aria-pressed="false">系统维护</button>
+        <button type="button" data-category="addons" aria-controls="views-addons" aria-pressed="false">附加组件</button>
         <button type="button" data-category="virtual" aria-controls="views-virtual" aria-pressed="false">虚拟机</button>
         <button type="button" data-category="network" aria-controls="views-network" aria-pressed="false">网络与远程</button>
       </div>
       <div class="view-options" role="group" aria-label="桌面截图" id="views-desktop">
         <button type="button" aria-pressed="true" data-img="desktop" data-alt="桌面快捷方式、负载和存储池小组件">系统桌面</button>
+        <button type="button" aria-pressed="false" data-img="night" data-alt="夜间配色，独立设置任务栏和标题栏，选择图标主题">夜间主题</button>
+        <button type="button" aria-pressed="false" data-img="shortcuts" data-alt="分别管理桌面和 Dock 上的常用目录和应用">快捷方式</button>
         <button type="button" aria-pressed="false" data-img="appearance" data-alt="预览壁纸、主色和窗口样式，导入或导出主题">桌面外观</button>
         <button type="button" aria-pressed="false" data-img="notifications" data-alt="桌面右侧的系统通知">通知中心</button>
         <button type="button" aria-pressed="false" data-img="profile" data-alt="设置个人头像、登录密码和二步验证">账户安全</button>
@@ -69,20 +72,28 @@
       <div class="view-options" role="group" aria-label="文件与存储截图" id="views-storage" hidden>
         <button type="button" aria-pressed="false" data-img="storage" data-alt="卷状态、容量和成员盘">存储池</button>
         <button type="button" aria-pressed="false" data-img="health" data-alt="SMART 采集计划、历史记录和自检">磁盘健康</button>
+        <button type="button" aria-pressed="false" data-img="storage-tools" data-alt="在个人目录检查重复文件，按账户管理扫描计划">存储工具</button>
+        <button type="button" aria-pressed="false" data-img="trash" data-alt="在文件管理器内查看全局回收站">回收站</button>
         <button type="button" aria-pressed="false" data-img="transfers" data-alt="后台上传、暂停、取消和已完成任务">同步状态</button>
         <button type="button" aria-pressed="false" data-img="sharing" data-alt="按协议、目录与设备授权共享服务">共享协议</button>
       </div>
       <div class="view-options" role="group" aria-label="用户与安全截图" id="views-access" hidden>
         <button type="button" aria-pressed="false" data-img="homes" data-alt="默认池、个人目录和容量上限">用户管理</button>
-        <button type="button" aria-pressed="false" data-img="app-permissions" data-alt="为存储工具指定用户、输入目录、排除项和报告目录">应用权限</button>
+        <button type="button" aria-pressed="false" data-img="directory-access" data-alt="编辑目录归属、用户与组的权限，预览继承和生效结果">目录权限</button>
         <button type="button" aria-pressed="false" data-img="protection" data-alt="验证码、失败封禁和 IP 规则">登录防护</button>
         <button type="button" aria-pressed="false" data-img="firewall" data-alt="管理端口放行和自定义入站规则">防火墙</button>
       </div>
       <div class="view-options" role="group" aria-label="系统维护截图" id="views-admin" hidden>
+        <button type="button" aria-pressed="false" data-img="web-ssh" data-alt="使用管理员本人身份在同一窗口管理多个终端">Web SSH</button>
         <button type="button" aria-pressed="false" data-img="system" data-alt="主机概览和分类设置">系统设置</button>
         <button type="button" aria-pressed="false" data-img="ups" data-alt="查看供电状态和掉电保护设置">UPS 电源</button>
         <button type="button" aria-pressed="false" data-img="progress" data-alt="通过代理安装 OpenZFS，显示执行进度和编译详情">维护进度</button>
         <button type="button" aria-pressed="false" data-img="events" data-alt="按结果、账户和操作筛选日志">日志中心</button>
+      </div>
+      <div class="view-options" role="group" aria-label="附加组件截图" id="views-addons" hidden>
+        <button type="button" aria-pressed="false" data-img="addon-install" data-alt="手动选择已核对的 AutoTask 版本，在线或离线安装">版本选择</button>
+        <button type="button" aria-pressed="false" data-img="autotask" data-alt="在 NAS 桌面内操作 AutoTask 的任务、订阅和通知">任务管理</button>
+        <button type="button" aria-pressed="false" data-img="autotask-night" data-alt="跟随桌面夜间主题的 AutoTask 管理窗口">夜间面板</button>
       </div>
       <div class="view-options" role="group" aria-label="虚拟机截图" id="views-virtual" hidden>
         <button type="button" aria-pressed="false" data-img="hardware" data-alt="逐盘设置存储位置、格式和硬件驱动">虚拟硬件</button>
@@ -95,6 +106,15 @@
       </div>
       <figure class="product"><img src="assets/desktop.png" loading="lazy" alt="作死Nas 桌面、负载和存储池小组件"></figure>
     </div>
+  </section>
+  <section class="wrap start">
+    <div>
+      <p class="section-label">可选附加组件</p>
+      <h2>在桌面里安排<br>请求、订阅和通知。</h2>
+      <p>在「系统设置 → 附加组件」手动选择已核对的 AutoTask 版本。管理员共用一个实例，任务数据单独保存。当前支持 RC 候选版。</p>
+      <a class="button secondary" href="https://github.com/@REPO@/blob/HEAD/docs/AUTOTASK.md">安装与权限 <span aria-hidden="true">→</span></a>
+    </div>
+    <img src="assets/autotask-night.png" width="1440" height="900" alt="桌面内的 AutoTask 任务管理和订阅" loading="lazy">
   </section>
   <section class="wrap start relay-intro">
     <a href="cloud.html" aria-label="打开自建中继指南"><img src="assets/cloud-server.png" width="1360" height="850" alt="中继管理页分别显示两台 NAS 的状态与授权" loading="lazy"></a>

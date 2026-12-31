@@ -78,8 +78,9 @@ grep -Fq "squashfs-root$console -> /usr/lib/zslm-nas/getty.conf" root.list
 from_disk "stat $console" >getty
 grep -Fq 'Fast link dest: "/usr/lib/zslm-nas/getty.conf"' getty
 for path in usr/bin/zslm-nas usr/share/doc/zslm-nas/{README.Debian,DEBIAN-PACKAGES,DEBIAN-SOURCES} \
-            usr/lib/systemd/system/zslm-nas{,-net,-agent,-link,-display,-sftp,-smb,-nfs,-ftp,-ups,-hostkeys,-maintain@,-plugin@}.service \
+            usr/lib/systemd/system/zslm-nas{,-net,-agent,-link,-display,-autotask,-sftp,-smb,-nfs,-ftp,-ups,-hostkeys,-maintain@,-plugin@}.service \
             usr/lib/systemd/system/zslm-nas-maintain.timer \
+            usr/lib/systemd/system/libvirt-guests.service.d/90-zslm-nas.conf \
             etc/systemd/system/{zfs-import-cache,zfs-import-scan,zfs-mount,zfs-mount@,zfs-share}.service.d/90-zslm-nas.conf \
             usr/lib/zslm-nas/{getty,sftp}.conf etc/apt/sources.list.d/zslm-nas.sources etc/ssh/sshd_config etc/fstab "$kernel" "$initrd"; do
     unsquashfs -cat system.squashfs "$path" >copy
@@ -115,7 +116,7 @@ from_disk 'ls -p /var/lib/zslm-nas' >>identity
 from_disk 'ls -p /var/lib/zslm-nas-link' >>identity
 from_disk 'ls -p /var/lib/zslm-nas-agent' >>identity
 for file in identity root.list; do
-    if grep -E '/(ssh_host_[^ /]+|policy\.json(\.initialized)?|bootstrap\.key|cert\.pem|key\.pem|device\.key|connection\.box|remote\.json|netprofile\.json|network-trial\.json|ups\.json|firewall\.json|entrance\.json)(/|$)' "$file"; then
+    if grep -E '/(autotask|private\.ext4|ssh_host_[^ /]+|policy\.json(\.initialized)?|bootstrap\.key|cert\.pem|key\.pem|device\.key|connection\.box|remote\.json|netprofile\.json|network-trial\.json|ups\.json|firewall\.json|entrance\.json)(/|$)' "$file"; then
         echo 'unexpected machine identity or enrollment state' >&2
         exit 1
     fi

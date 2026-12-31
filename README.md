@@ -2,7 +2,7 @@
 
 作死Nas（`zslm-nas`）是非盈利组织[作死联萌](https://zslm.org/)基于 Debian 13 amd64 构建的开源 NAS 系统。通过浏览器管理存储池、个人目录、共享服务和虚拟机。核心 Go 服务仅使用标准库，桌面资源随程序分发。
 
-[下载安装](https://github.com/AliceSync/zslm-nas/releases) · [安装指南](docs/INSTALL.md) · [用户手册](docs/USER-GUIDE.md) · [自建中继](cloud/README.md) · [网络与防火墙](docs/NETWORK.md) · [本地构建](docs/BUILD.md) · [QEMU 测试](docs/QEMU.md) · [手动发行](docs/RELEASE.md) · [实测范围](docs/VALIDATION.md)
+[下载安装](https://github.com/AliceSync/zslm-nas/releases) · [安装指南](docs/INSTALL.md) · [用户手册](docs/USER-GUIDE.md) · [自建中继](cloud/README.md) · [AutoTask](docs/AUTOTASK.md) · [网络与防火墙](docs/NETWORK.md) · [本地构建](docs/BUILD.md) · [QEMU 测试](docs/QEMU.md) · [手动发行](docs/RELEASE.md) · [实测范围](docs/VALIDATION.md)
 
 ![作死Nas 桌面与程序坞](docs/images/desktop.png)
 
@@ -68,24 +68,31 @@ go build -mod=readonly -trimpath -buildvcs=false -o zslm-nas ./cmd/zslm-nas
 
 | 入口 | 主要功能 |
 | --- | --- |
-| [存储管理](docs/USER-GUIDE.md#存储管理) | 整盘 ext4、MD RAID 0/1/4/5/6/10、可选 ZFS 单盘、镜像、条带、RAIDZ1/2/3。按盘数比较容量与容错，支持[安全卸载、旧池接管与离线复用](docs/USER-GUIDE.md#卸载接管和重新建池) |
+| [存储管理](docs/USER-GUIDE.md#存储管理) | 整盘 ext4、MD RAID 0/1/4/5/6/10、可选 ZFS 单盘、Mirror、Stripe、RAIDZ1/2/3。按盘数比较容量与容错，支持[安全卸载、旧池接管与离线复用](docs/USER-GUIDE.md#卸载接管和重新建池) |
 | 磁盘维护 | SMART 计划与自检、MD 一致性检查、ZFS Scrub、降级保护。休眠计时限符合条件的直连 ATA 机械数据盘 |
-| 我的文件 / 文件管理 | 个人视图与管理员应用分开。搜索、拖放上传、媒体播放、编辑、校验、回收站和 ZIP |
+| [我的文件 / 文件管理](docs/USER-GUIDE.md#文件管理和回收站) | 个人与全局回收站分别显示。管理目录所有者、继承、用户与组，按账户预览[有效权限](docs/USER-GUIDE.md#编辑目录权限) |
 | [同步状态](docs/USER-GUIDE.md#文件管理和回收站) | 上传可转入后台、保留分块暂停或取消并丢弃。查看最近文件活动 |
 | [用户管理](docs/USER-GUIDE.md#将两个家庭成员的目录隔开) | 默认池自动建立个人目录，按目录计量配额。用户与组分别授权浏览、读取、新建、修改、删除，拒绝优先 |
 | [共享协议](docs/SHARING.md) | 独立 WebDAV 支持读写和仅投递。SMB 3、NFSv4、显式 FTPS 与 DLNA 当前只读。SFTP 可用设备公钥读取和新建 |
-| [应用权限与存储工具](docs/USER-GUIDE.md#存储工具) | 为索引、重复检测和完整性校验分别指定用户、输入和排除目录。只在获准的报告目录新建文件 |
-| [系统设置](docs/SYSTEM.md) | Debian 更新、软件包预览、驱动与固件、真实进度与停止、管理入口、多窗口 Web SSH 及 GitHub 版本检查 |
-| [网络与安全](docs/NETWORK.md) | 网卡、代理、DNS、DoH、域名映射、登录防护与默认关闭的入站防火墙 |
+| [存储工具](docs/USER-GUIDE.md#存储工具) | 索引、重复检测和完整性校验只处理个人目录中有权查看的文件。按账户保存扫描计划、报告和基线 |
+| [附加组件](docs/AUTOTASK.md) | 管理员手动选定已核对的 AutoTask 版本，在线或离线安装，直接在桌面管理任务和订阅 |
+| [系统设置](docs/SYSTEM.md) | Debian 更新、软件包预览、驱动与固件、真实进度与停止、管理入口、多标签 Web SSH 及 GitHub 版本检查 |
+| [网络与安全](docs/NETWORK.md) | 多网卡、代理、DNS、DoH、域名映射和登录防护。入站防火墙默认关闭，启用后跟随 HTTP 和 HTTPS 管理端口变化 |
 | [电源与 UPS](docs/SYSTEM.md#ups-不间断电源) | 重启后自动等待上线，支持 USB HID 或网络 NUT 监测及可选掉电关机 |
 | 系统服务 / [日志中心](docs/USER-GUIDE.md#日志中心) | 按白名单启停服务。查看用户活动、系统事件、维护记录和服务日志，失败通知直达对应任务 |
 | [虚拟机](docs/USER-GUIDE.md#通过网页安装虚拟机) | QEMU / KVM、BIOS 或 UEFI、独立 VNC 窗口、逐盘选择目录与驱动、[虚拟网络和端口映射](docs/USER-GUIDE.md#让虚拟机联网) |
 
-应用中心与下载中心已暂停。当前版本不开放应用包安装、远程下载任务或对应网页接口。
+通用应用中心与下载中心暂停开放。AutoTask 使用独立适配器，默认不安装。
 
 ## 桌面、账户和通知
 
-「个人设置 → 桌面外观」可实时预览壁纸、主色和窗口样式，导入或导出个人主题。管理员在「系统设置 → 安全 → 登录防护」设置随机验证码、失败窗口、封禁时长和 IP 地址规则。支持滑块、点击、识别和计算四种题型。默认 10 分钟内失败 8 次封禁 30 分钟。
+「个人设置 → 桌面外观」可预览日间、夜间或跟随系统模式，分别设置任务栏和标题栏颜色，选择图标主题并导入或导出。在「快捷方式」分别整理桌面和 Dock，也可直接从文件夹菜单固定常用目录。
+
+| 夜间外观 | 桌面与 Dock |
+| --- | --- |
+| ![自定义两栏颜色和图标主题](docs/images/night.png) | ![按账户排序应用与常用目录](docs/images/shortcuts.png) |
+
+管理员在「系统设置 → 安全 → 登录防护」设置随机验证码、失败窗口、封禁时长和 IP 地址规则。支持滑块、点击、识别和计算四种题型。默认 10 分钟内失败 8 次封禁 30 分钟。
 
 「个人设置」可修改头像，配置自己的 SMTP 服务器，验证收件地址后选择邮箱验证码或 TOTP。右上角铃铛打开通知中心。按事件订阅邮件、Bark、ntfy 或 Gotify，可向多个设备同时推送。[配置步骤](docs/USER-GUIDE.md)
 
@@ -100,13 +107,28 @@ go build -mod=readonly -trimpath -buildvcs=false -o zslm-nas ./cmd/zslm-nas
 | ![个人头像、SSH 和二步验证](docs/images/profile.png) | ![桌面右侧浮动通知面板](docs/images/notifications.png) |
 
 <details>
-<summary>文件传输、应用权限、网络和电源</summary>
+<summary>目录与回收站、文件传输、存储工具和电源</summary>
 
-| 同步状态 | 应用权限 |
+| 目录权限 | 全局回收站 |
 | --- | --- |
-| ![后台上传、取消和已完成的任务](docs/images/transfers.png) | ![独立应用目录授权](docs/images/app-permissions.png) |
+| ![用户组规则与权限继承](docs/images/directory-access.png) | ![在文件管理查看全部回收项](docs/images/trash.png) |
+
+| 同步状态 | 个人存储工具 |
+| --- | --- |
+| ![后台上传、取消和已完成的任务](docs/images/transfers.png) | ![仅检查个人目录中本人有权读取的文件](docs/images/storage-tools.png) |
 | 入站防火墙 | UPS 掉电保护 |
 | ![强制放行与自定义规则](docs/images/firewall.png) | ![不间断电源](docs/images/ups.png) |
+
+</details>
+
+<details>
+<summary>安装 AutoTask 与内嵌任务面板</summary>
+
+「系统设置 → 附加组件」中可选 [AutoTask v2.2.0-rc.1](https://github.com/AliceSync/autotask/releases/tag/v2.2.0-rc.1)。这是候选版，管理员共用一个实例。组件使用独立的 1 GiB 数据盘，卸载保留任务和密钥。详见[权限和验证流程](docs/AUTOTASK.md)。
+
+| 选择发行版本 | 在桌面中管理任务 |
+| --- | --- |
+| ![在线与离线安装入口](docs/images/addon-install.png) | ![内嵌夜间面板](docs/images/autotask-night.png) |
 
 </details>
 

@@ -14,6 +14,8 @@
 | `scripts/verify-download.sh` | [核验单个本地下载的摘要或签名清单](../docs/RELEASE.md#核对单个附件) |
 | `tools/lab/verify-rebuild.sh` | 从本地源码清单复建 NAS 安装包、中继双架构包与可选官网，逐字节比对 |
 | `tools/lab/verify-images.sh`、`smoke-iso.py`、`framecheck/` | 只读检查完整附件，识别 BIOS 或 UEFI 试装画面，核对首启 |
+| `tools/lab/review-autotask.py` | [离线重建并核对已审核的标准版程序和 16 项界面资源](../docs/AUTOTASK.md#复核发行版本) |
+| `tools/lab/autotask_lab.py`、`autotask-view.mjs` | 在独立来宾检查组件身份、权限、数据保留、安装恢复和内嵌面板 |
 | `tools/lab/acceptance.py` | [串行运行隔离验收用例](../docs/QEMU.md#串行验收)，支持选择场景，保留日志、用时与截图 |
 | `tools/lab/smoke-debian.sh`、`guest-debian.sh` | [在新 Debian 13 控制台测试独立安装包](../docs/QEMU.md#单独测试-debian-安装包) |
 | `tools/lab/browser-test.sh`、`browser-session.mjs`、`smoke-host.mjs`、`storage-view.mjs`、`maintenance-view.mjs` | `--entry` 验证浏览器注册、同名 Web SSH 和重启提示，`--raid1` 验证双盘，`--rebuild` 验证找回原池和释放重建，`--vm` 验证嵌套虚拟机和关机保护，`--maintenance` 验证[下载停止与编译进度](../docs/QEMU.md#用浏览器核对维护任务) |

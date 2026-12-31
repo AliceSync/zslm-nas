@@ -67,6 +67,36 @@ def firewall(g, require):
     g.host("firewall", 400, action="save", token=before["token"], firewall=policy)
     table = g.sudo("nft list table inet zslm_nas_input")
     require("policy drop" in table and "4500-4504" in table and "2001:db8::7" in table, "missing rules")
+    def check_ports(ports):
+        live = g.api("host?op=firewall")["firewall"]
+        require(live["active"] and live["protected"] == ports, "unexpected protected listeners "+str(live["protected"]))
+        nft = g.sudo("nft list table inet zslm_nas_input")
+        require(("18080" in nft) == (18080 in ports), "stale HTTP listener in nftables")
+        if 80 not in ports:
+            require(not g.sudo("ss -Hln 'sport = :80'").strip(), "HTTP 80 was not retired")
+
+    test = dict(action="try", port=443, httpPort=18080)
+    token = g.api("entrance", test)["trialId"]
+    check_ports([22, 80, 443, 18080])
+    g.api("entrance", dict(action="cancel", trialId=token))
+    check_ports([22, 80, 443])
+    token = g.api("entrance", test)["trialId"]
+    g.sudo("systemctl restart zslm-nas-agent; sleep 2")
+    check_ports([22, 80, 443, 18080])
+    g.api("entrance", dict(action="confirm", trialId=token))
+    check_ports([22, 443, 18080])
+    # The independent table is transient. Verify isolation on each boot.
+    g.sudo("nft list table inet untouched_lab")
+    g.cold_boot()
+    g.sudo("nft add table inet untouched_lab")
+    check_ports([22, 443, 18080])
+    require(g.api("entrance")["httpPort"] == 18080, "HTTP setting did not survive reboot")
+    redirect = g.sudo("""bash -ec 'exec 3<>/dev/tcp/127.0.0.1/18080; printf "GET /?secret HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3; head -c 1024 <&3'""")
+    require("307" in redirect and "https://" in redirect and "secret" not in redirect, "unsafe custom HTTP redirect")
+    token = g.api("entrance", dict(test, httpPort=80))["trialId"]
+    g.api("entrance", dict(action="confirm", trialId=token))
+    check_ports([22, 80, 443])
+    print("PASS  HTTP-only port change, cancel, agent restart, reboot, redirect and rollback under default drop")
     g.verify_entrance()
     fallback(g, require)
     g.sudo("nft list table inet untouched_lab; nft delete table inet untouched_lab")
@@ -93,6 +123,35 @@ def interfaces(g, require, wait_for):
         print(g.sudo("grep -hE '^(NETWORK_FILE|ADMIN_STATE|IFNAME)=' /run/systemd/netif/links/*; readlink /sys/class/net/"+name+"/device/driver || true"))
         raise SystemExit(item["blocked"])
     require("10.0.2.15/24" in item["addresses"] and item.get("gateway", "") in ("", "10.0.2.2"), "QEMU network expected")
+
+    # Reproduce the graphical installer's MAC-specific primary profile
+    # with its exact embedded secondary networkd configuration.
+    from pathlib import Path
+    template = (Path(__file__).resolve().parents[2]/"cmd/installer/spare.network").read_text()
+    require("\nEND\n" not in template and template.startswith("# Wired"), "spare network template")
+    g.sudo("""
+test "$(lsblk -dn -o SERIAL /dev/nvme0n1)" = ZSLMNAS-QEMU-01
+cd /etc/systemd/network
+sed -i 's/^Name=en.*/MACAddress=52:54:00:3a:00:01/' 20-zslm-nas.network
+cat >30-zslm-nas-spare.network <<'END'
+"""+template+"END\n")
+    g.cold_boot()
+
+    def spare():
+        return next(x for x in current()["items"] if x["mac"] == "52:54:00:3a:00:02")
+
+    second = spare()
+    require(second.get("spare") and not second.get("blocked") and not second["up"], "spare NIC not safely idle")
+    options = dict(name=second["name"], token=second["token"], action="try")
+    g.host("interfaces", 400, **options, link=dict(mode="static", address="10.0.2.31/24"))
+    res = g.host("interfaces", **options, link=dict(mode="static", address="10.71.0.15/24", ipv6=False))
+    wait_for(lambda: current().get("trial", {}).get("ready") and "10.71.0.15/24" in (spare()["addresses"] or []),
+             "second interface ready", 45)
+    first = next(x for x in current()["items"] if x["name"] == name)
+    g.host("interfaces", 400, name=name, action="try", token=first["token"], link=dict(mode="dhcp"))
+    g.host("interfaces", name=second["name"], action="keep", token=res["interfaces"]["trial"]["id"])
+    require("10.0.2.15/24" in first["addresses"], "management NIC changed")
+    print("OK two independent NICs, no overlapping subnet or parallel trials")
 
     def configure():
         first = next(x for x in current()["items"] if x["name"] == name)
@@ -128,6 +187,9 @@ def interfaces(g, require, wait_for):
     time.sleep(126)
     require("trial" not in current() and "metric 119" in g.sudo("ip -4 route show default"),
             "time-based recovery left DHCP active")
+    second = spare()
+    require("10.71.0.15/24" in second["addresses"] and not second.get("gateway") and
+            second["config"]["mode"] == "static", "second NIC lost after reboot or primary rollback")
     print("PASS  interface settings persisted across boot and automatic 120 second trial rollback")
 
 

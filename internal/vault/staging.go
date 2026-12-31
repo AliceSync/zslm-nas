@@ -67,6 +67,7 @@ func (fs *FS) staging(p string) (*os.File, error) {
 // TreeWatch tracks a source during an operation. Invalidation
 // runs under fs.mu at publication time, including for changes to descendants.
 type TreeWatch struct {
+	scanner string
 	fs      *FS
 	source  string
 	changed atomic.Bool
@@ -87,6 +88,9 @@ func (fs *FS) invalidate(p string) {
 	fs.dirVersions[path.Dir(p)] = fs.dirEpoch
 	for w := range fs.watches {
 		if model.Under(w.source, p) || model.Under(p, w.source) {
+			if w.scanner != "" && model.Under(w.source, p) && !fs.store.Snapshot().Can(w.scanner, p, model.Browse) {
+				continue
+			}
 			w.changed.Store(true)
 		}
 	}
@@ -94,6 +98,13 @@ func (fs *FS) invalidate(p string) {
 
 // Watch rejects a mixed copy or plugin report when another NAS operation
 // modifies the source subtree. Operations outside that subtree remain parallel.
+func (fs *FS) WatchScan(p, principal string) *TreeWatch {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	w := fs.watchLocked(p)
+	w.scanner = principal
+	return w
+}
 func (fs *FS) Watch(p string) *TreeWatch {
 	fs.mu.Lock()
 	defer fs.mu.Unlock()

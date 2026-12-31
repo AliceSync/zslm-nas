@@ -34,9 +34,11 @@ func TestManagedEnrollmentStoreAndGrants(t *testing.T) {
 	b.call(200, "POST", "/api/policy", map[string]any{"action": "addUser", "name": "read", "role": "member", "newPassword": testPW, "revision": s.store.Snapshot().Revision})
 	other := makeBrowser(t, ts)
 	other.csrf = parse(t, other.call(200, "POST", "/api/login", credential{User: "read", Password: testPW}))["csrf"].(string)
-	for _, p := range []string{"system", "system?view=packages", "policy", "media", "host?op=inventory", "plugins", "downloads"} {
+	for _, p := range []string{"system", "system?view=packages", "policy", "media", "host?op=inventory", "downloads"} {
 		other.call(403, "GET", "/api/"+p, nil)
 	}
+	other.call(200, "GET", "/api/plugins", nil)
+	other.call(404, "GET", "/api/report?id=index", nil)
 	other.call(403, "POST", "/api/power", map[string]string{"action": "reboot", "confirm": "REBOOT"})
 	b.call(400, "POST", "/api/power", map[string]string{"action": "reboot", "confirm": "POWEROFF"})
 	b.call(403, "POST", "/api/host", map[string]any{"request": map[string]string{"op": "power", "action": "reboot", "confirm": "REBOOT"}})

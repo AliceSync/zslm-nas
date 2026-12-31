@@ -24,6 +24,7 @@ export function networkPage(d,tab='proxy'){
  const sections={
   proxy:()=>row('系统代理',cfg.proxy||'直连')+
     (cfg.proxy?row('代理认证',d.hasPassword?'已配置 · 凭据单独保存':'未配置')+row('网络策略',p.required?'必须经过代理':'按服务设置'):'')+
+    row('GitHub 版本与附加组件',p.githubProxyDNS?'代理端解析':'跟随系统')+
     row('云连接',p.cloudDirect?'直连':p.cloudProxyDNS?'代理端解析':'跟随系统')+
     row('系统更新',p.aptDirect?'直连':'跟随系统')+
     (p.bypass?.length?row('直连例外',p.bypass.join(' · ')):'')+
@@ -66,6 +67,7 @@ export async function networkAction(op,d,apply,tab){
    ${check('必须经过代理','required',p.required)}
    ${check('云连接直连','cloudDirect',p.cloudDirect)}
    ${check('由代理解析中继域名','cloudProxyDNS',p.cloudProxyDNS)}
+   ${check('由代理解析 GitHub 发行域名','githubProxyDNS',p.githubProxyDNS)}
    ${check('系统更新直连','aptDirect',p.aptDirect)}
    </div>
    ${field('直连例外，使用空格分隔','bypass',(p.bypass||[]).join(' '),'text','placeholder="nas.example.net 192.168.1.0/24"')}
@@ -87,6 +89,7 @@ export async function networkAction(op,d,apply,tab){
     f.resolvers.required=!f.resolvers.disabled
     f.resolvers.placeholder=f.dns.value==='manual'?'192.0.2.10\ntcp://[2001:db8::20]:5353':'https://dns.example.net/dns-query'
     f.dohProxy.disabled=f.dns.value!=='doh'
+    f.githubProxyDNS.disabled=f.dns.value!=='system'
     f.cloudProxyDNS.disabled=f.dns.value!=='system'||f.cloudDirect.checked
     f.aptDirect.disabled=f.required.checked
     f.cloudDirect.disabled=f.required.checked
@@ -96,7 +99,7 @@ export async function networkAction(op,d,apply,tab){
    const network={
      dns:x.dns==='system'?'':x.dns,resolvers:list(x.resolvers||''),hosts:hosts(x.hosts),
      user:x.proxyUser||'',password:x.proxyPassword||'',required:!!x.required,dohProxy:!!x.dohProxy,
-     cloudDirect:!!x.cloudDirect,cloudProxyDNS:!!x.cloudProxyDNS,aptDirect:!!x.aptDirect,bypass:list(x.bypass)
+     cloudDirect:!!x.cloudDirect,cloudProxyDNS:!!x.cloudProxyDNS,githubProxyDNS:!!x.githubProxyDNS,aptDirect:!!x.aptDirect,bypass:list(x.bypass)
    }
    const next={...cfg,network,proxy:x.proxy.trim()}
    return api('system',{action:'network',settings:next})

@@ -167,6 +167,12 @@ func TestWiFiScanAndProfile(t *testing.T) {
 	if !strings.Contains(read(root+"/etc/systemd/network/20-zslm-nas.network"), n.Card.MAC) {
 		t.Fatal("network match")
 	}
+	spare := read(root + "/etc/systemd/network/30-zslm-nas-spare.network")
+	for _, v := range []string{"Name=en* eth*", "ActivationPolicy=down", "RequiredForOnline=no", "DHCP=no", "IPv6AcceptRA=no", "LinkLocalAddressing=no"} {
+		if !strings.Contains(spare+"\n", v+"\n") {
+			t.Fatalf("spare NIC unexpectedly online: %s", spare)
+		}
+	}
 	if dst, _ := os.Readlink(root + "/etc/systemd/system/multi-user.target.wants/wpa_supplicant@gnwifi0.service"); dst != unit {
 		t.Fatal("systemd unit")
 	}

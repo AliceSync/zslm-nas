@@ -1,5 +1,6 @@
 import {prompts,$,$$,state,demo,api,readStatus,serverNow,icon,tile,esc,loading,action,tool,badge,pill,hint,field,select,check,date,bytes,openApp,notice,localDownload} from './core.js'
 
+import {addonPane} from './autotask.js'
 import {relayPane} from './remote.js'
 import {powerPane} from './ups.js'
 import {controlPane} from './controls.js'
@@ -21,12 +22,13 @@ const groups={
  interfaces:['网络','wifi',{interfaces:'网卡',proxy:'系统代理',dns:'DNS',hosts:'域名映射'}],
  access:['安全','shield',{access:'管理入口',protection:'登录防护',firewall:'防火墙',ssh:'管理员 SSH'}],
  remote:['远程访问','cloud',{remote:'远程访问'}],
+ addons:['附加组件','plugins',{addons:'附加组件'}],
  about:['关于系统','info',{about:'关于系统'}]
 }
 function navigation(){
  const sections={}
  for(const [id,[title,glyph,labels]] of Object.entries(groups)){
-  if(!state.me.managed&&!['access','remote','about'].includes(id))continue
+  if(!state.me.managed&&!['access','remote','addons','about'].includes(id))continue
   const sub={...labels}
   if(!state.me.managed&&id==='access'){delete sub.ssh;delete sub.firewall}
   if(!state.me.managed&&id==='about')sub.release='程序版本'
@@ -297,6 +299,7 @@ export async function appliance(w,params={}){
  const redraw=key=>()=>{if(!w.closed&&tab===key)draw()}
  const sharing=sharePane(w,redraw('shares'))
  const embedded={
+  addons:addonPane(w,redraw('addons')),
   shares:sharing,remote:relayPane(w,redraw('remote')),
   ups:powerPane(w,redraw('ups')),
   interfaces:controlPane(w,'interfaces',redraw('interfaces')),

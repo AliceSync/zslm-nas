@@ -218,8 +218,9 @@ esac
 
     def test_single_download(self):
         verify = "./scripts/verify-download.sh"
+        server_ver = call("./cloud/scripts/version.sh").strip()
         for name in (*SETS["full"], SOURCE, f"zslm-nas-{VERSION}-website.tar.gz",
-                     "zslm-nas-server-1.1.0-linux-arm64.tar.gz", "zslm-nas-server-1.1.0-linux-amd64.tar.gz"):
+                     f"zslm-nas-server-{server_ver}-linux-arm64.tar.gz", f"zslm-nas-server-{server_ver}-linux-amd64.tar.gz"):
             file = self.assets/name
             file.write_bytes(b"single local file")
             digest = hashlib.sha256(file.read_bytes()).hexdigest()
@@ -298,20 +299,20 @@ esac
         base = ["python3", "-I", "tools/lab/acceptance.py", "local.img.xz", sha, output, "--dry-run"]
         cases = call(*base, "--iso", "local.iso", sha, "--sharing-mirror", "sharing", "--zfs-mirror", "zfs",
                      "--infrastructure-mirror", "infrastructure", "--probe", "test.iso", sha,
-                     "--deb", "nas.deb", sha, "--relay", "server.tar.gz", sha).split()[1:]
+                     "--deb", "nas.deb", sha, "--autotask", "auto.tar.gz", "--relay", "server.tar.gz", sha).split()[1:]
         self.assertEqual(len(cases), len(set(cases)))
         script = runpy.run_path(str(ROOT/"tools/lab/acceptance.py"))
         self.assertEqual(set(cases), set(script["CASES"]))
         self.assertEqual(script["SYSTEM"]["fault"], [])
         self.assertIn("--member", script["MEDIA"]["member"])
         self.assertIn("--partition-member", script["MEDIA"]["partition"])
-        for name in ("interfaces", "firewall", "applications"):
+        for name in ("interfaces", "firewall", "applications", "privacy"):
             self.assertEqual(script["SYSTEM"][name], ["--"+name])
         for level in ("5", "6", "10"):
             self.assertEqual(script["SYSTEM"]["raid"+level], ["--initial-sync", level])
         self.assertEqual(call(*base).split()[1:], script["DEFAULT"])
         self.assertEqual(call(*base, "--only", "sftp", "accounts").strip(), "Tests: sftp accounts")
-        for args in (["nested"], ["member"], ["link"], ["ups"], ["sharing"], ["packages"], ["relay"], ["lifecycle"], ["raid1", "raid1"], ["other"]):
+        for args in (["autotask"], ["nested"], ["member"], ["link"], ["ups"], ["sharing"], ["packages"], ["relay"], ["lifecycle"], ["raid1", "raid1"], ["other"]):
             call(*base, "--only", *args, ok=False)
         call(*base, "--iso", "media.iso", "bad checksum", ok=False)
         self.assertFalse(output.exists())
@@ -400,7 +401,8 @@ esac
             self.assertNotRegex(html, r"@[A-Z_]+@|AliceSync/zslm-nas|应用商店|下载中心|assets/store\.png")
             if page == "index.html":
                 for shot in ("sharing", "homes", "events", "hardware", "progress", "firewall",
-                             "network", "ups", "transfers", "app-permissions"):
+                             "network", "ups", "transfers", "storage-tools", "night", "shortcuts", "directory-access",
+                             "trash", "web-ssh", "addon-install", "autotask", "autotask-night"):
                     self.assertIn(f'data-img="{shot}"', html)
             self.assertIn("https://github.com/ExampleOrg/my-nas/releases", html)
             for name in re.findall(r'data-img="([^"]+)"', html):
@@ -437,7 +439,7 @@ esac
         env = {key: val for key, val in os.environ.items() if not key.startswith("GIT_")}
         env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")
         call("git", "init", "-q", source, env=env)
-        for folder in ("cmd", "internal/version", "gnapp", "examples", "docs", "scripts", "tools/lab", "cloud",
+        for folder in ("cmd/installer", "internal/version", "gnapp", "examples", "docs", "scripts", "tools/lab", "cloud",
                        "tests", "installer/initramfs", ".github/workflows", "packaging", "website"):
             (source / folder).mkdir(parents=True, exist_ok=True)
         for item in ("scripts/version.sh", "scripts/source.sh", "scripts/offline.sh", "internal/version/version.go"):
@@ -445,7 +447,7 @@ esac
         for item in (".gitignore", "go.mod", "README.md", "LICENSE", "CONTRIBUTING.md", "SECURITY.md",
                      ".github/workflows/release.yml", ".github/workflows/cloud-release.yml", "installer/start", "installer/initramfs/zslmnas",
                      "packaging/control", "packaging/preinst", "packaging/postinst", "packaging/prerm",
-                     "packaging/postrm", "packaging/GO-LICENSE", "docs/user.md"):
+                     "packaging/postrm", "packaging/GO-LICENSE", "cmd/installer/spare.network", "docs/user.md"):
             (source / item).touch()
         call("git", "add", "--all", env=env, cwd=source)
         (source / "docs/local.md").write_text("private notes")
@@ -491,7 +493,10 @@ test -f docs/user.md && ! test -e docs/local.md && ! test -e tests/scratch.mjs &
                      "cloud/cmd/zslm-nas-server/main.go", "cloud/server/ui/admin.js", "cloud/server/ui/portal.html",
                      "cloud/server/web_test.go", "cloud/cmd/zslm-nas-server/main_test.go", "cloud/protocol/protocol_test.go",
                      "docs/SHARING.md", "docs/CORE-PLAN.md", "docs/CONSOLE.md", "internal/web/static/logs.js",
-                     "docs/PLAN-0.8.md", "docs/images/install-member.png", "docs/images/app-permissions.png",
+                     "docs/PLAN-0.8.md", "docs/images/install-member.png", "docs/images/storage-tools.png",
+                     "docs/PLAN-0.9.md", "docs/AUTOTASK.md", "tools/lab/review-autotask.py", "internal/addon/catalog.go",
+                     "tools/lab/autotask-view.mjs", "tools/lab/autotask_lab.py", "internal/web/autotask-skin.css",
+                     "internal/web/autotask-bridge.js", "packaging/zslm-nas-autotask.service", "internal/web/shortcuts.go",
                      "docs/images/firewall.png", "docs/images/network.png", "docs/images/ups.png", "docs/images/transfers.png",
                      "internal/ups/protocol.go", "internal/host/ups.go", "internal/host/interfaces.go", "internal/host/firewall.go",
                      "internal/host/reclaim.go", "internal/host/vm_links.go", "internal/host/vm_subnets.go", "internal/host/vm_devices.go",
@@ -506,7 +511,9 @@ test -f docs/user.md && ! test -e docs/local.md && ! test -e tests/scratch.mjs &
                      "internal/appliance/progress.go", "internal/vault/quota.go", "internal/model/share.go",
                      "internal/sharing/config.go", "internal/web/shares.go", "internal/web/static/shares.js",
                      "packaging/zslm-nas-smb.service", "packaging/zslm-nas-ftp.service", "packaging/zslm-nas-nfs.service",
-                     "tools/lab/acceptance.py", "tools/lab/nested.py", "tools/lab/nested-view.mjs",
+                     "tools/lab/acceptance.py", "tools/lab/privacy_lab.py", "tools/lab/nested.py", "tools/lab/nested-view.mjs",
+                     "cmd/installer/spare.network", "internal/web/static/folder-access.js", "internal/web/static/shortcuts.js",
+                     "internal/web/folder_access.go", "internal/model/folders.go", "internal/ports/bindings.go",
                      "tools/lab/sharing_lab.py", "tools/lab/hardware.py", "tools/lab/browser-test.sh",
                      "tools/lab/browser-session.mjs", "tools/lab/maintenance-view.mjs", "tools/lab/storage-view.mjs", "internal/appliance/activity.go",
                      "docs/CLOUD.md", "docs/NETWORK.md", "docs/images/cloud-server.png", "website/cloud.html",
@@ -516,7 +523,7 @@ test -f docs/user.md && ! test -e docs/local.md && ! test -e tests/scratch.mjs &
                      "tools/lab/smoke-iso.py", "tools/lab/smoke-storage.py", "tools/lab/web_maintenance.py", "tools/lab/signed_app.py",
                      "tools/lab/account_lab.py", "tools/lab/smoke-server.py",
                      "tools/lab/availability.py", "tools/lab/sftp_lab.py", "packaging/sftp.conf",
-                     "packaging/zslm-nas-display.service", "packaging/zslm-nas-sftp.service",
+                     "packaging/zslm-nas-display.service", "packaging/zslm-nas-sftp.service", "packaging/libvirt-guests.conf",
                      "internal/web/static/shares.js", "internal/web/sftp_files.go",
                      "internal/web/static/theme.js", "internal/web/static/reboot.js", "internal/web/static/protection.js",
                      "internal/secure/webtls.go", "internal/host/standby.go", "internal/host/maintenance.go",

@@ -17,19 +17,20 @@ import (
 // Profile is never emitted directly in an API response. Passwords travel only
 // across local credential-checked IPC and are never embedded in URLs.
 type Profile struct {
-	trust         *x509.CertPool      // optional private roots for isolated resolver tests
-	DNS           string              `json:"dns,omitempty"`
-	Resolvers     []string            `json:"resolvers,omitempty"`
-	Hosts         map[string][]string `json:"hosts,omitempty"`
-	Proxy         string              `json:"proxy,omitempty"`
-	User          string              `json:"user,omitempty"`
-	Password      string              `json:"password,omitempty"`
-	Required      bool                `json:"required,omitempty"`
-	DoHProxy      bool                `json:"dohProxy,omitempty"`
-	CloudDirect   bool                `json:"cloudDirect,omitempty"`
-	CloudProxyDNS bool                `json:"cloudProxyDNS,omitempty"`
-	APTDirect     bool                `json:"aptDirect,omitempty"`
-	Bypass        []string            `json:"bypass,omitempty"`
+	trust          *x509.CertPool      // optional private roots for isolated resolver tests
+	DNS            string              `json:"dns,omitempty"`
+	Resolvers      []string            `json:"resolvers,omitempty"`
+	Hosts          map[string][]string `json:"hosts,omitempty"`
+	Proxy          string              `json:"proxy,omitempty"`
+	User           string              `json:"user,omitempty"`
+	Password       string              `json:"password,omitempty"`
+	Required       bool                `json:"required,omitempty"`
+	DoHProxy       bool                `json:"dohProxy,omitempty"`
+	CloudDirect    bool                `json:"cloudDirect,omitempty"`
+	CloudProxyDNS  bool                `json:"cloudProxyDNS,omitempty"`
+	GitHubProxyDNS bool                `json:"githubProxyDNS,omitempty"`
+	APTDirect      bool                `json:"aptDirect,omitempty"`
+	Bypass         []string            `json:"bypass,omitempty"`
 }
 
 var ErrDNS = errors.New("DNS 服务不可用或结果未通过检查")
@@ -73,7 +74,7 @@ func (p Profile) Normalized() (Profile, error) {
 	if (p.User == "") != (p.Password == "") || len(p.User) > 255 || len(p.Password) > 255 || strings.Contains(p.User, ":") || strings.IndexFunc(p.Password+p.User, unicode.IsControl) >= 0 {
 		return p, errors.New("代理凭据不完整或包含无效字符")
 	}
-	if p.Proxy == "" && (p.User != "" || p.Required || p.DoHProxy || p.CloudProxyDNS || len(p.Bypass) > 0) {
+	if p.Proxy == "" && (p.User != "" || p.Required || p.DoHProxy || p.CloudProxyDNS || p.GitHubProxyDNS || len(p.Bypass) > 0) {
 		return p, errors.New("请先配置系统代理")
 	}
 	if p.Required && (p.CloudDirect || p.APTDirect || p.DNS == "manual" || p.DNS == "doh" && !p.DoHProxy) {
@@ -81,6 +82,9 @@ func (p Profile) Normalized() (Profile, error) {
 	}
 	if p.CloudProxyDNS && (p.CloudDirect || p.DNS != "system" && p.DNS != "") {
 		return p, errors.New("仅跟随系统 DNS 时可让代理解析中继域名")
+	}
+	if p.GitHubProxyDNS && p.DNS != "system" && p.DNS != "" {
+		return p, errors.New("仅跟随系统 DNS 时可让代理解析 GitHub 发行域名")
 	}
 	if p.DoHProxy && p.DNS != "doh" {
 		return p, errors.New("请先启用 DoH")
@@ -296,6 +300,22 @@ func (p Profile) DialVerified(ctx context.Context, target, proxy string) (net.Co
 		alt.Hosts[u.Hostname()] = append(alt.Hosts[u.Hostname()], ip.String())
 	}
 	return alt.connect(ctx, target)
+}
+
+// DialRelease is reserved for fixed HTTPS release endpoints. A proxy may
+// resolve only these named hosts when explicitly opted in. Explicit DNS,
+// host overrides and bypass rules still take precedence. No direct retry.
+func (p Profile) DialRelease(ctx context.Context, address string) (net.Conn, error) {
+	switch address {
+	case "api.github.com:443", "github.com:443", "release-assets.githubusercontent.com:443", "objects.githubusercontent.com:443":
+	default:
+		return nil, ErrPolicy
+	}
+	h, _, _ := net.SplitHostPort(address)
+	if p.GitHubProxyDNS && p.Proxy != "" && !p.bypass(h) && !p.bootstrap(h) && (p.DNS == "" || p.DNS == "system") {
+		return p.connect(ctx, address)
+	}
+	return p.DialService(ctx, address, false)
 }
 
 // DialService resolves once through the NAS DNS profile, then gives a numeric

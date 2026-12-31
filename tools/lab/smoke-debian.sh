@@ -1,6 +1,6 @@
 #!/bin/bash
 # Exercise install.sh --dedicated from a real Debian systemd serial console.
-# Both boots run as a normal host user. Only the bootstrap has read-only 9p.
+# All boots run as a normal host user. Only the bootstrap has read-only 9p.
 set -euo pipefail
 export LC_ALL=C PATH="$PATH:/usr/sbin:/sbin"
 umask 077
@@ -36,7 +36,7 @@ export ZSLMNAS_IMAGE_GIB=16
 ./tools/lab/pack-builder.sh "$lab"
 ./tools/lab/run-builder.sh "$lab" "$mirror" "$lab/input"
 cd "$lab"
-# A new guest boots a snapshot of the fresh system without any host shares.
+# Use one private overlay for installation and a fresh post-install boot.
 k=$(debugfs -R 'ls -p /boot' stage.fs | awk -F/ '$6~/^vmlinuz-.*-amd64$/ {print substr($6,9)}')
 [[ $k =~ ^[0-9a-z.+-]+-amd64$ ]]
 debugfs -R "dump /boot/vmlinuz-$k kernel" stage.fs
@@ -51,20 +51,31 @@ if [[ -n ${ZSLMNAS_QEMU_PREFIX:-} ]]; then
     export QEMU_MODULE_DIR="$prefix/usr/lib/x86_64-linux-gnu/qemu"
     args=(-L "$prefix/usr/share/qemu" -bios "$prefix/usr/share/seabios/bios-256k.bin")
 fi
+qemu-img create -q -f qcow2 -F raw -b stage.fs dedicated.qcow2
 mkfifo console
 exec 3<>console
-timeout -k 20s 20m qemu-system-x86_64 -nodefaults -nographic -no-reboot -nic none -serial stdio -monitor none \
-    -machine q35 "${accel[@]}" -m 3072 -smp 2 -kernel kernel -initrd ramdisk \
-    -append 'root=/dev/vda rw console=ttyS0,115200 zslmnas_dedicated_lab=1 panic=2 loglevel=3 systemd.show_status=no' \
-    -drive if=virtio,format=raw,file=stage.fs,snapshot=on "${args[@]}" <&3 |
-    while IFS= read -r line; do
-        line=${line//$'\r'/}
-        printf '%s\n' "$line"
-        if [[ $line == 'Type INSTALL ZSLM NAS to continue.' ]]; then
-            printf 'INSTALL ZSLM NAS\r' >&3
-        fi
-    done | tee boot.log
+for stage in install verify; do
+    cmdline='root=/dev/vda rw console=ttyS0,115200 zslmnas_dedicated_lab=1 panic=2 loglevel=3 systemd.show_status=no'
+    if [[ $stage == verify ]]; then cmdline+=' zslmnas_after_install=1'; fi
+    timeout -k 20s 20m qemu-system-x86_64 -nodefaults -nographic -no-reboot -nic none -serial stdio -monitor none \
+        -machine q35 "${accel[@]}" -m 3072 -smp 2 -kernel kernel -initrd ramdisk \
+        -append "$cmdline" -drive if=virtio,format=qcow2,file=dedicated.qcow2 "${args[@]}" <&3 |
+        while IFS= read -r line; do
+            line=${line//$'\r'/}
+            printf '%s\n' "$line"
+            if [[ $line == 'Type INSTALL ZSLM NAS to continue.' ]]; then
+                [[ $stage == install ]] || exit 1
+                printf 'INSTALL ZSLM NAS\r' >&3
+            fi
+        done | tee "$stage.log"
+    grep -qx 'ZSLM-NAS-DEDICATED-EXIT=0' "$stage.log"
+    grep -qx 'PASS  libvirt system connection, empty inventory and default URI' "$stage.log"
+    # The helper queries libvirtd after the console test exits. A skipped
+    # query still exits with status zero, so verify the actual shutdown log.
+    if grep -Fq "Can't connect to default" "$stage.log"; then exit 1; fi
+    grep -Fq 'no running guests.' "$stage.log"
+done
 exec 3>&-
-grep -qx 'ZSLM-NAS-DEDICATED-EXIT=0' boot.log
-[[ $(grep -cx 'Type INSTALL ZSLM NAS to continue.' boot.log) == 4 ]]
-echo 'PASS  Debian console installer and orderly shutdown'
+[[ $(grep -cx 'Type INSTALL ZSLM NAS to continue.' install.log) == 4 ]]
+grep -qx 'PASS  cold boot retained certificate, services, console and VM management' verify.log
+echo 'PASS  Debian console installer, cold boot and orderly shutdown'

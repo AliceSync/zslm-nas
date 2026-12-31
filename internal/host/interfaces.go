@@ -27,6 +27,8 @@ const (
 	runtimeLinks  = "/run/systemd/network"
 	savedLinks    = "/etc/systemd/network"
 	linkTrial     = appliance.LinkTrial
+	primaryLink   = savedLinks + "/20-zslm-nas.network"
+	spareLink     = savedLinks + "/30-zslm-nas-spare.network"
 	netHeader     = "# managed by zslm-nas/networkd v1\n"
 	trialLifetime = 120 * time.Second
 )
@@ -46,6 +48,7 @@ type InterfaceStatus struct {
 	MTU       int        `json:"mtu"`
 	Up        bool       `json:"up"`
 	Speed     int        `json:"speed,omitempty"`
+	Spare     bool       `json:"spare,omitempty"`
 	Wireless  bool       `json:"wireless"`
 	Addresses []string   `json:"addresses"`
 	Gateway   string     `json:"gateway,omitempty"`
@@ -139,7 +142,11 @@ func (c LinkConfig) document(mac string) ([]byte, error) {
 		return nil, e
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s[Match]\nMACAddress=%s\n\n[Link]\nRequiredForOnline=routable\n", netHeader, mac)
+	required := "routable"
+	if c.Mode == "static" && c.Gateway == "" {
+		required = "no"
+	}
+	fmt.Fprintf(&b, "%s[Match]\nMACAddress=%s\n\n[Link]\nRequiredForOnline=%s\n", netHeader, mac, required)
 	if c.MTU > 0 {
 		fmt.Fprintf(&b, "MTUBytes=%d\n", c.MTU)
 	}
@@ -292,15 +299,29 @@ func inspectLink(link net.Interface, trial *LinkTrial) InterfaceStatus {
 			path = strings.TrimPrefix(line, "NETWORK_FILE=")
 		}
 	}
-	allowed := path == savedLinks+"/20-zslm-nas.network" || path == file || path == linkTrial && trial != nil && trial.MAC == mac
+	s.Spare = path == spareLink && !s.Wireless
+	allowed := path == primaryLink || s.Spare || path == file || path == linkTrial && trial != nil && trial.MAC == mac
 	if !allowed || !available(networkctl) {
 		s.Blocked = "当前不由作死Nas 的 systemd-networkd 配置管理"
 		return s
 	}
-	if current == nil {
-		current, _ = os.ReadFile(savedLinks + "/20-zslm-nas.network")
+	if path == linkTrial {
+		current, err = managedLinkFile(linkTrial)
+	} else if path == primaryLink || s.Spare {
+		if current != nil {
+			s.Blocked = "系统未应用当前网卡配置，请检查 networkd"
+			return s
+		}
+		current, err = os.ReadFile(path)
+	}
+	if err != nil || len(current) == 0 {
+		s.Blocked = "当前网卡配置不可读"
+		return s
 	}
 	s.Config = parseLinkConfig(string(current))
+	if s.Spare {
+		s.Config = LinkConfig{Mode: "dhcp", Metric: 2048}
+	}
 	s.Token = revisionOf([]string{name, mac, strconv.Itoa(link.Index), string(current)})
 	return s
 }
@@ -351,7 +372,24 @@ func (m *Machine) readLinks(ctx context.Context) (Interfaces, error) {
 		}
 		s.Items = append(s.Items, item)
 	}
+	rejectAmbiguousLinks(s.Items)
 	return s, nil
+}
+
+func rejectAmbiguousLinks(items []InterfaceStatus) {
+	counts := map[string]int{}
+	for _, item := range items {
+		if item.Driver != "" && validLinkMAC(item.MAC) {
+			counts[item.MAC]++
+		}
+	}
+	for i := range items {
+		item := &items[i]
+		if item.Blocked == "" && counts[item.MAC] > 1 {
+			item.Blocked = "多张网卡使用同一 MAC 地址，请先修正设备标识"
+			item.Token = ""
+		}
+	}
 }
 
 func anyAddress(item InterfaceStatus, address string) bool {

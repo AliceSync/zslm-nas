@@ -173,7 +173,7 @@ func fetchReleases(ctx context.Context, p netcfg.Profile) (releaseVersions, erro
 			if address != "api.github.com:443" {
 				return nil, netcfg.ErrPolicy
 			}
-			return p.DialService(ctx, address, false)
+			return p.DialRelease(ctx, address)
 		},
 		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12},
 		TLSHandshakeTimeout:    10 * time.Second,

@@ -1,4 +1,4 @@
-import {$,state,demo,api,esc,icon,action,field,hint,attempt,notice,openApp} from './core.js'
+import {$,state,demo,api,esc,icon,action,tool,field,hint,attempt,notice,openApp} from './core.js'
 
 import {RFBKeyboard,packet,typeKeys,guestPoint} from './rfb-input.js'
 
@@ -228,44 +228,131 @@ export class Screen{
 
 const termKeys={Enter:'\r',Escape:'\x1b',Backspace:'\x7f',Delete:'\x1b[3~',Tab:'\t',Insert:'\x1b[2~',Home:'\x1b[H',End:'\x1b[F',PageUp:'\x1b[5~',PageDown:'\x1b[6~',F1:'\x1bOP',F2:'\x1bOQ',F3:'\x1bOR',F4:'\x1bOS',F5:'\x1b[15~',F6:'\x1b[17~',F7:'\x1b[18~',F8:'\x1b[19~',F9:'\x1b[20~',F10:'\x1b[21~',F11:'\x1b[23~',F12:'\x1b[24~'}
 const arrows={ArrowUp:'A',ArrowDown:'B',ArrowRight:'C',ArrowLeft:'D'}
-export async function terminal(w){
- let link=null,observer,screen,connecting=false
+// One window owns the tab strip. Each terminal owns its stream, input
+// queue, emulator and resize observer. Switching tabs preserves the PTY.
+export function terminal(w){
+ const tabs=new Map()
+ let next=1,current
+ w.html(`<div class="ssh-shell"><div class="ssh-strip">
+   <div class="ssh-tabs" role="tablist" aria-label="SSH 会话"></div>
+   ${tool('plus','新建 SSH 标签','newTab')}</div>
+   <div class="ssh-panes"></div></div>`)
+ const strip=$('.ssh-tabs',w.body),panes=$('.ssh-panes',w.body)
+ function show(tab,keyboard=false){
+  if(!tab||w.closed)return
+  for(const item of tabs.values()){
+   const selected=item===tab
+   item.panel.hidden=!selected
+   item.label.tabIndex=selected?0:-1
+   item.label.setAttribute('aria-selected',String(selected))
+   item.root.classList.toggle('selected',selected)
+  }
+  current=tab
+  tab.root.scrollIntoView({block:'nearest',inline:'nearest'})
+  if(keyboard)tab.label.focus({preventScroll:true})
+  else tab.term.focus()
+ }
+ function create(){
+  if(tabs.size>=12){notice('已打开 12 个终端标签，请先关闭不需要的标签');return}
+  const id=String(next++),title=(demo()?'guest':state.me.ssh||state.me.user)+' · '+id
+  const root=document.createElement('div'),panel=document.createElement('div')
+  root.className='ssh-tab'
+  root.dataset.sshTab=id
+  root.innerHTML=`<button role="tab" id="ssh-tab-${id}" aria-controls="ssh-panel-${id}" data-act="showSSH">
+   <i aria-hidden="true"></i><span>${esc(title)}</span></button>${tool('close','关闭标签 '+id,'closeSSH')}`
+  const label=$('[role=tab]',root)
+  panel.className='ssh-pane'
+  panel.dataset.sshPane=id
+  panel.id='ssh-panel-'+id
+  panel.setAttribute('role','tabpanel')
+  panel.setAttribute('aria-labelledby',label.id)
+  strip.append(root);panes.append(panel)
+  const term=terminalTab(w,panel,status=>{
+   root.dataset.status=status
+   label.title=title+' · '+status
+   label.setAttribute('aria-label',label.title)
+  })
+  const tab={root,panel,label,term,id}
+  tabs.set(id,tab)
+  show(tab)
+ }
+ function remove(tab,keyboard=false){
+  if(!tab)return
+  const order=Array.from(tabs.values()),index=order.indexOf(tab)
+  tab.term.dispose()
+  tabs.delete(tab.id)
+  tab.root.remove();tab.panel.remove()
+  if(!tabs.size){w.close();return}
+  if(current===tab)show(order[index+1]||order[index-1],keyboard)
+  else current.term.focus()
+ }
+ strip.onkeydown=e=>{
+  if(e.target.getAttribute('role')!=='tab')return
+  const order=Array.from(tabs.values()),i=order.indexOf(current)
+  const index={ArrowLeft:(i+order.length-1)%order.length,ArrowRight:(i+1)%order.length,Home:0,End:order.length-1}[e.key]
+  if(e.key==='Delete'){e.preventDefault();remove(current,true)}
+  else if(Number.isInteger(index)){e.preventDefault();show(order[index],true)}
+ }
+ w.act=(act,b)=>{
+  const tab=tabs.get(b.closest('[data-ssh-tab]')?.dataset.sshTab)
+  if(act==='newTab')create()
+  else if(act==='showSSH')show(tab)
+  else if(act==='closeSSH')remove(tab)
+  else if(current?.panel.contains(b))return current.term.act(act)
+ }
+ w.navigate=params=>{if(params.newTab)create()}
+ w.refresh=()=>current?.term.refresh()
+ w.focus=()=>current?.term.focus()
+ w.clean.push(()=>{for(const tab of tabs.values())tab.term.dispose();tabs.clear()})
+ create()
+}
+
+function terminalTab(w,body,report){
+ let link=null,observer,screen,connecting=false,closed=false
+ function html(s){if(!closed)body.innerHTML=s}
+ function focus(){
+  if(!closed&&!body.hidden&&state.top===w&&!w.el.hidden)
+   $('.term-input:not(:disabled),[data-act=connect]',body)?.focus({preventScroll:true})
+ }
  function stop(){
   link?.stop();link=null;observer?.disconnect()
   if(screen)screen.send=()=>{}
  }
  function initial(){
-  stop()
-  w.html(`<div class="term-start"><div>${icon('terminal',42)}
+  stop();report('未连接')
+  html(`<div class="term-start"><div>${icon('terminal',42)}
    <h2>${demo()?'离线演示终端':'连接本机 SSH'}</h2>
    <p>${demo()?'这里提供几个固定的演示命令。不会启动 Shell 或连接真实主机。':'以当前管理员的系统身份登录，执行 sudo 时请使用系统密码。'}</p>
    ${action(demo()?'打开终端':'连接 SSH','connect','terminal','primary')}</div></div>`)
  }
  async function start(){
-  if(link||connecting||w.closed)return
-  connecting=true
-  try{await connect()}finally{connecting=false}
+  if(link||connecting||closed)return
+  connecting=true;report('连接中')
+  try{await connect();if(!closed&&!link&&!screen)initial()}
+  catch(e){if(!closed){initial();notice(e.message,true)}}
+  finally{connecting=false}
  }
  async function connect(){
   if(!demo()){
    if(!state.me.managed)throw Error('请使用专用系统安装脚本启用管理员身份绑定')
    const identity=await api('system?view=identity')
+   if(closed)return
    if(!identity.activated){notice('请先激活自己的系统登录账户');openApp('system',{tab:'ssh'});return}
   }
-  if(w.closed)return
+  if(closed)return
   const conn=await api('console',{kind:'ssh',name:state.me.ssh||'',cols:88,rows:24})
   const session=streamSession(conn.id)
-  if(w.closed){session.stop();return}
-  link=session
+  if(closed){session.stop();return}
+  link=session;report('已连接')
   const send=text=>attempt(()=>session.send(utf8.encode(text)))
-  w.html(`<div class="terminal-body">
+  html(`<div class="terminal-body">
    <div class="term-bar"><span class="live">${demo()?'演示 · guest@zslm':'SSH · 127.0.0.1'}</span><span class="spread"></span>
    ${action('Ctrl+C','interrupt','','compact')+action('Tab','tab','','compact')+action('Esc','esc','','compact')+action('断开','disconnect','','compact')}</div>
    <div class="terminal" role="log" aria-label="终端输出"></div>
    <textarea class="term-input" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="终端输入"></textarea>
    <span class="char-test">MMMMMMMMMM</span>
    </div>`)
-  const term=$('.terminal',w.body),input=$('.term-input',w.body),metrics=$('.char-test',w.body)
+  const term=$('.terminal',body),input=$('.term-input',body),metrics=$('.char-test',body)
   const vt=new Screen(term,send);screen=vt
   term.addEventListener('click',()=>{if(!getSelection()?.toString())input.focus({preventScroll:true})})
   const size=()=>{
@@ -294,7 +381,7 @@ export async function terminal(w){
    send(vt.bracket?'\x1b[200~'+s+'\x1b[201~':s)
   }
   input.oninput=e=>{if(!e.isComposing&&input.value){send(input.value);input.value=''}}
-  if(state.top===w&&!w.el.hidden)input.focus({preventScroll:true});size()
+  focus();size()
   try{
    const reader=await session.stream(),decoder=new TextDecoder()
    while(!session.stopped){
@@ -306,8 +393,9 @@ export async function terminal(w){
   finally{
    if(session===link){
     stop()
-    if(!w.closed){
-     const bar=$('.term-bar',w.body)
+    if(!closed){
+     report('已断开')
+     const bar=$('.term-bar',body)
      bar.innerHTML=`<span>连接已关闭</span><span class="spread"></span>${action('重新连接','connect','play','compact')}`
      input.disabled=true
      vt.show=false;vt.paint()
@@ -315,21 +403,19 @@ export async function terminal(w){
    }
   }
  }
- w.act=async act=>{
-  if(act==='connect')return start()
-  if(act==='disconnect'){initial();return}
+ function act(name){
+  if(name==='connect')return start()
+  if(name==='disconnect'){initial();return}
   if(link){
-   if(act==='interrupt')screen.send('\x03')
-   if(act==='tab')screen.send('\t')
-   if(act==='esc')screen.send('\x1b')
-   $('.term-input',w.body)?.focus()
+   if(name==='interrupt')screen.send('\x03')
+   if(name==='tab')screen.send('\t')
+   if(name==='esc')screen.send('\x1b')
+   $('.term-input',body)?.focus()
   }
  }
- w.refresh=()=>{if(!link)initial();else $('.term-input',w.body)?.focus()}
- w.focus=()=>$('.term-input',w.body)?.focus({preventScroll:true})
- w.clean.push(stop)
- w.html('<div class="term-start">正在连接终端…</div>')
- start().then(()=>{if(!link&&!w.closed&&!screen)initial()}).catch(e=>{if(!w.closed){initial();notice(e.message,true)}})
+ html('<div class="term-start">正在连接终端…</div>')
+ start()
+ return {act,focus,refresh(){if(!connecting&&!link)start();else focus()},dispose(){closed=true;stop()}}
 }
 
 // RFB 3.8, raw true-colour rectangles and DesktopSize. The NAS agent opens

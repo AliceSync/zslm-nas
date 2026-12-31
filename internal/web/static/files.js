@@ -1,9 +1,10 @@
-import {prompts,$,$$,state,admin,demo,api as request,icon,esc,action,tool,popup,menuItem,notice,attempt,field,pre,hint,empty,loading,bytes,date,openApp,humanPath,join,parent,pathURL,downloadURL,copyText} from './core.js'
+import {prompts,$,$$,state,demo,api as request,icon,esc,action,tool,popup,menuItem,notice,attempt,field,pre,hint,empty,loading,bytes,date,openApp,humanPath,join,parent,pathURL,downloadURL,copyText} from './core.js'
 import {volumeUsage,sync} from './overview.js'
 import {uploadBatch,transferring,discarded} from './transfers.js'
 
-const rights={1:'浏览',2:'读取',4:'新建',8:'修改',16:'删除'}
-export const modes=n=>Object.entries(rights).filter(([bit])=>n&Number(bit)).map(x=>x[1]).join('、')||'无'
+import {pinItems,pinCommand,shortcutMenu} from './shortcuts.js'
+import {folderAccess,modes} from './folder-access.js'
+export {modes}
 const ext=v=>v.name.split('.').pop().toLowerCase()
 function kind(v){
  if(v.dir)return 'folder'
@@ -194,7 +195,7 @@ function browserFor(scope,owner){
   const html=`<div class="line">${fileIcon(v,true)}<h2>${esc(v.name)}</h2></div>
   <dl class="kv"><dt>位置</dt><dd>${esc(v.path)}</dd><dt>类型</dt><dd>${v.dir?'目录':esc(ext(v).toUpperCase())+' 文件'}</dd>
   ${!v.dir?`<dt>文件大小</dt><dd>${bytes(v.size)} · ${v.size.toLocaleString()} 字节</dd>`:''}
-  <dt>上次修改</dt><dd>${date(v.modified)}</dd><dt>有效权限</dt><dd>${modes(v.rights)}</dd></dl>
+  ${manage&&v.dir?`<dt>目录所有者</dt><dd>${esc(v.owner||'系统管理')}</dd>`:''}<dt>上次修改</dt><dd>${date(v.modified)}</dd><dt>有效权限</dt><dd>${modes(v.rights)}</dd></dl>
   <div class="toolbar">${action('复制路径','path','copy')}${canRead(v)&&!v.dir?action('SHA-256','hash','shield'):''}
   ${canRead(v)?action(v.dir?'下载 ZIP':'下载','download','download'):''}</div><div class="codebox" hidden></div>`
   return view('属性',html,{ready:form=>{
@@ -220,22 +221,75 @@ function browserFor(scope,owner){
   let serial=0,sort='name',limit=150,pages=[''],paused=[]
   function selection(){return list.filter(v=>selected.has(v.path))}
   const icons=v=>fileIcon(v)
-  const reload=()=>go(dir,search)
+  let bin=params.tab==='trash'
+  const render=html=>w.html(`<div class="file-space">
+   <nav class="file-tabs" aria-label="文件视图">
+    <button data-act="showFiles" aria-pressed="${!bin}">${icon('folder',16)}${rootTitle}</button>
+    <button data-act="showTrash" aria-pressed="${bin}">${icon('trash',16)}回收站</button>
+   </nav>${html}</div>`)
+  let removed=[],binPages=[''],binNext=''
+  async function showTrash(stack=['']){
+   const ticket=++serial
+   clearTimeout(changed)
+   bin=true;selected.clear();removed=[]
+   w.body.inert=w.layers.length>0
+   w.body.removeAttribute('aria-busy')
+   render(loading())
+   try{
+    const page=await api('trash?paged=1&cursor='+pathURL(stack.at(-1)))
+    if(ticket!==serial||w.closed)return
+    binPages=stack;binNext=page.next||'';removed=page.items
+    render(`<div class="file-trash page" data-scope="${scope}">
+     <div class="section-title wrap"><div><h2>${manage?'全部回收站':'我的回收站'}</h2>
+      <small>${manage?'所有用户及共享服务':'仅显示本人删除且仍有权限的项目'} · 本页 ${removed.length} 项</small>
+     </div>${pager(binPages,binNext)}</div>
+     ${removed.length?`<div class="table-wrap adapt"><table>
+     <thead><tr><th>名称与原始位置</th><th>删除时间</th><th>操作人</th><th></th></tr></thead>
+     <tbody>${removed.map((v,i)=>`<tr data-key="${i}"><td><div class="line">${fileIcon({...v,name:v.path})}<div class="stack-info" title="${esc(v.path)}"><strong>${esc(v.path.split('/').pop())}</strong><small>${esc(parent(v.path))}</small></div></div></td>
+      <td data-label="删除时间">${date(v.time)}</td><td data-label="操作人">${esc(v.user)}</td>
+      <td class="actions"><div class="toolbar">${action('还原','restore','undo','compact')}${tool('trash','永久删除','purge')}</div></td></tr>`).join('')}</tbody>
+     </table></div>`:empty('回收站是空的','trash')}
+    </div>`)
+   }catch(e){
+    if(ticket!==serial||w.closed)return
+    if(stack.length>1)return showTrash()
+    render(empty('无法读取回收站','warn',e.message))
+   }
+  }
+  async function trashAction(act,b){
+   if(act==='pageNext'&&binNext)return showTrash([...binPages,binNext])
+   if(act==='pagePrev'&&binPages.length>1)return showTrash(binPages.slice(0,-1))
+   if(!['purge','restore'].includes(act))return
+   const v=removed[Number(b.closest('tr')?.dataset.key)],del=act==='purge'
+   if(!v)return
+   const done=await dialog(del?'永久删除':'还原文件',`<p class="selectable">${esc(v.path)}</p>`+
+    (del?hint('文件及其内容将永久删除。请输入 PURGE 确认。','warning')+field('确认短语','confirm','','text','required'):hint('恢复至原始位置，不会覆盖同名文件。如果原目录已不存在，请先重建目录。')),
+    {danger:del,ok:del?'永久删除':'还原',submit:x=>run(act,'',{id:v.id,confirm:x.confirm||''})})
+   if(done){
+    await showTrash()
+    const other=state.windows.get(manage?'files':'adminfiles')
+    if(other&&!other.layers.length)other.onTrashChange?.(parent(v.path))
+    sync(true)
+   }
+  }
+  const reload=()=>bin?showTrash():go(dir,search)
+  w.onTrashChange=path=>bin?attempt(reload):w.onTransfer(path)
   let changed
   w.onTransfer=path=>{
-   if(path!==dir||w.closed||w.layers.length)return
+   if(bin||path!==dir||w.closed||w.layers.length)return
    clearTimeout(changed)
    changed=setTimeout(()=>{
-    if(path===dir&&!w.closed&&!w.layers.length&&!search&&!selected.size&&pages.length===1&&
+    if(!bin&&path===dir&&!w.closed&&!w.layers.length&&!search&&!selected.size&&pages.length===1&&
      !w.body.hasAttribute('aria-busy')&&!w.body.querySelector('input:focus'))attempt(reload)
    },360)
   }
   w.clean.push(()=>clearTimeout(changed))
   async function go(path,word='',history=['']){
    const n=++serial
+   if(bin){bin=false;data=null;removed=[]}
    w.body.setAttribute('aria-busy','true')
    w.body.inert=true
-   if(!data)w.html(loading())
+   if(!data)render(loading())
    let current,found,pending,root
    try{
     ;[current,pending,root]=await Promise.all([entries(path,history.at(-1)),api('uploads'),path==='/'?null:entries('/')])
@@ -243,7 +297,8 @@ function browserFor(scope,owner){
     if(word)found=await api('search?path='+pathURL(path)+'&q='+pathURL(word))
    }catch(e){
     if(n!==serial||w.closed)return
-    if(!data&&path!=='/'&&[403,404].includes(e.status)){
+    if(path!=='/'&&[403,404].includes(e.status)){
+     data=null;list=[];selected.clear()
      notice('目录不可用，已返回可访问的存储位置',true)
      return go('/')
     }
@@ -267,14 +322,13 @@ function browserFor(scope,owner){
     const usage=volumeUsage(v)
     return `<button class="place ${dir.startsWith(v.path+'/')||dir===v.path?'active':''}" data-act="goto" data-path="${esc(v.path)}">${icon('disk',18)}<span class="clip">${esc(humanPath(v.path))}</span><div class="meter"><i style="width:${usage.percent}%"></i></div></button>`
    }).join('')
-   w.html(`<div class="split browser">
+   render(`<div class="split browser">
     <aside class="nav">
      <button class="${dir==='/'?'active':''}" data-act="goto" data-path="/">${icon('home')}${rootTitle}</button>
      ${!manage&&home?`<button class="${dir===home?'active':''}" data-act="goto" data-path="${esc(home)}">${icon('user')}个人目录</button>
      <button class="quota-chip" data-act="usage">${icon('info',15)}${state.overview?.quota?'配额 '+bytes(state.overview.quota):'容量用量'}</button>`:''}
      <label>存储位置</label>${volumeBar}<hr>
      <button data-act="sync">${icon('sync')}同步状态</button>
-     <button data-act="showTrash">${icon('trash')}回收站</button>
     </aside>
     <div class="file-main">
      <div class="crumbs">${tool('up','上一级','up',dir==='/'?'disabled':'')}<div><button data-act="goto" data-path="/">${rootTitle}</button>${crumb}</div>
@@ -285,6 +339,8 @@ function browserFor(scope,owner){
       <input type="file" multiple hidden>
       <div class="selected-tools"></div>
       <div class="spread"></div>
+      ${dir!=='/'?tool('pin','当前目录快捷方式','folder-pin'):''}
+      ${manage&&dir!=='/'?tool('shield','当前目录权限','folder-access'):''}
       <select aria-label="排序" class="sort">${Object.entries({name:'名称',time:'时间',size:'大小'}).map(([k,v])=>`<option value="${k}" ${k===sort?'selected':''}>${v}</option>`).join('')}</select>
       ${tool(mode==='list'?'grid':'list',mode==='list'?'网格视图':'列表视图','layout')}
      </div>
@@ -310,18 +366,19 @@ function browserFor(scope,owner){
    const body=$('.file-scroll',w.body)
    const rows=list.slice(0,limit).map((v,i)=>{
     const attr=`data-file="${i}" data-act="choose"`
+    const attribution=v.dir&&manage?`<small class="file-owner">${esc(v.owner?'所有者 · '+v.owner:'系统管理')}</small>`:''
     const name=esc(parent(v.path)==='/'?humanPath(v.path):v.name)
     if(mode==='grid')return `<div ${attr} class="file-grid-cell" title="${esc(v.path)}">
      <input type="checkbox" aria-label="选择 ${name}" data-act="mark">
-     <button data-act="browse" type="button">${fileIcon(v,true)}<span>${name}</span></button>${tool('more','更多操作','menu')}</div>`
+     <button data-act="browse" type="button">${fileIcon(v,true)}<span>${name}</span>${attribution}</button>${tool('more','更多操作','menu')}</div>`
     return `<tr ${attr}>
      <td><input data-act="mark" type="checkbox" aria-label="选择 ${name}"></td>
-     <td><button data-act="browse" class="file-name" title="${esc(v.path)}">${icons(v)}<span class="stack-info"><strong>${name}</strong>${search?'<small>'+esc(parent(v.path))+'</small>':''}</span></button></td>
-     <td>${v.dir?'—':bytes(v.size)}</td><td class="file-time">${date(v.modified)}</td>
+     <td><button data-act="browse" class="file-name" title="${esc(v.path)}">${icons(v)}<span class="stack-info"><strong>${name}</strong>${attribution}${search?'<small>'+esc(parent(v.path))+'</small>':''}</span></button></td>
+     <td>${v.dir?(manage?tool('shield','目录权限','acl'):'—'):bytes(v.size)}</td><td class="file-time">${date(v.modified)}</td>
      <td>${tool('more','更多操作','menu')}</td></tr>`
    }).join('')
    body.innerHTML=!list.length?empty(search?'没有匹配的文件':'此目录为空','folder',canAdd(data.current)?'可拖入文件，或使用上方按钮上传。':''):
-    (mode==='grid'?`<div class="file-grid">${rows}</div>`:`<table class="file-list"><thead><tr><th><input type="checkbox" aria-label="全选当前页" data-act="markAll"></th><th>名称</th><th>大小</th><th class="file-time">修改时间</th><th></th></tr></thead><tbody>${rows}</tbody></table>`)+
+    (mode==='grid'?`<div class="file-grid">${rows}</div>`:`<table class="file-list"><thead><tr><th><input type="checkbox" aria-label="全选当前页" data-act="markAll"></th><th>名称</th><th>${manage?'大小 / 权限':'大小'}</th><th class="file-time">修改时间</th><th></th></tr></thead><tbody>${rows}</tbody></table>`)+
     (list.length>limit?`<div class="load-more">${action('显示更多 · 余下 '+(list.length-limit)+' 项','more','','flat')}</div>`:'')
    mark()
    body.oncontextmenu=e=>{
@@ -385,10 +442,12 @@ function browserFor(scope,owner){
    if(selectedFile)await uploads([selectedFile],parent(selectedJob.path))
    if(!w.closed)await reload()
   }
+  const shortcut=v=>({app:manage?'adminfiles':'files',path:v.path})
   function menu(anchor,v){
    const movable=removable(v),regular=parent(v.path)!=='/'
    const html=(v.dir||canRead(v)?menuItem('browse',v.dir?'folder':'eye',v.dir?'打开':'查看'):'')+
      (canRead(v)?menuItem('download','download',v.dir?'下载 ZIP':'下载'):'')+
+     (v.dir?'<hr>'+pinItems(shortcut(v)):'')+
      (manage&&!v.dir&&ext(v)==='iso'?menuItem('install','vm','安装虚拟机'):'')+
      (regular&&canRead(v)?'<hr>'+menuItem('copy','copy','复制到…'):'')+
      (movable&&canRead(v)?menuItem('move','move','移动到…')+menuItem('rename','edit','重命名'):'')+
@@ -398,10 +457,15 @@ function browserFor(scope,owner){
   }
   async function itemAction(act,items){
    const v=items[0];if(!v)return
+   if(v.dir&&/^(un)?pin-/.test(act))return pinCommand(act,shortcut(v))
    if(act==='browse')return v.dir?go(v.path):preview(v,reload,list)
    if(act==='detail')return detail(v)
    if(act==='download')return downloadURL(contentURL(v))
-   if(act==='acl')return openApp('policy',{path:v.path})
+   if(act==='acl'&&manage){
+    if(!v.dir)return openApp('policy',{path:v.path})
+    if(await folderAccess(w,v))await reload()
+    return
+   }
    if(act==='install')return openApp('vm',{path:v.path})
    if(act==='rename'){
     const saved=await dialog('重命名',field('新名称','name',v.name,'text','required'),{ok:'保存',submit:x=>run('move',v.path,{etag:v.etag,to:join(parent(v.path),x.name)})})
@@ -427,10 +491,14 @@ function browserFor(scope,owner){
    }
   }
   w.act=async(act,b)=>{
+   if(act==='showTrash')return showTrash()
+   if(act==='showFiles')return go(dir,search)
+   if(bin)return trashAction(act,b)
    const idx=b?.closest('[data-file]')?.dataset.file
    const v=idx!=null?list[Number(idx)]:null
    switch(act){
-    case 'showTrash':return openApp('trash',{admin:manage})
+    case 'folder-pin':return shortcutMenu(b,shortcut(data.current))
+    case 'folder-access':return itemAction('acl',[data.current])
     case 'usage':{
      const q=await request('quota')
      return view('个人目录用量',`<div class="card stack"><b class="selectable">${esc(q.home)}</b><strong>${bytes(q.used)} / ${q.quota?bytes(q.quota):'无限额'}</strong>
@@ -465,46 +533,12 @@ function browserFor(scope,owner){
    }
   }
   w.refresh=reload
-  w.navigate=({path})=>path?go(path):reload()
+  w.navigate=({path,tab})=>tab==='trash'?showTrash():path?go(path):tab==='files'?go(dir):reload()
   await reload()
  }
 
- async function trash(w){
-  let list=[],history=[''],next='',request=0
-  const load=async(stack=[''])=>{
-   const ticket=++request
-   const page=await api('trash?paged=1&cursor='+pathURL(stack.at(-1)))
-   if(ticket!==request)return
-   history=stack;next=page.next||'';list=page.items
-   w.html(`<div class="page"><div class="section-title"><div><h2>${manage?'全部回收站':'我的回收站'}</h2><small>本页 ${list.length} 项 · 还原时不会覆盖同名文件</small></div>${pager(history,next)}${admin()?action(manage?'只看个人':'管理全部','toggleTrash','users'):''}${action('打开文件管理','open','folder','','data-open="'+(manage?'adminfiles':'files')+'"')}</div>
-   ${list.length?`<div class="table-wrap adapt"><table><thead><tr><th>名称与原始位置</th><th>删除时间</th><th>操作人</th><th></th></tr></thead>
-   <tbody>${list.map((v,i)=>`<tr data-key="${i}"><td><div class="line">${fileIcon({...v,name:v.path})}<div class="stack-info" title="${esc(v.path)}"><strong>${esc(v.path.split('/').pop())}</strong><small>${esc(parent(v.path))}</small></div></div></td>
-   <td data-label="删除时间">${date(v.time)}</td><td data-label="操作人">${esc(v.user)}</td>
-   <td class="actions"><div class="toolbar">${action('还原','restore','undo','compact')}${tool('trash','永久删除','purge')}</div></td></tr>`).join('')}</tbody></table></div>`:empty('回收站是空的','trash')}
-   </div>`)
-  }
-  w.act=async(act,b)=>{
-   if(act==='pageNext'&&next)return load([...history,next])
-   if(act==='pagePrev'&&history.length>1)return load(history.slice(0,-1))
-   if(act==='toggleTrash')return w.navigate({admin:!manage})
-   if(!['purge','restore'].includes(act))return
-   const v=list[Number(b.closest('tr').dataset.key)],del=act==='purge'
-   const done=await dialog(del?'永久删除':'还原文件',`<p class="selectable">${esc(v.path)}</p>`+
-     (del?hint('文件及其内容将永久删除。请输入 PURGE 确认。','warning')+field('确认短语','confirm','','text','required'):hint('恢复至原始位置。如果原目录已不存在，请先重建目录。')),
-    {danger:del,ok:del?'永久删除':'还原',submit:x=>run(act,'',{id:v.id,confirm:x.confirm||''})})
-   if(done){await load();await state.windows.get(manage?'adminfiles':'files')?.refresh?.();sync(true)}
-  }
-  w.refresh=()=>load()
-  w.navigate=p=>{if(p&&Object.hasOwn(p,'admin')){request++;return trashView(w,p)}return load()}
-  await load()
- }
-
- return {files,trash,picker,pathField,bindPaths,mediaType,playFromListing}
+ return {files,picker,pathField,bindPaths,mediaType,playFromListing}
 }
 export const files=(w,p)=>browserFor('personal',w).files(w,p)
 export const adminFiles=(w,p)=>browserFor('admin',w).files(w,p)
 export const {picker,pathField,bindPaths,mediaType,playFromListing}=browserFor('')
-async function trashView(w,params){
- return browserFor(admin()&&params?.admin?'admin':'personal',w).trash(w)
-}
-export {trashView as trash}

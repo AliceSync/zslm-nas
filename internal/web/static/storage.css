@@ -1,11 +1,11 @@
 .layout-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .layout-grid:empty{display:none}
-.layout-card{display:flex;align-items:flex-start;gap:9px;padding:12px;cursor:pointer;border-radius:13px;border:1px solid var(--line);background:white;color:var(--text);font-size:13px}
+.layout-card{display:flex;align-items:flex-start;gap:9px;padding:12px;cursor:pointer;border-radius:13px;border:1px solid var(--line);background:var(--surface);color:var(--text);font-size:13px}
 .layout-card:has(:checked){border-color:var(--blue);background:var(--blue-bg);box-shadow:0 0 0 1px var(--blue)}
 .layout-card>span{display:grid;gap:4px;flex:1}
 .layout-card strong{color:var(--blue2);font-variant-numeric:tabular-nums}
 .layout-card input{width:16px;height:16px;margin:2px 0 0;accent-color:var(--blue)}
-.layout-bar{height:5px;background:#c6d5e7;border-radius:8px;overflow:hidden;margin:2px 0 4px}
+.layout-bar{height:5px;background:var(--border);border-radius:8px;overflow:hidden;margin:2px 0 4px}
 .layout-bar i{display:block;background:var(--accent,var(--blue));height:100%;border-radius:inherit}
 .app-storage .disk-line{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
 .app-storage .disk-line .stack-info{flex:1 1 140px;overflow-wrap:anywhere}
@@ -16,10 +16,10 @@
 .pool-view{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px 24px}
 .pool-view details{grid-column:1/-1;border-top:1px solid var(--line);padding-top:12px}
 .pool-members{border-left:1px solid var(--line);padding-left:20px;display:flex;flex-direction:column;gap:7px;font-size:13px}
-.member-summary{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:9px 11px;background:#f3f7fd;border-radius:11px;font-size:13px;color:var(--text);flex-wrap:wrap}
+.member-summary{display:flex;align-items:center;gap:10px;width:100%;text-align:left;padding:9px 11px;background:var(--soft);border-radius:11px;font-size:13px;color:var(--text);flex-wrap:wrap}
 .member-summary .stack-info{flex:1 1 120px;overflow-wrap:anywhere}
 .member-summary>svg{color:var(--blue2)}
-.member-summary.unresolved{background:#fff1ec}
+.member-summary.unresolved{background:var(--alert-bg)}
 button.member-summary:hover{background:var(--blue-bg);box-shadow:inset 0 0 0 1px var(--blue)}
 .pool-view.system-dir{display:block}
 .system-dir>.stack{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:center;gap:10px 32px}

@@ -1,0 +1,31 @@
+/* Embedded panel. Keep the provider's controls and typography, and use
+   the desktop palette when the user switches to night mode. */
+:root {--side:clamp(196px,17vw,246px)}
+:root[data-scheme=dark]{
+ color-scheme:dark;
+ --text:#f0f4ff;--ink:#d4dff5;--muted:#b3c2de;--subtle:#9cabc8;
+ --line:#354765;--stroke:#465b7d;--bg:#162338;--primary:#a3b8ff;--hover:#cad8ff;
+ --tint:#2b4069;--shadow:0 4px 14px #0a152321;
+ --nas-text:var(--text);--nas-muted:var(--muted);--nas-stroke:var(--stroke);--nas-bg:var(--bg);--nas-primary:var(--primary);
+ --nas-paper:#202e46;--nas-hover:#2c405c;--nas-quiet:#19283e;
+ --nas-ok:#5cdcb7;--nas-danger:#ff9caa;--nas-warning:#ffc277;--nas-iris:#bc9bff;
+ --nas-tint:#28406b;--nas-pink:#4d2a45;--nas-amber:#463426;
+ --nas-violet:#352e56;--nas-green:#153e3b;--nas-bad:#492839;
+}
+:root[data-scheme=dark] dialog {background:var(--nas-paper);color:var(--text)}
+:root[data-scheme=dark] .btn.primary {background:#3859e8;color:white;border-color:#516ff6}
+:root[data-scheme=dark] .btn.primary:hover:not(:disabled) {background:#2b49d4;color:white}
+:root[data-scheme=dark] .switch:before,:root[data-scheme=dark] .permission-switch span:after {background:white}
+:root[data-scheme=dark] .switch[aria-checked="true"] {background:#567afd}
+:root[data-scheme=dark] .switch:not([aria-checked="true"]) {background:#516387}
+:root[data-scheme=dark] .btn.danger {background:#b72c3a;color:white}
+#side{overflow-x:hidden}
+.instance .icon-btn{flex-shrink:0}
+.instance .instance-icon+div{min-width:0}
+.instance small{white-space:normal}
+.permission-switch:disabled{cursor:not-allowed}
+.kind-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.quick-grid{grid-template-columns:repeat(4,minmax(0,1fr))}
+@media(max-width:940px){.quick-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:640px){:root{--side:min(240px,85vw)}}
+@media(max-width:340px){.quick-grid{grid-template-columns:1fr}}

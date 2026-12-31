@@ -29,9 +29,11 @@ type savedReport struct {
 	Base *baseline `json:"baseline,omitempty"`
 }
 
-func (b *Broker) anchor() string { return filepath.Join(b.dir, "verify.initialized") }
+func (b *Broker) anchor(g model.ToolScope) string {
+	return filepath.Join(b.dir, g.User+"."+g.ID+".initialized")
+}
 
-var errReference = errors.New("完整性基线丢失或损坏，请恢复备份。确认当前文件可信后也可重新配置授权建立新基线")
+var errReference = errors.New("完整性基线丢失或损坏，请恢复备份。核对可信文件后可清除个人基线并重新扫描")
 
 func newBaseline(r Report, root string) (*baseline, error) {
 	ref := &baseline{At: r.Time, Files: make(map[string]reference, r.Count)}
@@ -61,40 +63,46 @@ func (r *baseline) valid(root string) bool {
 	return true
 }
 
-// An established baseline cannot silently become a fresh scan if the
-// private report alone disappears. Reconfiguration rotates the generation.
-func (b *Broker) loadBase(g model.Grant, stored *savedReport, loadErr error) (*baseline, error) {
-	mark, e := os.ReadFile(b.anchor())
-	if e != nil && !errors.Is(e, os.ErrNotExist) {
-		return nil, errReference
+// A missing report with an existing reference marker must never silently
+// turn into a trusted first scan. Rotating the generation on a pool change
+// separates the new home from every report for the previous one.
+func (b *Broker) readSaved(g model.ToolScope) (savedReport, error) {
+	var stored savedReport
+	var empty savedReport
+	err := secure.LoadBounded(b.file(g), &stored, 96<<20)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return empty, errors.New("个人扫描报告不可读，请恢复备份或清除报告")
 	}
-	if e == nil && !secure.Hex(string(mark), 16) {
-		return nil, errReference
-	}
-	anchored := len(mark) > 0 && string(mark) == g.Generation
-	if loadErr != nil || stored.Generation != g.Generation {
-		if anchored || loadErr != nil && !errors.Is(loadErr, os.ErrNotExist) {
-			return nil, errReference
+	anchored := false
+	if g.ID == "verify" {
+		mark, e := os.ReadFile(b.anchor(g))
+		if e != nil && !errors.Is(e, os.ErrNotExist) || e == nil && !secure.Hex(string(mark), 16) {
+			return empty, errReference
 		}
-		return nil, nil
+		anchored = string(mark) == g.Generation
 	}
-	if stored.ID != "verify" || !stored.Base.valid(g.Source) || !secure.Hex(stored.Scan, 16) || stored.Count < 0 || stored.Count > MaxEntries || len(stored.Items) > 2*MaxEntries {
-		return nil, errReference
+	if err != nil || stored.Generation != g.Generation {
+		if anchored {
+			return empty, errReference
+		}
+		return empty, nil
 	}
-	if _, e = newBaseline(stored.Report, g.Source); e != nil {
-		return nil, e
+	if stored.ID != g.ID || !secure.Hex(stored.Scan, 16) || stored.Count < 0 || stored.Count > MaxEntries || len(stored.Items) > 2*MaxEntries || stored.Time.IsZero() {
+		return empty, errors.New("扫描报告无效")
 	}
-	if !anchored {
-		if e = secure.Replace(b.anchor(), []byte(g.Generation)); e != nil {
-			return nil, e
+	if g.ID == "verify" {
+		if !anchored || !stored.Base.valid(g.Source) {
+			return empty, errReference
+		}
+		if _, err := newBaseline(stored.Report, g.Source); err != nil {
+			return empty, err
 		}
 	}
-	return stored.Base, nil
+	return stored, nil
 }
+func (b *Broker) compare(ctx context.Context, j *run, original *baseline, report *Report) (*baseline, error) {
 
-func (b *Broker) compare(ctx context.Context, j *run, report *Report) (*baseline, error) {
-	original := j.base
-	if _, e := b.fs.Stat("plugin:verify", j.grant.Source); e != nil {
+	if _, e := b.fs.Stat(j.grant.Principal(), j.grant.Source); e != nil {
 		return nil, e
 	}
 	if original == nil {
@@ -124,7 +132,7 @@ func (b *Broker) compare(ctx context.Context, j *run, report *Report) (*baseline
 	}
 	var absent []string
 	for p := range original.Files {
-		if !seen[p] && j.policy.Can("plugin:verify", p, model.Browse|model.Read) {
+		if !seen[p] && j.policy.Can(j.grant.Principal(), p, model.Browse|model.Read) {
 			absent = append(absent, p)
 		}
 	}
@@ -135,7 +143,7 @@ func (b *Broker) compare(ctx context.Context, j *run, report *Report) (*baseline
 		}
 		// Do not misreport I/O errors, unsafe entries or newly hidden paths as
 		// deletions, and never disclose paths now excluded by access rules.
-		st, e := b.fs.Stat("plugin:verify", p)
+		st, e := b.fs.Stat(j.grant.Principal(), p)
 		if e != nil && !errors.Is(e, os.ErrNotExist) {
 			return nil, e
 		}
@@ -150,34 +158,45 @@ func (b *Broker) compare(ctx context.Context, j *run, report *Report) (*baseline
 	return original, nil
 }
 
-// Accept promotes exactly the reviewed scan, never a later result that
-// arrived while the administrator was reading the confirmation dialog.
-func (b *Broker) Accept(scan string) error {
+func (b *Broker) Accept(user, scan string) error {
 	b.configure.Lock()
 	defer b.configure.Unlock()
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	st := b.state["verify"]
-	snapshot := b.store.Snapshot()
-	g := snapshot.Plugins["verify"]
-	if !validReport(g, st.last) || snapshot.CheckGrant("verify", g) != nil || st.blocked || st.job != nil || st.due || st.last == nil || st.last.Scan != scan || scan == "" || st.last.Generation != g.Generation || st.last.Accepted || st.last.Alerts == 0 {
+	s := b.store.Snapshot()
+	g := s.Tool(user, "verify")
+	if !model.Name(user) || g.Generation == "" || s.CheckTool(g) != nil {
+		return os.ErrPermission
+	}
+	st := b.slot(g)
+	if !validReport(g, st.last) || st.blocked || b.active["verify"] != nil && b.active["verify"].grant.User == user || !st.due.IsZero() || st.last.Scan != scan || scan == "" || st.last.Accepted || st.last.Alerts == 0 {
 		return errors.New("报告不可用、已更新或正在扫描，请刷新并核对")
 	}
-	last := *st.last
+	saved, err := b.readSaved(g)
+	if err != nil {
+		return err
+	}
+	last := saved.Report
+	if !validReport(g, &last) || last.Scan != scan || last.Accepted {
+		return errReference
+	}
+	for _, v := range last.Items {
+		if !s.Can(g.Principal(), v.Path, model.Browse|model.Read) {
+			return os.ErrPermission
+		}
+	}
 	ref, err := newBaseline(last, g.Source)
 	if err != nil {
 		return err
 	}
-	for p := range ref.Files {
-		if !b.store.Snapshot().Can("plugin:verify", p, model.Browse|model.Read) {
-			return os.ErrPermission
-		}
+	if b.store.Snapshot().Tool(user, g.ID) != g {
+		return os.ErrPermission
 	}
 	last.Accepted = true
-	if e := secure.Save(b.file("verify"), savedReport{last, ref}); e != nil {
-		return e
+	if err := secure.Save(b.file(g), savedReport{last, ref}); err != nil {
+		return errors.New("更新基线失败")
 	}
-	st.base = ref
-	st.last = &last
+	st.last = summary(last)
+	st.event = secure.Random(12)
 	return nil
 }

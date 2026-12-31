@@ -143,7 +143,9 @@ func (fs *FS) lookup(who, vol, id string, bin *os.File) (Trashed, error) {
 		return t, ErrPath
 	}
 	s := fs.store.Snapshot()
-	if !s.Can(who, t.Path, model.Browse|model.Delete) || (t.User != strings.TrimPrefix(who, "personal:") && s.Users[who].Role != "admin") {
+	user, personal := strings.CutPrefix(who, "personal:")
+	global := !personal && s.Users[user].Role == "admin"
+	if !s.Can(who, t.Path, model.Browse|model.Delete) || (!global && t.User != user) {
 		return t, os.ErrPermission
 	}
 	f, e := openAt(d, "data", syscall.O_RDONLY, 0)

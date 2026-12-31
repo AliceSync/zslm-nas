@@ -210,8 +210,9 @@ export async function virtual(w,params={}){
     return existing?hostAction({op:'vm',name:v.name,action:'configure',hardware}):api('install',{path:x.path,vm:hardware})
    }
   })
-  if(done)notice(existing?'硬件配置已保存':'虚拟机已启动')
-  await load()
+  // Cancelling the editor changed nothing. Release the action guard
+  // immediately so a subsequent click cannot be swallowed by a reload.
+  if(done){notice(existing?'硬件配置已保存':'虚拟机已启动');await load()}
  }
  const run=async fn=>{
   if(busy)return

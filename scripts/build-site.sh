@@ -20,5 +20,5 @@ for name in index install cloud; do
 done
 install -m644 website/{site.js,releases.js,site.css} LICENSE "$out/"
 install -m644 internal/web/static/{logo.svg,coast.png} \
-    docs/images/{desktop,storage,health,transfers,app-permissions,network,ups,firewall,install-member,protection,appearance,profile,notifications,system,progress,sharing,homes,events,hardware,linux-guest,install-disk,install-finish,install-wifi,install-network,console-login,first-run,cloud-server,cloud-portal,cloud-remote,cloud-network}.png "$out/assets/"
+    docs/images/{desktop,storage,health,transfers,night,shortcuts,storage-tools,directory-access,trash,web-ssh,addon-install,autotask,autotask-night,network,ups,firewall,install-member,protection,appearance,profile,notifications,system,progress,sharing,homes,events,hardware,linux-guest,install-disk,install-finish,install-wifi,install-network,console-login,first-run,cloud-server,cloud-portal,cloud-remote,cloud-network}.png "$out/assets/"
 printf 'Site %s · https://github.com/%s/releases\n' "$out" "$repo"

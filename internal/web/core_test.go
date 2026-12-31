@@ -87,6 +87,57 @@ func TestCoreApplicationBoundary(t *testing.T) {
 	}
 }
 
+func TestPersonalRecycleBinCannotActOnSharedOrRevokedEntries(t *testing.T) {
+	s, ts, admin := coreFixture(t)
+	change := func(fields map[string]any) {
+		t.Helper()
+		fields["revision"] = s.store.Snapshot().Revision
+		admin.call(200, "POST", "/api/policy", fields)
+	}
+	change(map[string]any{"action": "addUser", "name": "reader", "role": "member", "newPassword": testPW, "quota": 5})
+	// Both can delete in this folder. This alone must not allow viewing
+	// or restoring another person's deleted files.
+	change(map[string]any{"action": "rule", "rule": model.Rule{Subject: "user:tester", Path: "/local/reader", Allow: model.All}})
+	m := makeBrowser(t, ts)
+	m.csrf = parse(t, m.call(200, "POST", "/api/login", credential{User: "reader", Password: testPW}))["csrf"].(string)
+	const file = "/local/reader/doc"
+	m.call(200, "PUT", "/api/files?view=personal&path="+file, "hello")
+	admin.call(200, "GET", "/api/content?view=personal&path="+file, nil)
+	out := parse(t, m.call(200, "POST", "/api/files?view=personal", map[string]string{"action": "trash", "path": file}))
+	token := out["id"].(string)
+	if out["user"] != "reader" || !strings.Contains(string(m.call(200, "GET", "/api/trash?view=personal&paged=1", nil)), token) {
+		t.Fatal("personal deletion missing")
+	}
+	m.call(403, "GET", "/api/trash?view=admin", nil)
+	m.call(507, "PUT", "/api/files?view=personal&path=/local/reader/full", "x")
+	purge := map[string]string{"action": "purge", "id": token, "confirm": "PURGE"}
+	restore := map[string]string{"action": "restore", "id": token}
+	for _, suffix := range []string{"", "?view=personal"} {
+		if strings.Contains(string(admin.call(200, "GET", "/api/trash"+suffix, nil)), token) {
+			t.Fatal("cross-account listing")
+		}
+		admin.call(403, "POST", "/api/files"+suffix, restore)
+		admin.call(403, "POST", "/api/files"+suffix, purge)
+	}
+	if !strings.Contains(string(admin.call(200, "GET", "/api/trash?paged=1&view=admin", nil)), token) {
+		t.Fatal("admin listing")
+	}
+	change(map[string]any{"action": "rule", "rule": model.Rule{Subject: "user:reader", Path: "/local/reader", Deny: model.Delete}})
+	if strings.Contains(string(m.call(200, "GET", "/api/trash?view=personal", nil)), token) {
+		t.Fatal("stale permission")
+	}
+	m.call(403, "POST", "/api/files?view=personal", restore)
+	m.call(403, "POST", "/api/files?view=personal", purge)
+	admin.call(200, "POST", "/api/files?view=admin", restore)
+	if got := string(m.call(200, "GET", "/api/content?view=personal&path="+file, nil)); got != "hello" {
+		t.Fatal(got)
+	}
+	out = parse(t, admin.call(200, "POST", "/api/files?view=admin", map[string]string{"action": "trash", "path": file}))
+	purge["id"] = out["id"].(string)
+	admin.call(200, "POST", "/api/files?view=admin", purge)
+	m.call(200, "PUT", "/api/files?view=personal&path=/local/reader/full", "ok")
+}
+
 func TestFileViewsAndHomeGrants(t *testing.T) {
 	s, ts, b := coreFixture(t)
 	change := func(code int, fields map[string]any) {

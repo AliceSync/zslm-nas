@@ -36,11 +36,9 @@ func (fs *FS) volumeAction(name string, destroying, change bool, fn func() error
 	if snapshot.ShareUnder(path) {
 		return errors.New("请先撤销此池的网络目录共享")
 	}
-	if !destroying {
-		for _, grant := range snapshot.Plugins {
-			if grant.Enabled && (model.Under(path, grant.Source) || grant.Output != "" && model.Under(path, grant.Output)) {
-				return errors.New("已启用的存储工具仍依赖此池，请先在存储工具中停用相关服务")
-			}
+	for watch := range fs.watches {
+		if watch.scanner != "" && model.Under(path, watch.source) {
+			return errors.New("存储工具正在扫描此池，请先停止任务")
 		}
 	}
 	if destroying && snapshot.Pinned(path) {

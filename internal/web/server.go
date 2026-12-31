@@ -20,6 +20,7 @@ import (
 	"syscall"
 
 	"github.com/AliceSync/zslm-nas/cloud/link"
+	"github.com/AliceSync/zslm-nas/internal/addon"
 	"github.com/AliceSync/zslm-nas/internal/appliance"
 	"github.com/AliceSync/zslm-nas/internal/console"
 	"github.com/AliceSync/zslm-nas/internal/host"
@@ -40,10 +41,10 @@ const Version = version.Number
 // the source tree and is not served by a NAS installation.
 //
 //go:embed static/*.html static/*.css static/*.svg static/*.png
-//go:embed static/accounts.js static/appliance.js static/chunks.js static/console.js static/controls.js static/core.js static/desktop.js
-//go:embed static/transfers.js static/files.js static/icons.js static/logs.js static/network.js static/overview.js static/ports.js
+//go:embed static/autotask.js static/accounts.js static/appliance.js static/chunks.js static/console.js static/controls.js static/core.js static/desktop.js
+//go:embed static/transfers.js static/files.js static/folder-access.js static/icons.js static/logs.js static/network.js static/overview.js static/ports.js
 //go:embed static/profile.js static/protection.js static/reboot.js static/remote.js static/rfb-input.js
-//go:embed static/shares.js static/storage-members.js static/storage.js static/system.js static/theme.js static/ups.js static/virtual.js static/vm-networks.js
+//go:embed static/shares.js static/shortcuts.js static/storage-members.js static/storage.js static/system.js static/theme.js static/ups.js static/virtual.js static/vm-networks.js
 var desktop embed.FS
 
 // Extra components may handle otherwise unknown routes after the normal
@@ -77,6 +78,7 @@ type Config struct {
 	CheckVolume        func(string, *os.File) error
 }
 type Server struct {
+	autoTask    addOnState
 	extra       component
 	exportMu    sync.Mutex
 	sftp        fileGateway
@@ -85,11 +87,14 @@ type Server struct {
 	codes       challengeBook
 	images      chan struct{}
 	ports       *ports.Manager
+	entranceMu  sync.Mutex
+	announced   ports.Bindings
 	relay       *gateway
 	maintenance maintenanceAlerts
 	shareAlerts maintenanceAlerts
 	releases    releases
 	loops       sync.WaitGroup
+	powerGate   sync.Mutex
 	writeGate   sync.RWMutex
 	stopping    bool
 	reboot      rebootWatch
@@ -100,6 +105,7 @@ type Server struct {
 	networkMu   sync.Mutex
 	systemMu    sync.Mutex
 	setupMu     sync.Mutex
+	shortcuts   sync.Map // user -> *shortcutBook
 	managed     bool
 	dir         string
 	demo        bool
@@ -126,7 +132,7 @@ func New(cfg Config) (*Server, error) {
 	if e := os.MkdirAll(cfg.Dir, 0700); e != nil {
 		return nil, e
 	}
-	s := &Server{ports: cfg.Ports, managed: cfg.Managed, dir: cfg.Dir, demo: cfg.Demo, host: cfg.Host, webTLS: cfg.TLS}
+	s := &Server{autoTask: addOnState{calls: make(chan struct{}, 5)}, ports: cfg.Ports, managed: cfg.Managed, dir: cfg.Dir, demo: cfg.Demo, host: cfg.Host, webTLS: cfg.TLS}
 	// Distinguish the same account name on different devices. This is
 	// only an authenticator label. Certificate renewal cannot change a key.
 	if cfg.TLS != nil {
@@ -163,8 +169,8 @@ func New(cfg Config) (*Server, error) {
 	if cfg.WorkersUnavailable {
 		s.WorkerFailure(errToolsOffline)
 	} else {
-		s.plugins, e = plugin.New(filepath.Join(cfg.Dir, "reports"), s.files, s.store, cfg.Host, cfg.Demo, cfg.Workers, func(id, target string, ok bool) {
-			s.audit.record("plugin:"+id, "local", "存储工具扫描", target, ok)
+		s.plugins, e = plugin.New(filepath.Join(cfg.Dir, "reports"), s.files, s.store, cfg.Host, cfg.Demo, cfg.Workers, func(user, id, target string, ok bool) {
+			s.audit.record(user, "local", "存储工具扫描 · "+id, target, ok)
 		})
 		if e != nil {
 			s.WorkerFailure(e)
@@ -255,6 +261,8 @@ func (s *Server) seed(volumes string) error {
 	}
 	for name, b := range map[string][]byte{
 		"ocean/data/影像馆/作死Nas · 夏日.png": wall,
+		"ocean/data/alice/相册清单.txt":     []byte("海岸 · 夏日\n"),
+		"ocean/data/alice/相册清单（副本）.txt": []byte("海岸 · 夏日\n"),
 		"ocean/data/文档/使用说明.txt":        []byte("欢迎来到 作死Nas。\n\n这是本机临时演示。文件操作在独立目录中真实执行。\n演示数据将在程序退出时清理。请勿存入重要资料。\n"),
 		"ocean/data/项目资料/归档计划.md":       []byte("# 归档计划\n\n- 核对文件摘要\n- 验证离线备份\n- 做一次恢复演练\n"),
 		"ocean/data/文档/归档计划（副本）.md":     []byte("# 归档计划\n\n- 核对文件摘要\n- 验证离线备份\n- 做一次恢复演练\n"),
@@ -299,6 +307,12 @@ func status(e error) (int, string) {
 		return 400, e.Error()
 	case errors.Is(e, errSlow), errors.Is(e, loginguard.ErrBusy), errors.Is(e, loginguard.ErrBlocked):
 		return 429, e.Error()
+	case errors.Is(e, addon.ErrBusy):
+		return 429, e.Error()
+	case errors.Is(e, addon.ErrUnavailable):
+		return 503, e.Error()
+	case errors.Is(e, host.ErrPowerUnconfirmed):
+		return http.StatusGatewayTimeout, host.ErrPowerUnconfirmed.Error()
 	case errors.Is(e, host.ErrUnavailable):
 		return http.StatusServiceUnavailable, host.ErrUnavailable.Error()
 	case errors.Is(e, os.ErrPermission), errors.Is(e, vault.ErrUnsafe), errors.Is(e, syscall.ELOOP), errors.Is(e, syscall.EXDEV):
@@ -366,7 +380,7 @@ func (s *Server) allowed(r *http.Request) bool {
 }
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
-	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'; object-src 'none'")
+	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'; object-src 'none'")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Referrer-Policy", "no-referrer")
@@ -462,10 +476,16 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) (any, error) {
 		return s.notifications(w, r, a)
 	case "GET /api/sftp", "POST /api/sftp":
 		return s.shareAPI(w, r, a)
+	case "GET /api/shortcuts", "POST /api/shortcuts":
+		return s.shortcutAPI(w, r, a)
 	case "GET /api/theme", "PUT /api/theme", "DELETE /api/theme", "POST /api/theme/preview":
 		out, err := s.themeAPI(w, r, a)
 		if change && p == "/api/theme" {
-			s.audit.result(a.User, ip(r), "桌面外观", method, err)
+			action := "保存主题"
+			if method == "DELETE" {
+				action = "重置主题"
+			}
+			s.audit.result(a.User, ip(r), "个人设置 · "+action, "桌面外观", err)
 		}
 		return out, err
 	case "GET /api/avatar", "PUT /api/avatar", "DELETE /api/avatar":
@@ -482,9 +502,12 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) (any, error) {
 			return nil, e
 		}
 		result := map[string]any{"home": s.store.Snapshot().Home(a.User), "quota": s.store.Snapshot().Users[a.User].Quota, "volumes": volumes, "host": s.store.Snapshot().DeviceName(), "events": s.audit.list(a.User, a.Admin, 8)}
+		if tag := s.shortcutTag(a); tag != "" {
+			result["shortcutTag"] = tag
+		}
 		result["inbox"], result["unread"] = s.inbox.Inbox(a.User, a.Admin, 40)
 		if a.Admin {
-			result["alerts"] = s.notices(r.Context(), volumes)
+			result["alerts"] = s.notices(r.Context(), volumes, a.User)
 		}
 		if a.Admin {
 			result["hostname"] = s.metrics.hostname
@@ -536,6 +559,17 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) (any, error) {
 		return s.recentFiles(a.User), nil
 	case "GET /api/events":
 		return s.audit.list(a.User, a.Admin, 500), nil
+	case "GET /api/plugins", "POST /api/plugins", "GET /api/report":
+		if s.offline.workersDown.Load() || s.plugins == nil {
+			return nil, errToolsOffline
+		}
+		if p == "/api/report" {
+			return s.plugins.Report(a.User, r.URL.Query().Get("id"))
+		}
+		if method == "GET" {
+			return s.plugins.Status(a.User), nil
+		}
+		return s.configure(w, r, a)
 	case "GET /api/uploads", "POST /api/uploads", "PUT /api/uploads":
 		return s.uploadAPI(w, r, a)
 	case "GET /api/files", "GET /api/trash", "POST /api/files", "PUT /api/files", "GET /api/search", "GET /api/content", "HEAD /api/content", "GET /api/archive", "GET /api/stat":
@@ -548,6 +582,8 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, os.ErrPermission
 	}
 	switch method + " " + p {
+	case "GET /api/addons/autotask", "POST /api/addons/autotask", "PUT /api/addons/autotask", "GET /api/addons/autotask/frame", "POST /api/addons/autotask/request":
+		return s.autoTaskAPI(w, r, a)
 	case "GET /api/shares", "POST /api/shares":
 		return s.sharesAPI(w, r, a)
 	case "POST /api/device":
@@ -589,6 +625,8 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) (any, error) {
 		return s.releaseAPI(w, r, a)
 	case "GET /api/system", "POST /api/system":
 		return s.systemAPI(w, r, a)
+	case "GET /api/folder-access", "POST /api/folder-access":
+		return s.folderAccess(w, r, a)
 	case "GET /api/access":
 		return s.access(r)
 	case "POST /api/policy", "GET /api/policy":
@@ -597,23 +635,6 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) (any, error) {
 		return s.hostAPI(w, r, a)
 	case "POST /api/install":
 		return s.installVM(w, r, a)
-	case "GET /api/application-directories":
-		return s.applicationDirectories(r)
-	case "GET /api/plugins":
-		if s.offline.workersDown.Load() || s.plugins == nil {
-			return nil, errToolsOffline
-		}
-		return s.plugins.Status(), nil
-	case "GET /api/report":
-		if s.offline.workersDown.Load() || s.plugins == nil {
-			return nil, errToolsOffline
-		}
-		return s.plugins.Report(r.URL.Query().Get("id"))
-	case "POST /api/plugins":
-		if s.offline.workersDown.Load() || s.plugins == nil {
-			return nil, errToolsOffline
-		}
-		return s.configure(w, r, a)
 	case "POST /api/console", "GET /api/stream", "POST /api/input", "POST /api/disconnect":
 		return s.consoleAPI(w, r, a)
 	}
@@ -755,11 +776,12 @@ func (s *Server) installVM(w http.ResponseWriter, r *http.Request, a session) (a
 }
 func (s *Server) configure(w http.ResponseWriter, r *http.Request, a session) (any, error) {
 	var in struct {
-		Token  string      `json:"token"`
-		ID     string      `json:"id"`
-		Scan   string      `json:"scan"`
-		Action string      `json:"action"`
-		Grant  model.Grant `json:"grant"`
+		Token    string `json:"token"`
+		ID       string `json:"id"`
+		Scan     string `json:"scan"`
+		Action   string `json:"action"`
+		Interval int    `json:"interval"`
+		Confirm  string `json:"confirm"`
 	}
 	if e := input(w, r, &in); e != nil {
 		return nil, e
@@ -774,19 +796,17 @@ func (s *Server) configure(w http.ResponseWriter, r *http.Request, a session) (a
 	}
 	var e error
 	if in.Action == "accept" && in.ID == "verify" {
-		e = s.plugins.Accept(in.Scan)
+		e = s.plugins.Accept(a.User, in.Scan)
+	} else if in.Action == "clear" && in.Confirm != "CLEAR" {
+		return nil, errors.New("请确认清除本人的报告、计划与基线")
 	} else {
-		e = s.plugins.ConfigureReviewed(r.Context(), in.ID, in.Action, in.Grant, in.Token)
+		e = s.plugins.Configure(r.Context(), a.User, in.ID, in.Action, in.Token, in.Interval)
 	}
-	target := in.ID
-	class := "存储工具"
-	if in.Action == "save" || in.Action == "remove" {
-		class = "应用权限"
-		if e == nil && in.Action == "save" {
-			target += " · " + in.Grant.User + " · " + in.Grant.Source
-		}
+	op := map[string]string{"run": "开始扫描", "stop": "停止本次", "schedule": "扫描计划", "accept": "采纳新基线", "clear": "清除个人记录"}[in.Action]
+	if op == "" {
+		op = "无效请求"
 	}
-	s.audit.result(a.User, ip(r), class+" · "+in.Action, target, e)
+	s.audit.result(a.User, ip(r), "存储工具 · "+op, storageToolName(in.ID), e)
 	return success, e
 }
 func (s *Server) consoleAPI(w http.ResponseWriter, r *http.Request, a session) (any, error) {

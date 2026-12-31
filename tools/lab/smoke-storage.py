@@ -69,12 +69,14 @@ class Guest:
         self.login()
 
     def browser_view(self, mode, cwd=None, **kwargs):
-        require(self.ui_dir is not None and mode in ("adopt", "destroy", "drain", "reuse", "compile", "stop", "nested"), "unknown browser check")
+        require(self.ui_dir is not None and mode in ("adopt", "destroy", "drain", "reuse", "compile", "stop", "nested", "autotask"), "unknown browser check")
         self.live()
         self.sudo('test "$(lsblk -dn -o SERIAL /dev/nvme0n1)" = ZSLMNAS-QEMU-01')
         view = "storage-view.mjs" if mode in ("adopt", "destroy", "drain", "reuse") else "maintenance-view.mjs"
         if mode == "nested":
             view = "nested-view.mjs"
+        if mode == "autotask":
+            view = "autotask-view.mjs"
         payload = dict(port=self.port, user=self.user, password=self.password, pin=self.pin, mode=mode, **kwargs)
         subprocess.run(["node", LAB/view, self.ui_dir], input=json.dumps(payload), text=True, check=True,
                        cwd=cwd, timeout=2400 if mode == "nested" else 155)
@@ -90,7 +92,7 @@ class Guest:
     def live(self):
         require(self.child.poll() is None and self.ssh[-1].endswith("@"+LOCAL), "private guest exited")
 
-    def api(self, path, payload=None, expected=200, port=None, raw=False, watch=None):
+    def api(self, path, payload=None, expected=200, port=None, raw=False, watch=None, addon=None):
         self.live()
         port = port or self.port
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -102,6 +104,9 @@ class Guest:
             require(hashlib.sha256(c.sock.getpeercert(True)).hexdigest() == self.pin, "guest pin changed")
             headers = {"Origin": "https://"+LOCAL+":"+str(port), "X-ZSLM-NAS": "1",
                        "Cookie": self.cookie, "X-CSRF-Token": self.csrf, "Content-Type": "application/json"}
+            if addon:
+                require(path == "addons/autotask" and isinstance(payload, bytes), "unexpected component upload")
+                headers.update({"X-Addon-Version": addon[0], "X-Addon-Revision": addon[1]})
             if watch:
                 headers = {"X-ZSLM-Reboot": watch}
             if isinstance(payload, (bytes, io.BufferedReader)):
@@ -110,7 +115,8 @@ class Guest:
                 method = "PUT"
                 headers["Content-Type"] = "application/octet-stream"
             elif payload is not None:
-                method, payload = "POST", json.dumps(payload).encode()
+                method = "PUT" if path == "theme" else "POST"
+                payload = json.dumps(payload).encode()
             else:
                 method = "GET"
             c.request(method, "/api/"+path, payload, headers)
@@ -200,6 +206,7 @@ test ! -e /usr/bin/zslm-nas
 test ! -e /run/issue.d/50-zslm-nas.issue
 test ! -L /etc/systemd/system/getty@.service.d/zslm-nas.conf
 test ! -e /etc/systemd/system/ssh.service.d/zslm-nas.conf
+test ! -e /usr/lib/systemd/system/libvirt-guests.service.d/90-zslm-nas.conf
 test -s /var/lib/zslm-nas/policy.json
 test -s /srv/zslm-nas/local/data/keep.txt
 test -s /etc/apt/sources.list.d/zslm-nas.sources
@@ -223,6 +230,8 @@ for unit in zslm-nas-agent.service zslm-nas.service zslm-nas-link.service zslm-n
 done
 test -L /etc/systemd/system/getty@.service.d/zslm-nas.conf
 test -s /etc/systemd/system/ssh.service.d/zslm-nas.conf
+test -s /usr/lib/systemd/system/libvirt-guests.service.d/90-zslm-nas.conf
+systemctl show -p After --value libvirt-guests.service | tr ' ' '\\n' | grep -Fxq libvirtd.service
 """)
         self.wait_web()
         require(not self.api("session")["setup"] and self.api("content?path="+path, raw=True) == data,
@@ -403,7 +412,7 @@ test -s /etc/systemd/system/ssh.service.d/zslm-nas.conf
         tag = self.api("stat?path="+name)["etag"]
         trash = self.api("files", dict(action="trash", path=name, etag=tag))
         self.host("delete-plan", 400, name=name.split("/")[1])
-        self.api("files", dict(action="purge", id=trash["id"], confirm="PURGE"))
+        self.api("files?view=admin", dict(action="purge", id=trash["id"], confirm="PURGE"))
 
     def detach_checked(self, pool, name, payload):
         require(pool in ("testmd", "singlez", "plain"), "unexpected lab pool")
@@ -882,6 +891,8 @@ def main():
     mode.add_argument("--standby", action="store_true", help="check standby commands against an emulated SATA drive")
     mode.add_argument("--sftp", action="store_true", help="verify isolated SFTP with stock OpenSSH and disposable keys")
     mode.add_argument("--availability", action="store_true", help="check console, certificate repair, web reboot and direct SSH login")
+    mode.add_argument("--autotask", type=Path, help="exercise the reviewed AutoTask Linux amd64 archive in the guest")
+    mode.add_argument("--privacy", action="store_true", help="check account desktops, folder rules and private trash across boot")
     mode.add_argument("--applications", action="store_true", help="check scoped workers, reports and revocation after cold boot")
     mode.add_argument("--accounts", action="store_true", help="check promotion, demotion, password reset and suspension")
     mode.add_argument("--initial-sync", choices=("1", "5", "6", "10"), help="exercise this MD level on new disks")
@@ -910,7 +921,9 @@ def main():
             count = 10
         if args.standby or args.nested:
             count = 1
-        if args.applications or args.ups_mirror or args.link_probe or args.interfaces or args.firewall or args.sharing_mirror or args.package_mirror or args.accounts or args.lifecycle or args.availability or args.sftp:
+        if (args.autotask or args.applications or args.privacy or args.ups_mirror or args.link_probe or
+                args.interfaces or args.firewall or args.sharing_mirror or args.package_mirror or
+                args.accounts or args.lifecycle or args.availability or args.sftp):
             count = 0
         want = 12+DATA_GIB*count
         require(shutil.disk_usage(tmp).free >= want*2**30, f"allow {want} GiB temporary space")
@@ -930,6 +943,9 @@ GOOS=linux GOARCH=amd64 GOAMD64=v1 go test -c -trimpath -tags aptlab -ldflags='-
         if args.nested:
             nested = runpy.run_path(str(LAB/"nested.py"))
             nested["prepare"](args, wd, helpers["checked_copy"], require)
+        if args.autotask:
+            adapter = runpy.run_path(str(LAB/"autotask_lab.py"))
+            helpers["checked_copy"](args.autotask, adapter["ARCHIVE_SHA"], wd/"autotask.tar.gz")
         if args.link_probe:
             helpers["checked_copy"](Path(args.link_probe[0]), args.link_probe[1], wd/"link.iso")
         helpers["prepare_disk"](wd, args)
@@ -942,6 +958,7 @@ GOOS=linux GOARCH=amd64 GOAMD64=v1 go test -c -trimpath -tags aptlab -ldflags='-
         vm = wd/"vm"
         env = dict(os.environ, ZSLMNAS_VM_DISPLAY="none", ZSLMNAS_VM_PORT=str(port),
                    ZSLMNAS_VM_SFTP=str(sftp) if args.sftp else "", ZSLMNAS_VM_SSH=str(ssh), ZSLMNAS_VM_HTTP=str(http), ZSLMNAS_VM_ALT=str(alt),
+                   ZSLMNAS_VM_SPARE="1" if args.interfaces else "0",
                    ZSLMNAS_VM_DATA_BUS="sata" if args.standby else "virtio",
                    ZSLMNAS_VM_DATA=str(count), ZSLMNAS_VM_BUS=os.getenv("ZSLMNAS_VM_BUS", "nvme"),
                    ZSLMNAS_VM_FIRMWARE=os.getenv("ZSLMNAS_VM_FIRMWARE", "uefi"),
@@ -1006,6 +1023,14 @@ GOOS=linux GOARCH=amd64 GOAMD64=v1 go test -c -trimpath -tags aptlab -ldflags='-
                     guest.test_standby()
                 elif args.sftp:
                     runpy.run_path(str(LAB/"sftp_lab.py"))["test"](guest, wd, sftp, require, wait_for)
+                elif args.autotask:
+                    try:
+                        adapter["test"](guest, wd/"autotask.tar.gz", require, wait_for)
+                    except (Exception, SystemExit):
+                        adapter["diagnose"](guest)
+                        raise
+                elif args.privacy:
+                    runpy.run_path(str(LAB/"privacy_lab.py"))["test"](guest, require)
                 elif args.applications:
                     runpy.run_path(str(LAB/"application_lab.py"))["test"](guest, require, wait_for)
                 elif args.accounts:

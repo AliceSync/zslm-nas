@@ -112,27 +112,30 @@ async function webSSH({js,click,until,shot,show,session}) {
   await click('#popup [data-act=terminal]')
   await show('.app-terminal .term-input')
   assert(!(await js('return !!document.querySelector("dialog[open] [name=password]")')),'unexpected SSH password dialog')
-  const line = (text,win='terminal') => js(`const e=document.querySelector('[data-window='+arguments[1]+'] .term-input')
+  const line = (text,pane='1') => js(`const e=document.querySelector('[data-ssh-pane="'+arguments[1]+'"] .term-input')
     e.value=arguments[0]
     e.dispatchEvent(new Event('input'))
-    e.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',cancelable:true}))`,text,win)
-  const output = 'document.querySelector("[data-window=terminal] .terminal").textContent'
+    e.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',cancelable:true}))`,text,pane)
+  const output = 'document.querySelector(`[data-ssh-pane="1"] .terminal`).textContent'
   await until('return /labowner@[^ ]+.*\\$/.test('+output+')',40)
   await line("printf 'USER=%s UID=%s\\n' \"$(id -un)\" \"$(id -u)\"")
   await until('return /USER=labowner UID=[1-9][0-9]{3,}/.test('+output+')',30)
-  await shot('web-ssh')
-  // Check both live PTYs. Opening a second window must neither replace the
+  // Check both live PTYs. Opening a second tab must neither replace the
   // cookie-backed first session nor attach to its running shell.
   await line('export ZSLM_SESSION_MARK=first')
-  await click('[data-window=terminal] [data-act=newWindow]')
-  await show('[data-window=terminal-2] .term-input')
-  const second = 'document.querySelector("[data-window=terminal-2] .terminal").textContent'
+  await click('[data-window=terminal] [data-act=newTab]')
+  await show('[data-ssh-pane="2"] .term-input')
+  const second = 'document.querySelector(`[data-ssh-pane="2"] .terminal`).textContent'
   await until('return /labowner@[^ ]+.*\\$/.test('+second+')',40)
-  await line("printf 'TWO=%s MARK=%s\\n' \"$(id -un)\" \"$ZSLM_SESSION_MARK\"",'terminal-2')
+  await line("printf 'TWO=%s MARK=%s\\n' \"$(id -un)\" \"$ZSLM_SESSION_MARK\"",'2')
   await until('return /TWO=labowner MARK=\\s*(?:\\n|labowner@|$)/.test('+second+')',30)
   assert(!await js('return '+output+'.includes("TWO=labowner")'))
-  await click('[data-window=terminal-2] [data-act=closeWin]')
-  await until('return document.querySelectorAll(".app-terminal").length===1',15)
+  assert.equal(await js('return document.querySelectorAll(".app-terminal").length'),1)
+  await click('[data-ssh-tab="1"] [role=tab]')
+  await show('[data-ssh-pane="1"] .term-input')
+  await shot('web-ssh')
+  await click('[data-ssh-tab="2"] [data-act=closeSSH]')
+  await until('return document.querySelectorAll(".ssh-pane").length===1',15)
   await line("printf 'ONE=%s\\n' \"$ZSLM_SESSION_MARK\"")
   await until('return '+output+'.includes("ONE=first")',25)
   console.log('OK two independent SSH sessions, closing one preserved the first shell')
@@ -156,8 +159,15 @@ async function webReboot({click,js,show,shot,until,state}) {
   assert.deepEqual(await certificate(port),identity)
   assert.equal(monitor('status'),'running')
   await click('dialog[open] button[type=submit]')
-  await show('.reboot-panel .reboot-orbit')
-  await until(`return ['waiting','offline','uncertain'].includes(document.querySelector('.reboot-panel')?.dataset.phase)`,50)
+  // Do not report a refused reboot as a missing animation. The lab uses
+  // only disposable guest data and prints the power dialog error, never
+  // the ticket, response headers, terminal contents or other form fields.
+  const powerError='document.querySelector("dialog[open] .form-error")?.textContent?.trim()'
+  await until('return !!document.querySelector(".reboot-panel .reboot-orbit") || !!'+powerError,30)
+  await until(`return ['waiting','offline','uncertain'].includes(document.querySelector('.reboot-panel')?.dataset.phase) || !!${powerError}`,50)
+  const reason=await js('return '+powerError+' || ""')
+  if(reason)throw Error('Guest rejected reboot: '+reason.slice(0,160))
+  assert(await js('return !!document.querySelector(".reboot-panel .reboot-orbit")'))
   await shot('reboot')
   await until(`return !!document.querySelector('.reboot-panel[data-phase=ready]')`,580)
   assert.deepEqual(await certificate(port),identity)
@@ -289,15 +299,20 @@ async function nestedVM({js,send,shot,click,show,until,session}) {
   console.log('OK real libvirt guest started, isolated network, verified CD and 4 GiB VirtIO disk')
   await shot('vm-running')
   // This path runs only in the new, private, checksum-verified QEMU child.
-  const power = () => js(`return fetch('/api/power',{method:'POST',
+  const power = action => js(`return fetch('/api/power',{method:'POST',
     headers:{'Content-Type':'application/json','X-ZSLM-NAS':'1','X-CSRF-Token':arguments[0]},
-    body:JSON.stringify({action:'poweroff',confirm:'POWEROFF'})
-    }).then(async r=>[r.status,await r.json()])`,session.csrf)
+    body:JSON.stringify({action:arguments[1],confirm:arguments[1].toUpperCase()})
+    }).then(async r=>[r.status,await r.json()])`,session.csrf,action)
   assert.deepEqual(await certificate(port),identity)
   assert.equal(monitor('status'),'running')
-  const [status,result] = await power()
-  assert(status===400 && result.error?.includes('关闭所有运行中或暂停的虚拟机'),'expected host power guard')
-  console.log('OK NAS shutdown rejected while the guest was running')
+  for (const action of ['reboot','poweroff']) {
+    const [status,result] = await power(action)
+    assert(status===400 && result.error?.includes('关闭所有运行中或暂停的虚拟机'),'expected host power guard for '+action)
+    assert.equal(monitor('status'),'running')
+    const [current] = (await inventory()).vms
+    assert(current.uuid===guest.uuid && current.state==='running')
+    console.log('OK NAS '+action+' rejected while the guest was running')
+  }
   await click('.app-vm [data-act=console]')
   await show('.vnc-view canvas')
   try {
@@ -326,7 +341,7 @@ async function nestedVM({js,send,shot,click,show,until,session}) {
     assert.equal(current.uuid,guest.uuid)
     if (current.state==='shut off') {
       console.log('OK console Enter reached GRUB, nested guest powered off')
-      const [status,reply] = await power()
+      const [status,reply] = await power('poweroff')
       assert(status===200 && reply.ok, 'NAS poweroff failed after guest shutdown')
       console.log('OK NAS shutdown accepted after the guest stopped')
       return

@@ -5,6 +5,7 @@ package main
 import (
 	"crypto/pbkdf2"
 	"crypto/sha1"
+	_ "embed"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -140,6 +141,9 @@ func (n network) wifiConfig(ctrl string) string {
 	return fmt.Sprintf("ctrl_interface=%s\nupdate_config=0\nnetwork={\n\tssid=%x\n\tscan_ssid=1\n\tkey_mgmt=WPA-PSK\n\tproto=RSN\n\tpairwise=CCMP\n\tpsk=%s\n}\n", ctrl, n.SSID, n.PSK)
 }
 
+//go:embed spare.network
+var spareNetwork []byte
+
 func (n network) write(root string) error {
 	if e := n.validate(); e != nil {
 		return e
@@ -154,6 +158,10 @@ func (n network) write(root string) error {
 		conf += "DHCP=ipv4\n"
 	}
 	if e := os.WriteFile(root+"/etc/systemd/network/20-zslm-nas.network", []byte(conf), 0644); e != nil {
+		return e
+	}
+	// Keep other wired ports offline until the administrator configures them.
+	if e := os.WriteFile(root+"/etc/systemd/network/30-zslm-nas-spare.network", spareNetwork, 0644); e != nil {
 		return e
 	}
 	if !n.Card.Wireless {

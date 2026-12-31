@@ -149,3 +149,34 @@ func TestRejectedStorageAndPowerActions(t *testing.T) {
 		t.Fatalf("storage=%v power=%v notice=%v", storage, power, notice)
 	}
 }
+
+func TestDesktopSettingsAuditPrivacy(t *testing.T) {
+	s, _, b := fixture(t, true)
+	theme := defaultTheme()
+	theme.Name = "private-personal-theme"
+	before := len(s.audit.list("tester", true, 200))
+	b.call(200, "POST", "/api/theme/preview", theme)
+	var pins layout
+	if e := json.Unmarshal(b.call(200, "GET", "/api/shortcuts", nil), &pins); e != nil {
+		t.Fatal(e)
+	}
+	if len(s.audit.list("tester", true, 200)) != before {
+		t.Fatal("reads or previews logged as changes")
+	}
+	b.call(200, "PUT", "/api/theme", theme)
+	b.call(200, "DELETE", "/api/theme", nil)
+	b.call(200, "POST", "/api/shortcuts", shortcutChange{Token: pins.Token, Place: "dock", Action: "add", Item: shortcut{App: "trash"}})
+	b.call(409, "POST", "/api/shortcuts", shortcutChange{Token: "private-revision", Place: "desktop", Action: "private-action", Item: shortcut{App: "files", Path: "/local/private-folder"}})
+	var labels []string
+	for _, ev := range s.audit.logbook("tester", true, false) {
+		if strings.HasPrefix(ev.Action, "个人设置 · ") {
+			if strings.Contains(ev.Target+ev.Action+ev.Detail, "private-") || strings.Contains(ev.Target+ev.Detail, pins.Token) {
+				t.Fatal("private setting logged", ev)
+			}
+			labels = append(labels, ev.Action)
+		}
+	}
+	if got := strings.Join(labels, "/"); got != "个人设置 · 修改快捷方式/个人设置 · 添加快捷方式/个人设置 · 重置主题/个人设置 · 保存主题" {
+		t.Fatal(got)
+	}
+}

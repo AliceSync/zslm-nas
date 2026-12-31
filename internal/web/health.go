@@ -52,7 +52,7 @@ type alert struct {
 	App    string `json:"app"`
 }
 
-func (s *Server) notices(ctx context.Context, visible []vault.Entry) []alert {
+func (s *Server) notices(ctx context.Context, visible []vault.Entry, user string) []alert {
 	h, offline := s.health.snapshot(ctx, s.host)
 	var until time.Time
 	var warning string
@@ -61,7 +61,7 @@ func (s *Server) notices(ctx context.Context, visible []vault.Entry) []alert {
 		until = tls.Until
 		warning = tls.Warning
 	}
-	rows := assess(h, offline, visible, s.pluginStatus(), time.Now(), until, s.demo)
+	rows := assess(h, offline, visible, s.pluginStatus(user), time.Now(), until, s.demo)
 	rows = append(rows, s.componentAlerts()...)
 	if warning != "" {
 		rows = append(rows, alert{Level: "orange", Title: "HTTPS 证书需要确认", Detail: warning, App: "system", Tab: "access"})
@@ -209,9 +209,11 @@ func assess(h host.Reply, offline bool, visible []vault.Entry, plugins []plugin.
 	}
 	for _, p := range plugins {
 		if p.Status == "error" {
-			add("orange", "存储工具 "+p.ID+" 运行失败", "请核对授权范围、源目录与报告目录的可用性。", "plugins")
+			add("orange", storageToolName(p.ID)+"运行失败", "请检查个人目录和扫描详情。", "plugins")
+			out[len(out)-1].Tab = p.ID
 		} else if p.ID == "verify" && p.Status != "disabled" && p.Last != nil && p.Last.Alerts > 0 && !p.Last.Accepted {
-			add("orange", "完整性检查发现变化", fmt.Sprintf("最近一次检查发现 %d 项变化，请对照预期修改与备份。", p.Last.Alerts), "plugins")
+			add("orange", "完整性校验发现变化", fmt.Sprintf("最近一次检查发现 %d 项变化，请对照预期修改与备份。", p.Last.Alerts), "plugins")
+			out[len(out)-1].Tab = "verify"
 		}
 	}
 	if !expiry.IsZero() && expiry.Sub(now) <= 30*24*time.Hour {

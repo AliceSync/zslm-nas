@@ -2,12 +2,14 @@ import {$,$$,state,admin,demo,api,esc,icon,tile,register,apps,openApp,attempt,no
 import {avatar,setAvatar} from './icons.js'
 import {dashboard,sync,showAlerts} from './overview.js'
 import {transferCenter} from './transfers.js'
-import {files,adminFiles,trash} from './files.js'
-import {storage,services,plugins,appAccess} from './system.js'
+import {files,adminFiles} from './files.js'
+import {storage,services,plugins} from './system.js'
 import {virtual} from './virtual.js'
+import {loadPins,pins,pinTitle,pinDetails,pinGlyph,followPin,shortcutMenu} from './shortcuts.js'
 import {loadTheme} from './theme.js'
 import {policy,settings} from './accounts.js'
 import {events} from './logs.js'
+import {autoTaskWindow,discoverAddons} from './autotask.js'
 import {appliance,powerAction} from './appliance.js'
 import {challengeForm} from './protection.js'
 import {resumeReboot} from './reboot.js'
@@ -19,31 +21,55 @@ register('sync','同步状态',[752,610],transferCenter)
 register('adminfiles','文件管理',[988,648],adminFiles,true)
 register('storage','存储管理',[950,720],storage,true)
 register('system','系统设置',[920,760],appliance,true)
-register('plugins','存储工具',[842,570],plugins,true)
-register('appaccess','应用权限',[784,636],appAccess,true)
+register('autotask','AutoTask',[1210,790],autoTaskWindow,true,{hidden:true})
+register('plugins','存储工具',[842,570],plugins)
 register('vm','虚拟机',[935,782],virtual,true)
 register('terminal','Web SSH',[860,560],terminal,true)
 register('vnc','VNC',[1050,730],vncWindow,true,{hidden:true,glyph:'vm'})
 register('services','系统服务',[890,610],services,true)
 register('policy','用户管理',[952,634],policy,true)
 register('events','日志中心',[816,585],events)
-register('trash','回收站',[810,550],trash)
 register('settings','个人设置',[786,665],settings)
 
 const get=id=>state.windows.get(id)||state.apps.get(id)
-const titles=ids=>ids.filter(id=>apps().includes(state.apps.get(id)))
-const appButton=(id,size,label=false)=>`<button data-app="${id}" class="app-link" aria-label="${esc(get(id).title)}">${tile(get(id).glyph||id,size)}<span class="${label?'':'tooltip'}">${esc(get(id).title)}</span></button>`
-const defaults=['dashboard','files','storage','system','vm','terminal','settings']
+const appButton=(id,size)=>`<button data-app="${id}" class="app-link" aria-label="${esc(get(id).title)}">${tile(get(id).glyph||id,size)}<span class="tooltip">${esc(get(id).title)}</span></button>`
+function pinnedButton(p,i,place){
+ const desktop=place==='desktop',title=esc(pinTitle(p)),desc=esc(pinDetails(p))
+ return `<button data-place="${place}" data-pin="${i}" ${p.path?'data-folder="'+esc(p.app)+'"':'data-app="'+p.app+'"'} class="app-link" aria-label="${desc}" ${desktop?'title="'+desc+'"':''}>
+   ${tile(pinGlyph(p),desktop?54:52)}${p.path?'<i class="folder-mark" aria-hidden="true">↗</i>':''}<span class="${desktop?'pin-title':'tooltip'}">${title}</span></button>`
+}
 
+let overflow=[]
 function drawDock(){
- // Reserve the pinned tools and launcher. When there is less room,
- // keep recently opened windows here and the complete list in 窗口.
- const tileSize=innerWidth<=1020?46:52
+ // Keep the launcher reachable at every size. The overflow menu contains
+ // every hidden pin, including folders, and the window menu lists all PTYs.
+ const tileSize=innerWidth<=760?49:innerWidth<=1020?46:52
  const gap=innerWidth<=1020?8:Math.min(17,Math.max(9,innerWidth/100))
- const slots=innerWidth<=760?0:Math.max(0,Math.floor((innerWidth-60-gap)/(tileSize+gap))-titles(defaults).length-1)
- const extraKeys=[...state.windows.keys()].filter(id=>!defaults.includes(id))
- const extras=extraKeys.slice(Math.max(0,extraKeys.length-slots))
- $('#dock').innerHTML=`<button class="app-link popup-trigger" data-do="launch" aria-label="全部应用">${tile('grid',52)}<span class="tooltip">全部应用</span></button><i></i>${titles(defaults).map(id=>appButton(id,52)).join('')}${extras.length?'<i></i>'+extras.map(id=>appButton(id,52)).join(''):''}`
+ const slots=Math.max(2,Math.floor((innerWidth-64-2*gap)/(tileSize+gap))-1)
+ const count=pins.dock.length>slots?slots-1:pins.dock.length
+ const extraKeys=[...state.windows.keys()].filter(id=>!pins.dock.some(p=>p.app===id&&!p.path))
+ overflow=pins.dock.slice(count)
+ const extras=innerWidth<=760||overflow.length?[]:extraKeys.slice(Math.max(0,extraKeys.length-(slots-count)))
+ const more=overflow.length?`<button class="app-link popup-trigger dock-more" data-do="overflow" aria-label="更多快捷方式">${icon('more',25)}<span class="tooltip">更多快捷方式</span></button>`:''
+ $('#dock').innerHTML=`<button class="app-link popup-trigger" data-do="launch" aria-label="全部应用">${tile('grid',52)}<span class="tooltip">全部应用</span></button>${count?'<i></i>':''}${pins.dock.slice(0,count).map((p,i)=>pinnedButton(p,i,'dock')).join('')}${more}${extras.length?'<i></i>'+extras.map(id=>appButton(id,52)).join(''):''}`
+}
+function overflowMenu(btn){
+ const items=overflow.slice()
+ const list=items.map((p,i)=>`<button data-act="${i}">${tile(pinGlyph(p),27)}<span class="clip">${esc(pinDetails(p))}</span></button>`).join('')
+ popup(list+'<hr>'+menuItem('manage','settings','管理快捷方式'),btn,i=>{
+  if(i==='manage')return openApp('settings',{tab:'shortcuts',place:'dock'})
+  followPin(items[i])
+ },'pin-popup')
+}
+function pinContext(e){
+ const b=e.target.closest('button')
+ if(!b)return false
+ const {place,pin,app}=b.dataset
+ const target=place?pins[place][Number(pin)]:app&&apps().some(x=>x.id===app)?{app}:null
+ if(!target)return false
+ e.preventDefault()
+ shortcutMenu(e,target,place)
+ return true
 }
 function clock(){
  const now=new Date()
@@ -51,9 +77,9 @@ function clock(){
  if($('#time'))$('#time').textContent=now.toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false})
 }
 function windowMenu(anchor){
- const create=admin()?menuItem('new-terminal','terminal','新建 SSH 窗口'):''
+ const create=admin()?menuItem('new-terminal','terminal','新建 SSH 标签'):''
  const items=[...state.windows.keys()].map(id=>menuItem(id,id==='files'?'folder':get(id).glyph,get(id).title)).join('')
- popup(menuItem('home','home','显示桌面')+create+'<hr>'+items,anchor,id=>id==='new-terminal'?openApp('terminal',{newWindow:true}):openApp(id))
+ popup(menuItem('home','home','显示桌面')+create+'<hr>'+items,anchor,id=>id==='new-terminal'?openApp('terminal',{newTab:true}):openApp(id))
 }
 function launcher(anchor){
  const node=$('#popup')
@@ -63,6 +89,12 @@ function launcher(anchor){
   <div>${apps().map(x=>`<button data-act="${x.id}" class="${state.windows.has(x.id)?'running':''}">${tile(x.id,48)}<span>${esc(x.title)}</span></button>`).join('')}</div>`
  popup(html,anchor,id=>id==='all-windows'?windowMenu(anchor):openApp(id),'launcher')
  const input=$('input',node)
+ node.oncontextmenu=e=>{
+  const app=e.target.closest('[data-act]')?.dataset.act
+  if(!node.classList.contains('launcher')||!apps().some(x=>x.id===app))return
+  e.preventDefault()
+  shortcutMenu(e,{app})
+ }
  input.focus()
  input.oninput=()=>$$(':scope > div [data-act]',node).forEach(b=>b.hidden=!(b.textContent+b.dataset.act).toLowerCase().includes(input.value.toLowerCase()))
  input.onkeydown=e=>{if(e.key==='Enter')$(':scope > div [data-act]:not([hidden])',node)?.click()}
@@ -98,8 +130,6 @@ function desktop(){
    <button data-do="notices" class="bell" title="系统通知">${icon('bell',18)}<i hidden></i></button><b></b>
    <button data-do="date" class="bar-time popup-trigger"><span id="day"></span><strong id="time"></strong></button>
    <button data-do="user" class="profile popup-trigger" aria-label="账户">${avatar(29)}${icon('chevron',13)}</button></div>`
- const shortcuts=titles(admin()?['files','adminfiles','storage','system','trash']:['files','events','trash','settings'])
- $('#shortcuts').innerHTML=shortcuts.map(id=>appButton(id,54,true)).join('')
  drawDock()
  let previous=state.windows.size
  const redraw=()=>{
@@ -112,12 +142,25 @@ function desktop(){
   }
  }
  document.addEventListener('windowchange',()=>{if(state.windows.size!==previous)redraw()})
+ document.addEventListener('shortcutschange',()=>{
+  $('#shortcuts').innerHTML=pins.desktop.map((p,i)=>pinnedButton(p,i,'desktop')).join('')
+  if(!$('#popup').hidden&&$('#popup').classList.contains('pin-popup'))closePopup()
+  redraw()
+ })
+ discoverAddons()
+ attempt(loadPins)
+ $('#dock').addEventListener('contextmenu',pinContext)
+ $('#shortcuts').addEventListener('wheel',e=>{
+  const list=$('#shortcuts')
+  if(list.scrollWidth>list.clientWidth&&!e.deltaX)list.scrollLeft+=e.deltaY
+ },{passive:true})
  addEventListener('resize',redraw)
  clock();setInterval(clock,10000)
  const dispatch=e=>{
   const btn=e.target.closest('button')
   if(!btn)return
   const id=btn.dataset.app
+  if(btn.dataset.folder)return followPin(pins[btn.dataset.place][Number(btn.dataset.pin)])
   if(id){
    const w=state.windows.get(id)
    if(w&&w===state.top&&!w.el.hidden&&btn.closest('#dock'))w.minimize()
@@ -126,6 +169,7 @@ function desktop(){
   }
   switch(btn.dataset.do){
    case 'launch':launcher(btn);break
+   case 'overflow':overflowMenu(btn);break
    case 'user':accountMenu(btn);break
    case 'home':hideAll();break
    case 'about':showAbout();break
@@ -138,9 +182,13 @@ function desktop(){
  }
  for(const selector of ['#bar','#shortcuts','#dock','#desktop-widget'])$(selector).addEventListener('click',dispatch)
  $('#area').addEventListener('contextmenu',e=>{
-   if(e.target.closest('.win'))return
+   if(e.target.closest('.win')||pinContext(e))return
    e.preventDefault()
-   popup(menuItem('dashboard','dashboard','系统概览')+menuItem('files','folder','打开文件管理')+'<hr>'+menuItem('settings','settings','桌面设置')+menuItem('about','info','关于系统'),e,id=>id==='about'?showAbout():openApp(id))
+   popup(menuItem('dashboard','dashboard','系统概览')+menuItem('files','folder','打开文件管理')+'<hr>'+menuItem('settings','settings','桌面外观')+menuItem('shortcuts','grid','管理快捷方式')+menuItem('about','info','关于系统'),e,id=>{
+    if(id==='about')return showAbout()
+    if(id==='settings'||id==='shortcuts')return openApp('settings',{tab:id==='shortcuts'?'shortcuts':'desktop'})
+    openApp(id)
+   })
  })
  document.addEventListener('keydown',e=>{
    if(e.altKey&&e.code==='Space'&&!state.restarting){e.preventDefault();launcher($('.launch-top'))}

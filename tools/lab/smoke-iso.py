@@ -52,7 +52,7 @@ def verify_installed(disk, certificate):
 
     users = {}
     expected = {"zslm-nas", "zslm-nas-net", "zslm-nas-link", "zslm-nas-sftp", "zslm-nas-sftp-key",
-                "gn-index", "gn-dedup", "gn-verify"}
+                "zslm-nas-autotask", "gn-index", "gn-dedup", "gn-verify"}
     for line in inspect("cat /etc/passwd").splitlines():
         name, _, uid, gid, *_ = line.split(":")
         require(name != "zslm-nas-fetch", "unexpected retired service identity")

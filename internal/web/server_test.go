@@ -236,24 +236,16 @@ func TestPolicyAndRevocation(t *testing.T) {
 	}
 	admin.call(403, "GET", "/api/host?op=health", nil)
 	member.call(403, "GET", "/api/policy", nil)
-	for _, endpoint := range []string{"plugins", "report?id=index", "application-directories?path=/local&user=tester"} {
-		member.call(403, "GET", "/api/"+endpoint, nil)
+	member.call(403, "GET", "/api/application-directories?path=/local&user=tester", nil)
+	rows := member.call(200, "GET", "/api/plugins", nil)
+	if !bytes.Contains(rows, []byte("/local/reader")) || bytes.Contains(rows, []byte("/local/tester")) {
+		t.Fatal("incorrect storage tool home")
 	}
-	member.call(403, "POST", "/api/plugins", map[string]any{"id": "index", "action": "save"})
+	member.call(404, "GET", "/api/report?id=index", nil)
+	member.call(400, "POST", "/api/plugins", map[string]any{"id": "index", "action": "save"})
+	member.call(400, "POST", "/api/plugins", map[string]any{"id": "index", "action": "run", "grant": map[string]string{"source": "/local/tester"}})
 	admin.call(404, "GET", "/api/access?user=plugin:dedup&path=/local", nil)
-	const picker = "/api/application-directories?user=tester&path="
-	admin.call(403, "GET", picker+"/local/reader", nil)
-	admin.call(403, "GET", "/api/application-directories?path=/local&user=plugin:index", nil)
-	admin.call(200, "PUT", "/api/files?path=/local/tester/hidden.txt", "private")
-	admin.call(200, "POST", "/api/files", map[string]string{"action": "mkdir", "path": "/local/tester/documents"})
-	dirs := admin.call(200, "GET", picker+"/local/tester", nil)
-	if bytes.Contains(dirs, []byte("hidden.txt")) || bytes.Contains(dirs, []byte("etag")) || !bytes.Contains(dirs, []byte("documents")) {
-		t.Fatal("picker returned file metadata or hid visible directory", string(dirs))
-	}
-	roots := admin.call(200, "GET", picker+"/local", nil)
-	if bytes.Contains(roots, []byte("reader")) || !bytes.Contains(roots, []byte("tester")) {
-		t.Fatal("admin powers leaked into personal picker", string(roots))
-	}
+	admin.call(404, "GET", "/api/application-directories?user=tester&path=/local", nil)
 	admin.call(400, "POST", "/api/policy", map[string]any{"revision": s.store.Snapshot().Revision, "action": "rule", "rule": model.Rule{Path: "/local", Subject: "plugin:dedup", Allow: model.All}})
 	member.call(403, "GET", "/api/downloads", nil)
 	member.call(403, "POST", "/api/downloads", map[string]any{"action": "add"})
@@ -355,13 +347,13 @@ func TestPurgeRequiresConfirmation(t *testing.T) {
 	b.call(200, "PUT", "/api/files?path="+target, "preserve")
 	out := parse(t, b.call(200, "POST", "/api/files", map[string]any{"action": "trash", "path": target}))
 	body := map[string]any{"action": "purge", "id": out["id"]}
-	b.call(400, "POST", "/api/files", body)
+	b.call(400, "POST", "/api/files?view=admin", body)
 	body["confirm"] = "PURGE"
-	if list := b.call(200, "GET", "/api/trash?paged=1", nil); !bytes.Contains(list, []byte(target)) {
+	if list := b.call(200, "GET", "/api/trash?view=admin&paged=1", nil); !bytes.Contains(list, []byte(target)) {
 		t.Fatal("missing item after denied purge")
 	}
-	b.call(200, "POST", "/api/files", body)
-	if list := b.call(200, "GET", "/api/trash?paged=1", nil); bytes.Contains(list, []byte(target)) {
+	b.call(200, "POST", "/api/files?view=admin", body)
+	if list := b.call(200, "GET", "/api/trash?view=admin&paged=1", nil); bytes.Contains(list, []byte(target)) {
 		t.Fatal("purge did not complete")
 	}
 }

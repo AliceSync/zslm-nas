@@ -1,4 +1,4 @@
-.reboot-panel{width:min(398px,calc(100vw - 30px));margin:auto;text-align:center;background:var(--card);color:var(--ink);border:1px solid #ffffffc7;border-radius:26px;box-shadow:var(--shadow);padding:38px 30px 26px;overflow-wrap:anywhere}
+.reboot-panel{width:min(398px,calc(100vw - 30px));margin:auto;text-align:center;background:var(--card);color:var(--ink);border:1px solid var(--panel);border-radius:26px;box-shadow:var(--shadow);padding:38px 30px 26px;overflow-wrap:anywhere}
 .reboot-panel:focus{outline:2px solid #83bdff77;outline-offset:2px}
 .reboot-panel::backdrop{background:#103d6647;backdrop-filter:blur(16px) saturate(124%)}
 .reboot-panel h1{font-size:22px;letter-spacing:.01em;margin:21px 0 8px}
@@ -11,7 +11,7 @@
 .reboot-panel:is([data-phase=ready],[data-phase=timeout]) .reboot-orbit:before{animation:none;border-color:var(--green)}
 .reboot-panel[data-phase=timeout] .reboot-orbit:before{border-color:var(--orange)}
 .reboot-panel:is([data-phase=ready],[data-phase=timeout]) .reboot-orbit:after{display:none}
-.reboot-panel[data-phase=ready] .reboot-orbit{background:#d9f8ef}
+.reboot-panel[data-phase=ready] .reboot-orbit{background:var(--safe-bg)}
 .reboot-actions{margin-top:18px;display:flex;justify-content:center}
 @keyframes zslm-spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.reboot-orbit:before,.reboot-orbit:after{animation:none}}

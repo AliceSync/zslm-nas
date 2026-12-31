@@ -3,6 +3,7 @@ import {bindPaths,pathField,modes} from './files.js'
 import {sharePane} from './shares.js'
 import {sync} from './overview.js'
 import {changeAvatar,notificationSettings,pushAction,sendCode} from './profile.js'
+import {shortcutEditor} from './shortcuts.js'
 import {themeEditor} from './theme.js'
 import {avatar} from './icons.js'
 
@@ -43,7 +44,7 @@ export async function policy(w,params={}){
     ${users.map((u,i)=>`<tr data-i="${i}"><td><div class="line">${avatar(28,u.name===state.me.user)}<b>${esc(u.name)}</b>${u.name===state.me.user?badge('自己'):''}</div></td>
      <td data-label="角色">${roleName(u.role)}</td><td data-label="所属组"><div class="chips">${u.groups?.map(g=>badge(g,'gray')).join('')||'—'}</div></td>
      <td data-label="安全状态"><div class="chips">${u.disabled?pill('已停用','red'):pill('正常')}${u.mfa?badge('2FA'):''}${u.sftp?badge('SFTP'):''}</div></td>
-     <td class="actions"><div class="toolbar">${u.name===state.me.user?action('个人设置','self','settings','compact'):tool('edit','角色、组与停用','updateUser')+tool('key','重置密码','resetPassword')+(u.mfa?tool('shield','重置双因素验证','clearMFA'):'')+(u.sftp?tool('lock','撤销全部共享设备','revokeApps'):'')}</div></td></tr>`).join('')}
+     <td class="actions"><div class="toolbar">${u.name===state.me.user?action('个人设置','self','settings','compact'):tool('edit','角色、组与停用','updateUser')+tool('key','重置密码','resetPassword')+(u.mfa?tool('shield','重置双因素验证','clearMFA'):'')+(u.sftp?tool('lock','撤销全部共享设备','revokeDevices'):'')}</div></td></tr>`).join('')}
     </tbody></table></div>`+
     hint('“我的文件”从个人目录打开。管理员通过“文件管理”访问全部存储。'+(state.me.managed?' 新管理员首次登录后可用同名 SSH 账户和 sudo。系统与服务保留名称不可用。':''))
   }else if(tab==='homes'){
@@ -85,6 +86,7 @@ export async function policy(w,params={}){
      const info=[]
      if(result.disabled)info.push(hint('账户已停用。','warning'))
      else if(result.role==='admin'&&!result.user.startsWith('personal:'))info.push(hint('文件管理视图可管理所有目录。目录保护与磁盘边界仍然生效。'))
+     else if(result.scope==='owner')info.push(hint('目录所有者默认拥有全部文件权限。用户和组的拒绝规则仍然生效。'))
      else if(result.scope==='home')info.push(hint('同名个人目录默认授予所有文件权限。用户和组的拒绝规则仍然生效。'))
      if(!result.disabled&&result.user.startsWith('personal:'))info.push(hint('当前查询“我的文件”，仅使用个人目录与路径授权。'))
      if(result.missingBrowse)info.push(hint('路径中首先缺少浏览权限的位置为 '+result.missingBrowse+'。','warning'))
@@ -95,7 +97,7 @@ export async function policy(w,params={}){
       <div class="chips">${permissions.map((p,i)=>badge(p,(result.effective&(1<<i))?'green':(result.denied&(1<<i))?'red':'gray')).join('')}</div>
       <p>有效权限 · ${modes(result.effective)}</p>${info.join('')}
       ${rows.length?`<b>命中的路径规则</b><div class="table-wrap"><table><thead><tr><th>路径</th><th>授权对象</th><th>允许</th><th>拒绝</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`:''}
-      <small>仅判断应用策略，不检查路径是否存在。移动文件还需读取、删除权限及目标目录的新建权限。</small>
+      <small>仅预览 NAS 目录权限，不检查路径是否存在。移动文件还需读取、删除权限及目标目录的新建权限。</small>
      </div>`
     })
    }
@@ -160,7 +162,7 @@ export async function policy(w,params={}){
    case 'self':return openApp('settings',{tab:'account'})
    case 'addUser':ok=await editUser();break
    case 'updateUser':ok=await editUser(u);break
-   case 'revokeApps':ok=await dialog('撤销设备访问',hint('将撤销 '+u.name+' 的所有 SFTP 设备公钥。网页登录保留。','warning'),{danger:true,ok:'撤销授权',submit:x=>save(act,{name:u.name,...x})});break
+   case 'revokeDevices':ok=await dialog('撤销设备访问',hint('将撤销 '+u.name+' 的所有 SFTP 设备公钥。网页登录保留。','warning'),{danger:true,ok:'撤销授权',submit:x=>save(act,{name:u.name,...x})});break
    case 'resetPassword':case 'clearMFA':
     ok=await dialog(act==='clearMFA'?'重置双因素验证':'重置登录密码',
      hint('将为 '+u.name+' 重置凭据，并撤销该账户的全部登录会话和 SFTP 授权。','warning')+(act==='resetPassword'?strongField('新密码'):''),
@@ -193,14 +195,14 @@ async function secret(view,title,text,description,filename=''){
 
 export async function settings(w,params={}){
  const {dialog,view}=w
- let tab=params.tab||'account',delivery=await api('notifications'),stopTheme
- w.clean.push(()=>stopTheme?.())
- const sections={account:['user','账户安全'],notifications:['bell','邮箱与推送'],desktop:['grid','桌面外观']}
+ let tab=params.tab||'account',place=params.place,delivery=await api('notifications'),stopEditor
+ w.clean.push(()=>stopEditor?.())
+ const sections={account:['user','账户安全'],notifications:['bell','邮箱与推送'],desktop:['grid','桌面外观'],shortcuts:['pin','快捷方式']}
  const devices=sharePane(w,()=>{if(tab==='sftp')draw()},true)
  if(!admin()&&state.me.managed&&!state.me.remote)sections.sftp=['key','SFTP 设备']
  if(!Object.hasOwn(sections,tab))tab='account'
  function draw(){
-  stopTheme?.();stopTheme=null
+  stopEditor?.();stopEditor=null
   const me=state.me
   const nav=Object.entries(sections).map(([k,[i,l]])=>`<button class="${tab===k?'active':''}" data-act="nav" data-tab="${k}">${icon(i,17)}${l}</button>`).join('')
   let html=''
@@ -220,12 +222,14 @@ export async function settings(w,params={}){
    case 'sftp':html=devices.html();break
    case 'notifications':
     html=notificationSettings(delivery);break
+   case 'shortcuts':html='<div class="shortcut-editor"></div>';break
    case 'desktop':
     html='<div class="theme-editor"></div>'
     break
   }
   w.html(`<div class="split preferences"><aside class="nav">${nav}</aside><div class="page"><h2>${sections[tab][1]}</h2>${html}</div></div>`)
-  if(tab==='desktop'&&!w.closed)stopTheme=themeEditor($('.theme-editor',w.body))
+  if(tab==='shortcuts'&&!w.closed)stopEditor=shortcutEditor($('.shortcut-editor',w.body),place)
+  if(tab==='desktop'&&!w.closed)stopEditor=themeEditor($('.theme-editor',w.body))
  }
  const update=async(action,x)=>{
   const result=await api('account',{action,...x})
@@ -271,7 +275,7 @@ export async function settings(w,params={}){
   }
   if(result){draw();notice(result.systemError||'账户设置已更新',!!result.systemError)}
  }
- w.navigate=p=>{if(Object.hasOwn(sections,p.tab))tab=p.tab;if(tab==='sftp')return devices.load();draw()}
+ w.navigate=p=>{place=p.place;if(Object.hasOwn(sections,p.tab))tab=p.tab;if(tab==='sftp')return devices.load();draw()}
  w.refresh=async()=>{state.me=await api('session');if(!state.me.user)expire();else{delivery=await api('notifications');draw()}}
  if(tab==='sftp')await devices.load();else draw()
 }

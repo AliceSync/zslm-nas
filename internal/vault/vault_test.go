@@ -347,29 +347,23 @@ func TestVolumeInspectionIsReadOnlyAndStopsAtActiveTool(t *testing.T) {
 	if err := fs.CheckVolume("one", false, noop); err != nil || watch.Changed() {
 		t.Fatal("preview invalidated an active operation", err)
 	}
-	if err := fs.store.Update(func(d *model.State) error {
-		d.Plugins["index"] = model.Grant{User: "bob", Source: "/one/input", Enabled: true, Generation: secure.Random(16)}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	scanning := fs.WatchScan("/one/input", "tool:bob:index")
 	for _, op := range []func(string, bool, func() error) error{fs.CheckVolume, fs.ChangeVolume} {
 		if err := op("one", false, func() error { t.Fatal("unmounted under live tool"); return nil }); err == nil || watch.Changed() {
 			t.Fatal("did not block", err)
 		}
 	}
-	if err := fs.store.Update(func(d *model.State) error {
-		g := d.Plugins["index"]
-		g.Enabled = false
-		d.Plugins["index"] = g
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	scanning.Close()
 	if err := fs.ChangeVolume("one", false, noop); err != nil || !watch.Changed() {
 		t.Fatal("stopped tool prevented offline", err)
 	}
 	if !errors.Is(fs.RemoveVolume("one", noop), ErrPolicy) {
-		t.Fatal("offline grant was orphaned")
+		t.Fatal("user ACL no longer protects the volume")
+	}
+	if err := fs.store.Update(func(d *model.State) error { d.Rules = nil; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.RemoveVolume("one", noop); err != nil {
+		t.Fatal("inactive scanner still bound the volume", err)
 	}
 }

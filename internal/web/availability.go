@@ -43,9 +43,12 @@ func (s *Server) WorkerFailure(e error) {
 	s.warn("存储扫描工具已暂停", "请核对独立进程账户、通信套接字和报告目录，修复后重启网页服务。", "plugins", e)
 }
 
-func (s *Server) pluginStatus() []plugin.Status {
+func (s *Server) pluginStatus(user string) []plugin.Status {
 	if s.offline.workersDown.Load() || s.plugins == nil {
 		return nil
 	}
-	return s.plugins.Status()
+	if user == "" {
+		return nil
+	}
+	return s.plugins.Status(user)
 }

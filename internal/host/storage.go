@@ -21,6 +21,8 @@ import (
 )
 
 type Machine struct {
+	addonMu             sync.RWMutex
+	addonCheckMu        sync.Mutex
 	ups                 upsMonitor
 	links               linkState
 	fw                  fwState
@@ -49,6 +51,9 @@ func NewMachine(uid, gid int) *Machine {
 
 func (m *Machine) Do(ctx context.Context, v Request) (Reply, error) {
 	switch v.Op {
+	case "autotask":
+		st, err := m.controlAutoTask(ctx, v)
+		return Reply{AutoTask: &st}, err
 	case "ups":
 		return m.changeUPS(ctx, v)
 	case "interfaces":

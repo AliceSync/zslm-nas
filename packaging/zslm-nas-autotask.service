@@ -1,0 +1,63 @@
+[Unit]
+Description=ZSLM NAS isolated AutoTask instance
+After=network.target local-fs.target
+ConditionPathExists=/var/lib/zslm-nas-agent/autotask/autotask
+StartLimitIntervalSec=5min
+StartLimitBurst=3
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/bin/zslm-nas autotask
+User=zslm-nas-autotask
+Group=zslm-nas-autotask
+RootDirectory=/usr/lib/zslm-nas/empty
+BindReadOnlyPaths=/var/lib/zslm-nas-agent/autotask/autotask:/autotask
+BindReadOnlyPaths=/var/lib/zslm-nas-agent/autotask.passwd:/etc/passwd
+BindReadOnlyPaths=/etc/ssl/certs/ca-certificates.crt /etc/resolv.conf /etc/hosts -/etc/localtime -/usr/share/zoneinfo
+MountImages=/var/lib/zslm-nas-agent/autotask/private.ext4:/state:rw,nodev,nosuid,noexec
+ReadWritePaths=/state
+RuntimeDirectory=zslm-nas-autotask
+RuntimeDirectoryMode=0711
+Environment=GOMAXPROCS=2 GOMEMLIMIT=96MiB
+Restart=on-failure
+RestartSec=15s
+TimeoutStartSec=35s
+TimeoutStopSec=18s
+KillMode=mixed
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateDevices=yes
+DevicePolicy=closed
+PrivateIPC=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectProc=invisible
+ProcSubset=pid
+NoExecPaths=/
+ExecPaths=/autotask /usr/bin/zslm-nas
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @mount @reboot @swap @module @raw-io @debug
+SystemCallErrorNumber=EPERM
+LimitCORE=0
+LimitNOFILE=1024
+TasksMax=96
+MemoryMax=384M
+CPUQuota=120%
+
+[Install]
+WantedBy=multi-user.target

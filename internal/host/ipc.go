@@ -12,9 +12,12 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
+	"sync/atomic"
 	"time"
 
+	"github.com/AliceSync/zslm-nas/internal/addon"
 	"github.com/AliceSync/zslm-nas/internal/local"
 	"github.com/AliceSync/zslm-nas/internal/model"
 	"github.com/AliceSync/zslm-nas/internal/secure"
@@ -23,6 +26,8 @@ import (
 const Socket = local.RuntimeDir + "/control.sock"
 
 var ErrUnavailable = errors.New("主机服务暂不可用，请稍后刷新并核对操作结果")
+
+var ErrPowerUnconfirmed = errors.New("电源请求已发出，执行结果未知，请先核对主机状态")
 
 type Client struct {
 	http   *http.Client
@@ -45,8 +50,10 @@ func (c *Client) submit(req *http.Request) (Reply, error) {
 		return Reply{}, errors.New(strings.TrimSpace(string(b)))
 	}
 	var result Reply
-	e = secure.Decode(io.LimitReader(resp.Body, 8<<20), &result)
-	return result, e
+	if e = secure.Decode(io.LimitReader(resp.Body, 8<<20), &result); e != nil {
+		return Reply{}, fmt.Errorf("%w: %w", ErrUnavailable, e)
+	}
+	return result, nil
 }
 func (c *Client) Do(ctx context.Context, v Request) (Reply, error) {
 	b, e := json.Marshal(v)
@@ -57,7 +64,22 @@ func (c *Client) Do(ctx context.Context, v Request) (Reply, error) {
 	if e != nil {
 		return Reply{}, e
 	}
-	return c.submit(req)
+	if v.Op != "power" {
+		return c.submit(req)
+	}
+	// A lost reply after submission is different from a failed dial.
+	// Never issue the command a second time. Let the tab verify the boot.
+	var sent atomic.Bool
+	trace := &httptrace.ClientTrace{WroteRequest: func(info httptrace.WroteRequestInfo) {
+		if info.Err == nil {
+			sent.Store(true)
+		}
+	}}
+	out, err := c.submit(req.WithContext(httptrace.WithClientTrace(ctx, trace)))
+	if sent.Load() && (errors.Is(err, ErrUnavailable) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		return Reply{}, ErrPowerUnconfirmed
+	}
+	return out, err
 }
 func (c *Client) Install(ctx context.Context, v VM, iso io.Reader) error {
 	b, e := json.Marshal(v)
@@ -71,6 +93,23 @@ func (c *Client) Install(ctx context.Context, v VM, iso io.Reader) error {
 	req.Header.Set("X-VM", base64.RawURLEncoding.EncodeToString(b))
 	_, e = c.submit(req)
 	return e
+}
+
+func (c *Client) InstallAutoTask(ctx context.Context, version, token string, binary io.Reader) (addon.Status, error) {
+	req, err := http.NewRequestWithContext(ctx, "POST", "http://local/autotask/install", io.LimitReader(binary, addon.MaxBinary+1))
+	if err != nil {
+		return addon.Status{}, err
+	}
+	req.Header.Set("X-Addon-Version", version)
+	req.Header.Set("X-Addon-Revision", token)
+	result, err := c.submit(req)
+	if err != nil {
+		return addon.Status{}, err
+	}
+	if result.AutoTask == nil {
+		return addon.Status{}, ErrUnavailable
+	}
+	return *result.AutoTask, nil
 }
 
 type bufferedConn struct {
@@ -123,6 +162,16 @@ func Handler(api API, uid int) http.Handler {
 					log.Printf("agent op=%q name=%q action=%q ok=%v", v.Op, v.Name, v.Action, err == nil)
 				}
 			}
+		case "/autotask/install":
+			backend, ok := api.(addon.Installer)
+			if !ok {
+				err = ErrUnavailable
+				break
+			}
+			var st addon.Status
+			st, err = backend.InstallAutoTask(r.Context(), r.Header.Get("X-Addon-Version"), r.Header.Get("X-Addon-Revision"), http.MaxBytesReader(w, r.Body, addon.MaxBinary+1))
+			log.Printf("agent install AutoTask ok=%v", err == nil)
+			result.AutoTask = &st
 		case "/install":
 			var v VM
 			b, e := base64.RawURLEncoding.DecodeString(r.Header.Get("X-VM"))

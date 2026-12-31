@@ -16,9 +16,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/AliceSync/zslm-nas/internal/ports"
 	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
+const LiveBindings = "/run/zslm-nas-plugins/listeners.json"
 const nft = "/usr/sbin/nft"
 const fwTable = "zslm_nas_input"
 const fwOwner = "managed-by-zslm-nas/v1/"
@@ -46,9 +48,7 @@ type FirewallStatus struct {
 
 type fwState struct {
 	mu         sync.Mutex
-	listener   int
-	trial      int
-	until      time.Time
+	ports      ports.Bindings
 	generation uint64
 }
 
@@ -126,15 +126,19 @@ func (p FirewallPolicy) batch(protected []int) (string, error) {
 	if !p.Enabled {
 		return clear, nil
 	}
-	ports := []int{22, 80, 443}
+	ports := []int{22, 443}
 	for _, port := range protected {
-		if port != 443 && (port < 1024 || port > 65535 || port == 2022) {
+		if port == 22 {
+			continue
+		}
+		if port != 443 && port != 80 && (port < 1024 || port > 65535 || port == 2022) {
 			return "", errors.New("无效的网页端口")
 		}
 		if !slices.Contains(ports, port) {
 			ports = append(ports, port)
 		}
 	}
+	slices.Sort(ports)
 	parts := make([]string, len(ports))
 	for i, p := range ports {
 		parts[i] = strconv.Itoa(p)
@@ -171,23 +175,30 @@ func (m *Machine) policy() (FirewallPolicy, error) {
 	return p, err
 }
 
-// Protect the *bound* HTTPS port, not the saved preference. A failed
-// bind can mean that another service now owns the saved port. The live
-// record is scoped to the Web unit and removed when that unit stops.
-func validListener(port int) bool {
-	return port == 443 || port >= 1024 && port <= 65535 && port != 2022
+// Reserve SSH, the recovery HTTPS endpoint and only those additional
+// listeners the Web service actually bound (including the active trial).
+func (m *Machine) managementPorts() []int {
+	b := m.fw.ports.Active(time.Now())
+	if b.HTTPS == 0 {
+		b.HTTP = 80
+	}
+	list := []int{22, 443}
+	for _, v := range []int{b.HTTP, b.HTTPS, b.TrialHTTPS, b.TrialHTTP} {
+		if v > 0 && !slices.Contains(list, v) {
+			list = append(list, v)
+		}
+	}
+	slices.Sort(list)
+	return list
 }
 
-func (m *Machine) managementPorts() []int {
-	st := &m.fw
-	list := []int{443}
-	if validListener(st.listener) && st.listener != 443 {
-		list = append(list, st.listener)
+func liveBindings() (ports.Bindings, error) {
+	var b ports.Bindings
+	err := secure.LoadBounded(LiveBindings, &b, 1024)
+	if err == nil && !b.Valid(time.Now()) {
+		err = os.ErrInvalid
 	}
-	if st.trial > 0 && time.Now().Before(st.until) && !slices.Contains(list, st.trial) {
-		list = append(list, st.trial)
-	}
-	return list
+	return b.Active(time.Now()), err
 }
 
 func (m *Machine) ownedTable(ctx context.Context) (string, error) {
@@ -240,8 +251,7 @@ func (m *Machine) applyFirewall(ctx context.Context, p FirewallPolicy) error {
 	return nil
 }
 func (m *Machine) firewallStatus(ctx context.Context, p FirewallPolicy) FirewallStatus {
-	s := FirewallStatus{FirewallPolicy: p, Available: available(nft), Token: revisionOf(p), Protected: []int{22, 80, 443}}
-	s.Protected = append(s.Protected, m.managementPorts()[1:]...)
+	s := FirewallStatus{FirewallPolicy: p, Available: available(nft), Token: revisionOf(p), Protected: m.managementPorts()}
 	if !s.Available {
 		s.Warning = "请先安装 Debian nftables"
 		return s
@@ -282,62 +292,48 @@ func (m *Machine) firewall(ctx context.Context, r Request) (Reply, error) {
 		}
 		p = next
 	case "":
-	case "listener":
-		// Only the local Web process can announce a port. Re-read its runtime
-		// record to reject out-of-order or stale startup notifications.
-		info, ok := readConsole(LiveConsole)
-		if !ok || !validListener(r.Listener) || r.Listener != info.Port {
-			return Reply{}, os.ErrInvalid
-		}
-		m.fw.listener = r.Listener
-		if p.Enabled {
-			return Reply{}, m.applyFirewall(ctx, p)
-		}
-		return Reply{}, nil
 	case "sync":
-		if !validListener(r.Listener) {
-			return Reply{}, os.ErrInvalid
+		b, e := liveBindings()
+		if e != nil {
+			return Reply{}, e
 		}
-		m.fw.listener = r.Listener
-		return Reply{}, m.refreshEntrance(ctx, p, r.Slot)
+		if b.TrialHTTPS != 0 {
+			if !m.vmMu.TryRLock() {
+				return Reply{}, errors.New("虚拟机配置变更中，请稍后试用端口")
+			}
+			err = m.eachVM(func(v VM) error {
+				for _, f := range v.Forwards {
+					if f.Listen == b.TrialHTTPS || f.Listen == b.TrialHTTP {
+						return fmt.Errorf("虚拟机 %s 已预留端口 %d", v.Name, f.Listen)
+					}
+				}
+				return nil
+			})
+			m.vmMu.RUnlock()
+			if err != nil {
+				return Reply{}, err
+			}
+		}
+		return Reply{}, m.refreshEntrance(ctx, p, b)
 	default:
 		return Reply{}, os.ErrInvalid
 	}
 	status := m.firewallStatus(ctx, p)
 	return Reply{Firewall: &status}, nil
 }
-func (m *Machine) refreshEntrance(ctx context.Context, p FirewallPolicy, trial int) error {
-	if trial != 0 && !validListener(trial) {
-		return os.ErrInvalid
-	}
-	if trial != 0 {
-		m.vmMu.RLock()
-		err := m.eachVM(func(v VM) error {
-			for _, r := range v.Forwards {
-				if r.Listen == trial {
-					return fmt.Errorf("虚拟机 %s 已预留该端口", v.Name)
-				}
-			}
-			return nil
-		})
-		m.vmMu.RUnlock()
-		if err != nil {
-			return err
-		}
-	}
+func (m *Machine) refreshEntrance(ctx context.Context, p FirewallPolicy, b ports.Bindings) error {
 	st := &m.fw
 	st.generation++
 	timer := st.generation
-	st.trial = trial
-	st.until = time.Now().Add(2 * time.Minute)
-	if trial != 0 {
-		time.AfterFunc(2*time.Minute+time.Second, func() {
+	st.ports = b
+	if b.TrialHTTPS != 0 {
+		time.AfterFunc(time.Until(time.UnixMilli(b.Until))+time.Second, func() {
 			st.mu.Lock()
 			defer st.mu.Unlock()
-			if timer != st.generation {
+			if st.generation != timer {
 				return
 			}
-			st.trial = 0
+			st.ports = st.ports.Active(time.Now())
 			if current, e := m.policy(); e == nil && current.Enabled {
 				if err := m.applyFirewall(context.Background(), current); err != nil {
 					log.Printf("防火墙撤销试用端口失败：%v", err)
@@ -353,12 +349,16 @@ func (m *Machine) refreshEntrance(ctx context.Context, p FirewallPolicy, trial i
 func (m *Machine) restoreFirewall(ctx context.Context) {
 	m.fw.mu.Lock()
 	defer m.fw.mu.Unlock()
-	if info, ok := readConsole(LiveConsole); ok && validListener(info.Port) {
-		m.fw.listener = info.Port
+	b, e := liveBindings()
+	if e != nil {
+		b = ports.Bindings{HTTPS: 443, HTTP: 80}
+		if info, ok := readConsole(LiveConsole); ok && (ports.Bindings{HTTPS: info.Port}).Valid(time.Now()) {
+			b.HTTPS = info.Port
+		}
 	}
 	p, err := m.policy()
-	if err == nil && p.Enabled {
-		err = m.applyFirewall(ctx, p)
+	if err == nil {
+		err = m.refreshEntrance(ctx, p, b)
 	}
 	if err != nil {
 		log.Printf("防火墙恢复失败：%v", err)

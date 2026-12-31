@@ -1,0 +1,14 @@
+# Wired interfaces other than the one chosen at installation.
+# A per-MAC 05-zslm-nas profile or 01 trial takes precedence.
+[Match]
+Name=en* eth*
+Type=ether
+
+[Link]
+ActivationPolicy=down
+RequiredForOnline=no
+
+[Network]
+DHCP=no
+IPv6AcceptRA=no
+LinkLocalAddressing=no

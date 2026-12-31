@@ -22,8 +22,11 @@ if [ -n "${ZSLMNAS_INSTALLER_PREFIX:-}" ]; then
     [ "$(stat -c '%u:%a' "$prefix")" = "$(id -u):700" ] || { echo 'Use a private installer tools directory' >&2; exit 1; }
     font=$prefix$font
     license=$prefix$license
-    # Scope private libraries to the renderer. Never affect Go, dpkg or QEMU.
-    LD_LIBRARY_PATH="$prefix/usr/lib/x86_64-linux-gnu" "$prefix/usr/bin/python3" -I installer/font.py "$out/font.bin" "$font"
+    # Launch Python with the verified Debian loader from the same package
+    # set as libc. Mixing a different host loader with Debian libc can crash
+    # before Python starts. Scope the library search to the renderer.
+    lib=$prefix/usr/lib/x86_64-linux-gnu
+    "$lib/ld-linux-x86-64.so.2" --library-path "$lib" "$prefix/usr/bin/python3" -I -B installer/font.py "$out/font.bin" "$font"
 else
     python3 -I installer/font.py "$out/font.bin" "$font"
 fi

@@ -8,6 +8,7 @@ import (
 	"net"
 	"time"
 
+	"github.com/AliceSync/zslm-nas/internal/addon"
 	"github.com/AliceSync/zslm-nas/internal/appliance"
 	"github.com/AliceSync/zslm-nas/internal/model"
 	"github.com/AliceSync/zslm-nas/internal/ups"
@@ -50,6 +51,7 @@ type Request struct {
 }
 
 type Reply struct {
+	AutoTask     *addon.Status             `json:"autotask,omitempty"`
 	UPS          *UPSStatus                `json:"ups,omitempty"`
 	Interfaces   *Interfaces               `json:"interfaces,omitempty"`
 	Firewall     *FirewallStatus           `json:"firewall,omitempty"`

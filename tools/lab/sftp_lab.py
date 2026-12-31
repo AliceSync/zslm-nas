@@ -103,7 +103,7 @@ def test(owner, tmp, port, require, wait_for):
                 "failed overwrite or remove changed published file")
         policy("rule", rule=dict(path=folder, subject="user:"+staff.user, allow=3, deny=4))
         run("put received gone.bin", False)
-        policy("revokeApps", name=staff.user)
+        policy("revokeDevices", name=staff.user)
         run("ls", False)
         print("OK atomic upload, no overwrite/delete, updated directory ACL and administrator revocation")
         owner.sudo("systemctl stop zslm-nas-sftp.service")
