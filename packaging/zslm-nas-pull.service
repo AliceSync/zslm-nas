@@ -1,0 +1,47 @@
+[Unit]
+Description=ZSLM NAS isolated registry download
+BindsTo=zslm-nas-agent.service
+After=zslm-nas-agent.service
+ConditionPathExists=/run/zslm-nas-agent/docker-pull.sock
+ConditionFileIsExecutable=/usr/bin/skopeo
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/zslm-nas docker-copy
+User=zslm-nas-pull
+Group=zslm-nas-pull
+UMask=0077
+TimeoutStartSec=60min
+TimeoutStopSec=15
+KillMode=control-group
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ReadWritePaths=/var/cache/zslm-nas-pull
+TemporaryFileSystem=/run:ro
+BindReadOnlyPaths=/run/zslm-nas-agent/docker-pull.sock
+InaccessiblePaths=-/srv -/var/lib -/var/log -/mnt -/media -/opt
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=~@mount @reboot @swap @raw-io @obsolete @privileged
+SystemCallErrorNumber=EPERM
+LimitCORE=0
+LimitFSIZE=16G
+CPUQuota=180%
+MemoryMax=512M
+TasksMax=80

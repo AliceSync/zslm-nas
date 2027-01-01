@@ -1,0 +1,14 @@
+{
+  "id": "pocket-notes",
+  "name": "口袋便笺",
+  "version": "0.9.0",
+  "summary": "按用户保存便笺，可将当前便笺导出到授权目录。",
+  "publisher": "本地示例",
+  "minimum": "0.9.0",
+  "schema": 1,
+  "permissions": [
+    {"name": "list", "reason": "展示导出位置的现有项目数量，避免同名导出。"},
+    {"name": "create", "reason": "按用户要求新建一份文本文件，不覆盖原文件。"}
+  ],
+  "resources": {"configKiB": 32, "memoryMiB": 96, "cpuPercent": 40, "tasks": 24}
+}
