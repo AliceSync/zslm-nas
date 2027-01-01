@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/AliceSync/zslm-nas/internal/model"
@@ -56,7 +57,7 @@ func (r *baseline) valid(root string) bool {
 		return false
 	}
 	for p, v := range r.Files {
-		if !model.Clean(p) || p == root || !model.Under(root, p) || !secure.Hex(v.Hash, 32) || v.Size < 0 || v.Modified.IsZero() {
+		if !model.Clean(p) || !slices.ContainsFunc(strings.Split(root, "\n"), func(q string) bool { return p != q && model.Under(q, p) }) || !secure.Hex(v.Hash, 32) || v.Size < 0 || v.Modified.IsZero() {
 			return false
 		}
 	}
@@ -102,8 +103,10 @@ func (b *Broker) readSaved(g model.ToolScope) (savedReport, error) {
 }
 func (b *Broker) compare(ctx context.Context, j *run, original *baseline, report *Report) (*baseline, error) {
 
-	if _, e := b.fs.Stat(j.grant.Principal(), j.grant.Source); e != nil {
-		return nil, e
+	for _, root := range j.grant.Roots() {
+		if _, e := b.fs.Stat(j.grant.Principal(), root); e != nil {
+			return nil, e
+		}
 	}
 	if original == nil {
 		report.ComparedTo = &report.Time

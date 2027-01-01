@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"strings"
 	"sync/atomic"
 
 	"github.com/AliceSync/zslm-nas/internal/model"
@@ -87,11 +88,14 @@ func (fs *FS) invalidate(p string) {
 	}
 	fs.dirVersions[path.Dir(p)] = fs.dirEpoch
 	for w := range fs.watches {
-		if model.Under(w.source, p) || model.Under(p, w.source) {
-			if w.scanner != "" && model.Under(w.source, p) && !fs.store.Snapshot().Can(w.scanner, p, model.Browse) {
-				continue
+		for source := range strings.SplitSeq(w.source, "\n") {
+			if model.Under(source, p) || model.Under(p, source) {
+				if w.scanner != "" && model.Under(source, p) && !fs.store.Snapshot().Can(w.scanner, p, model.Browse) {
+					continue
+				}
+				w.changed.Store(true)
+				break
 			}
-			w.changed.Store(true)
 		}
 	}
 }

@@ -16,11 +16,17 @@ import (
 	"time"
 
 	"github.com/AliceSync/zslm-nas/internal/appliance"
+	"github.com/AliceSync/zslm-nas/internal/docker"
 	"github.com/AliceSync/zslm-nas/internal/local"
 	"github.com/AliceSync/zslm-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/shop"
 )
 
 type Machine struct {
+	shop                *shop.Manager
+	docker              docker.Manager
+	swapMu              sync.Mutex
+	routeMu             sync.Mutex
 	addonMu             sync.RWMutex
 	addonCheckMu        sync.Mutex
 	ups                 upsMonitor
@@ -46,11 +52,16 @@ type Machine struct {
 
 func NewMachine(uid, gid int) *Machine {
 	m := &Machine{appliance: appliance.New(), r: commands{}, registry: local.Registry(local.RuntimeDir), uid: uid, gid: gid, db: "/var/lib/zslm-nas-agent", volumes: "/srv/zslm-nas", images: "/var/lib/libvirt/images/zslm-nas"}
+	m.shop = shop.New(m.db)
 	return m
 }
 
 func (m *Machine) Do(ctx context.Context, v Request) (Reply, error) {
 	switch v.Op {
+	case "docker":
+		return m.manageDocker(ctx, v)
+	case "swap":
+		return m.swap(ctx, v)
 	case "autotask":
 		st, err := m.controlAutoTask(ctx, v)
 		return Reply{AutoTask: &st}, err
@@ -69,6 +80,16 @@ func (m *Machine) Do(ctx context.Context, v Request) (Reply, error) {
 	case "appliance":
 		if v.System == nil || m.appliance == nil {
 			return Reply{}, os.ErrPermission
+		}
+		switch v.System.Action {
+		case "network", "network-keep", "network-restore":
+			if !m.routeMu.TryLock() {
+				return Reply{}, errors.New("正在启动镜像拉取或更新网络设置，请稍后再试")
+			}
+			defer m.routeMu.Unlock()
+			if v.System.Action == "network" && m.docker.Pulling() {
+				return Reply{}, errors.New("请等待 Docker 拉取结束或取消拉取后再修改网络")
+			}
 		}
 		status, e := m.appliance.Do(ctx, *v.System)
 		return Reply{System: &status}, e
@@ -110,6 +131,9 @@ func (m *Machine) Do(ctx context.Context, v Request) (Reply, error) {
 			}
 		}
 		reply.Health = &info
+		if space, e := appliance.SystemVolume("/"); e == nil {
+			reply.Space = &space
+		}
 		if err == nil {
 			reply.DiskControls = m.diskControls(reply)
 			reply.Maintenance = m.maintenanceList(reply)
@@ -125,6 +149,9 @@ func (m *Machine) Do(ctx context.Context, v Request) (Reply, error) {
 				return Reply{}, errors.New("请等待虚拟机操作结束")
 			}
 			defer m.vmMu.Unlock()
+			if e := docker.Dependency(m.db, v.Name, v.Op != "unmount" && v.Op != "unmount-check"); e != nil {
+				return Reply{}, e
+			}
 			if e := m.guestDependency(v.Name); e != nil {
 				return Reply{}, e
 			}
@@ -196,7 +223,7 @@ func (m *Machine) records() ([]Volume, error) {
 		num, mounted := mountInfo(point)
 		data, statErr := os.Lstat(filepath.Join(point, "data"))
 		v.Active = mounted && num != ""
-		v.Mounted = mounted && num != "" && statErr == nil && v.Stage == "ready" && m.registry.Match(v.Name, data, m.uid, m.gid)
+		v.Mounted = mounted && num != "" && statErr == nil && v.Stage == "ready" && m.registry.Match(v.Name, data, m.uid, m.gid, v.RegistrationID())
 		v.Protection = m.protected(v.Name)
 		if value, ok := m.poolStates.Load(v.Name); ok {
 			v.PoolState = value.(string)
@@ -651,13 +678,21 @@ func (m *Machine) publish(ctx context.Context, v Volume, dir string) error {
 			return err
 		}
 	}
-	return m.registry.Publish(m.volumes, v.Name, m.uid, m.gid)
+	return m.registry.Publish(m.volumes, v.Name, m.uid, m.gid, v.RegistrationID())
+}
+
+// RegistrationID identifies one creation or adoption. An inventory value
+// is only a hint: the web process still checks the live root-owned marker.
+func (v Volume) RegistrationID() string {
+	return secure.Digest(strings.Join([]string{"volume-v1", v.Name, v.Level, v.UUID, v.FSID, v.Created.UTC().Format(time.RFC3339Nano)}, "\x00"))
 }
 
 // Restore never creates pools or filesystems. Debian assembles MD arrays.
 // Only registered identities are mounted. Protected volumes stay offline.
 func (m *Machine) Restore(ctx context.Context) {
 	m.restoreFirewall(ctx)
+	go m.restoreSwap(ctx)
+	go m.docker.CleanInterrupted()
 	m.restoreLinks()
 	go m.watchUPS(ctx)
 	defer func() { go m.watchStorage(ctx) }()
@@ -668,15 +703,19 @@ func (m *Machine) Restore(ctx context.Context) {
 		log.Printf("storage restore: %v", err)
 		return
 	}
-	defer m.storageOps.leave()
+	restored := false
+	defer func() {
+		m.storageOps.leave()
+		if restored {
+			go m.restoreContainers(ctx)
+		}
+	}()
 	if files, e := filepath.Glob(m.vmRecord("*")); e == nil && len(files) > 0 {
 		if _, e = m.imageRoot(false); e != nil {
 			log.Printf("VM image permissions: %v", e)
 		}
 	}
-	if e := m.registry.Publish(m.volumes, "local", m.uid, m.gid); e != nil {
-		log.Printf("local volume not available: %v", e)
-	}
+
 	list, e := m.records()
 	if e != nil {
 		log.Print(e)
@@ -701,4 +740,5 @@ func (m *Machine) Restore(ctx context.Context) {
 			log.Printf("volume %s not restored: %v", v.Name, e)
 		}
 	}
+	restored = true
 }

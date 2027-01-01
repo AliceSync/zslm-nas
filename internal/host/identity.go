@@ -62,10 +62,10 @@ func resolveMember(old Disk, inventory []Disk) (Disk, string) {
 		return Disk{}, "missing"
 	}
 	d := *match
-	if old.Serial != "" && old.Serial != d.Serial || old.WWN != "" && old.WWN != d.WWN || old.Size != d.Size || old.Sector != d.Sector {
+	if old.DataPartition != d.DataPartition || old.Serial != "" && old.Serial != d.Serial || old.WWN != "" && old.WWN != d.WWN || old.Size != d.Size || old.Sector != d.Sector {
 		return Disk{}, "changed"
 	}
-	if !driveName.MatchString(d.Name) || !deviceNumber.MatchString(d.Device) || !digits.MatchString(d.Sequence) {
+	if !dataDevice(d) || !deviceNumber.MatchString(d.Device) || !digits.MatchString(d.Sequence) {
 		return Disk{}, "unknown"
 	}
 	for i, other := range inventory {
@@ -159,7 +159,7 @@ func identify(record []Disk, names []string, inventory []Disk) ([]Disk, error) {
 
 func generationUnchanged(disks []Disk) bool {
 	for _, d := range disks {
-		if !driveName.MatchString(d.Name) || d.Sequence == "" || d.Device == "" || diskField(d.Name, "diskseq") != d.Sequence || diskField(d.Name, "dev") != d.Device {
+		if !dataDevice(d) || d.DataPartition != "" && !partitionLive(d) || d.Sequence == "" || d.Device == "" || diskField(d.Name, "diskseq") != d.Sequence || diskField(d.Name, "dev") != d.Device {
 			return false
 		}
 	}

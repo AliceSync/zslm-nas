@@ -30,7 +30,7 @@ func (s *Server) system(ctx context.Context, in appliance.Request) (appliance.St
 	}
 	if in.Action != "proxy" {
 		reply.System.HasPassword = reply.System.Settings.Network.Password != ""
-		reply.System.Settings.Network.Password = ""
+		reply.System.Settings.Network, reply.System.RoutePasswords = reply.System.Settings.Network.Redacted()
 	}
 	switch in.Action {
 	case "network", "network-keep", "network-restore", "status", "monitor", "settings", "upgrade", "driver", "check", "package-plan", "package-apply", "activate":
@@ -189,6 +189,9 @@ func (s *Server) systemAPI(w http.ResponseWriter, r *http.Request, a session) (a
 		defer s.networkMu.Unlock()
 		if in.Action == "network" && s.extra != nil && s.extra.busy() {
 			return nil, errors.New("请等待下载任务结束，或先取消任务再更改网络")
+		}
+		if in.Action != "network-keep" {
+			s.invalidateNetwork()
 		}
 		ctx, done := context.WithTimeout(context.Background(), 90*time.Second)
 		defer done()

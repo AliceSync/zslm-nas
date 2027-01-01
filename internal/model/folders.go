@@ -5,6 +5,7 @@ import (
 	"maps"
 	"path"
 	"slices"
+	"strings"
 )
 
 // FolderPolicy is NAS metadata. POSIX identities and the independent
@@ -28,10 +29,16 @@ func (s *State) Folder(p string) (info FolderInfo) {
 	if !Clean(p) {
 		return info
 	}
+	// System data must never inherit a broad pool-wide user grant. An
+	// administrator may still grant a particular application directory.
+	pool, sub, _ := strings.Cut(strings.TrimPrefix(p, "/"), "/")
+	if _, registered := s.PoolUsers[pool]; registered && (sub == "system" || strings.HasPrefix(sub, "system/")) {
+		info.Boundary = "/" + pool + "/system"
+	}
 	info.Private = s.NamedFolder(p)
 	if info.Private != "" {
 		info.Boundary = info.Private
-		if name := path.Base(info.Private); s.Home(name) == info.Private {
+		if name := path.Base(info.Private); s.HasHome(strings.SplitN(info.Private, "/", 3)[1], name) {
 			info.Home, info.Owner, info.OwnerPath = info.Private, name, info.Private
 		}
 	}
@@ -48,7 +55,7 @@ func (s *State) Folder(p string) (info FolderInfo) {
 			info.Boundary = here
 			break
 		}
-		if here == info.Private {
+		if here == info.Private || here == info.Boundary {
 			break
 		}
 	}

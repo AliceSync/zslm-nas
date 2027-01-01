@@ -20,22 +20,24 @@ import (
 )
 
 type node struct {
-	Rotational *bool    `json:"rota"`
-	Name       string   `json:"kname"`
-	Kind       string   `json:"type"`
-	Size       int64    `json:"size"`
-	Sector     int      `json:"log-sec"`
-	Device     string   `json:"maj:min"`
-	Serial     string   `json:"serial"`
-	Model      string   `json:"model"`
-	WWN        string   `json:"wwn"`
-	RO         *bool    `json:"ro"`
-	RM         *bool    `json:"rm"`
-	FS         string   `json:"fstype"`
-	PT         string   `json:"pttype"`
-	Mounts     []string `json:"mountpoints"`
-	Bus        string   `json:"tran"`
-	Children   []node   `json:"children"`
+	PartitionID   string   `json:"partuuid"`
+	PartitionName string   `json:"partlabel"`
+	Rotational    *bool    `json:"rota"`
+	Name          string   `json:"kname"`
+	Kind          string   `json:"type"`
+	Size          int64    `json:"size"`
+	Sector        int      `json:"log-sec"`
+	Device        string   `json:"maj:min"`
+	Serial        string   `json:"serial"`
+	Model         string   `json:"model"`
+	WWN           string   `json:"wwn"`
+	RO            *bool    `json:"ro"`
+	RM            *bool    `json:"rm"`
+	FS            string   `json:"fstype"`
+	PT            string   `json:"pttype"`
+	Mounts        []string `json:"mountpoints"`
+	Bus           string   `json:"tran"`
+	Children      []node   `json:"children"`
 }
 
 func (n node) mounts() []string {
@@ -135,9 +137,14 @@ func (n node) candidate(d Disk) string {
 	return ""
 }
 
-func field(file string) string          { b, _ := os.ReadFile(file); return strings.TrimSpace(string(b)) }
-func diskField(name, key string) string { return field(filepath.Join("/sys/class/block", name, key)) }
-func empty(dir string) bool             { files, e := os.ReadDir(dir); return e == nil && len(files) == 0 }
+func field(file string) string { b, _ := os.ReadFile(file); return strings.TrimSpace(string(b)) }
+func diskField(name, key string) string {
+	if key == "diskseq" && dataPartName.MatchString(name) {
+		return field("/sys/class/block/" + name + "/../diskseq")
+	}
+	return field(filepath.Join("/sys/class/block", name, key))
+}
+func empty(dir string) bool { files, e := os.ReadDir(dir); return e == nil && len(files) == 0 }
 
 func readDisks(ctx context.Context, r runner) ([]Disk, error) {
 	return diskInventory(ctx, r, false)
@@ -147,7 +154,7 @@ func readDisks(ctx context.Context, r runner) ([]Disk, error) {
 // Actions that can alter a disk still do a full inventory and independent
 // signature, generation and exclusive-open checks.
 func diskInventory(ctx context.Context, r runner, passive bool) ([]Disk, error) {
-	args := []string{"--bytes", "--json", "--tree", "--exclude", "7", "--output", "KNAME,TYPE,SIZE,LOG-SEC,MODEL,SERIAL,WWN,RO,RM,ROTA,FSTYPE,PTTYPE,MOUNTPOINTS,TRAN,MAJ:MIN"}
+	args := []string{"--bytes", "--json", "--tree", "--exclude", "7", "--output", "KNAME,TYPE,SIZE,LOG-SEC,MODEL,SERIAL,WWN,RO,RM,ROTA,FSTYPE,PTTYPE,MOUNTPOINTS,TRAN,MAJ:MIN,PARTUUID,PARTLABEL"}
 	if passive {
 		args = append(args, "--properties-by", "udev,none")
 	}
@@ -167,7 +174,7 @@ func diskInventory(ctx context.Context, r runner, passive bool) ([]Disk, error) 
 			continue
 		}
 		d := n.disk()
-		if driveName.MatchString(n.Name) {
+		if driveName.MatchString(n.Name) || mmcParent.MatchString(n.Name) {
 			d.Sequence = diskField(n.Name, "diskseq")
 			if d.Blocked == "" {
 				switch {
@@ -179,6 +186,9 @@ func diskInventory(ctx context.Context, r runner, passive bool) ([]Disk, error) 
 			}
 		}
 		out = append(out, d)
+		if part, ok := reservedPartition(n, d); ok {
+			out = append(out, part)
+		}
 	}
 	for i := range out {
 		for j := range out {
@@ -286,7 +296,7 @@ func sampleDrive(f *os.File, size int64, blank bool) (string, error) {
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 func (m *Machine) checkDrive(ctx context.Context, d Disk) error {
-	if !driveName.MatchString(d.Name) {
+	if !dataDevice(d) {
 		return errPlan
 	}
 	dev := "/dev/" + d.Name
@@ -305,12 +315,20 @@ func (m *Machine) checkDrive(ctx context.Context, d Disk) error {
 		}
 		return nil
 	}
+	if d.DataPartition != "" {
+		// The entire disk, including this newly reserved partition, was
+		// explicitly released in the installer. Old payload bytes may remain.
+		if !partitionLive(d) {
+			return errIdentity
+		}
+		return nil
+	}
 	return sampleBlank(f, d.Size)
 }
 
 // Pin and verify the specific block device across a bounded hardware operation.
 func openDrive(d Disk, flags int) (*os.File, error) {
-	if !driveName.MatchString(d.Name) || !generationUnchanged([]Disk{d}) {
+	if !dataDevice(d) || !generationUnchanged([]Disk{d}) {
 		return nil, errPlan
 	}
 	dev := "/dev/" + d.Name

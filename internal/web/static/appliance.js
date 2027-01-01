@@ -1,5 +1,6 @@
 import {prompts,$,$$,state,demo,api,readStatus,serverNow,icon,tile,esc,loading,action,tool,badge,pill,hint,field,select,check,date,bytes,openApp,notice,localDownload} from './core.js'
 
+import {memoryPane} from './memory.js'
 import {addonPane} from './autotask.js'
 import {relayPane} from './remote.js'
 import {powerPane} from './ups.js'
@@ -8,18 +9,16 @@ import {loginProtection} from './protection.js'
 import {sharePane} from './shares.js'
 import {configurePort} from './ports.js'
 import {requestPower} from './reboot.js'
-import {networkPage,networkAction} from './network.js'
+import {networkPage,networkAction,routeLabel} from './network.js'
 const {dialog,view}=prompts('system')
 
 const modes={auto:'定时检查并安装更新',notify:'定时检查，由管理员安装',off:'仅手动检查'}
 const groups={
- overview:['概览','system',{overview:'主机状态'}],
+ overview:['概览','system',{overview:'主机状态',memory:'虚拟内存'}],
  power:['电源','power',{power:'电源操作',ups:'UPS 不间断电源'}],
- patch:['系统更新','refresh',{patch:'系统补丁',schedule:'自动维护',release:'程序版本'}],
- software:['软件包','list',{software:'软件包'}],
- drivers:['驱动与固件','disk',{drivers:'驱动与固件'}],
+ patch:['更新与维护','refresh',{patch:'更新概览',deb:'系统补丁',software:'软件包',drivers:'驱动与固件',schedule:'自动维护',release:'程序版本',maintenance:'任务与历史'}],
  shares:['共享协议','shares',{shares:'共享协议'}],
- interfaces:['网络','wifi',{interfaces:'网卡',proxy:'系统代理',dns:'DNS',hosts:'域名映射'}],
+ interfaces:['网络','wifi',{interfaces:'网卡',proxy:'系统代理',routes:'服务分流',dns:'DNS',hosts:'域名映射'}],
  access:['安全','shield',{access:'管理入口',protection:'登录防护',firewall:'防火墙',ssh:'管理员 SSH'}],
  remote:['远程访问','cloud',{remote:'远程访问'}],
  addons:['附加组件','plugins',{addons:'附加组件'}],
@@ -130,10 +129,42 @@ function schedule(d){
  ${title('自动维护',action('更新策略','strategy','settings','compact'))}
  ${info('更新方式',modes[d.settings.mode])}
  ${info('维护时间',scheduleText(d.settings.schedule))}
+ ${info('Debian 网络',routeLabel(d.settings,'apt'))}
+ ${info('版本检查',routeLabel(d.settings,'release'))}
  <small>定时器${d.timer==='active'?'运行中':'未就绪'} · ${d.settings.schedule?.releases?'定时检查作死Nas 版本':'仅手动检查作死Nas 版本'}</small>
  </div>`
 }
-function patch(d){
+function updates(d,r){
+ const last=d.report,failed=['stopped','error'].includes(last.status)
+ const patches=last.kind==='check'&&last.status==='ok'?last.count+' 个可用更新':last.count?'上次检测到 '+last.count+' 项变更':'查看补丁页并检查更新'
+ const status=r===undefined?'正在读取…':!r?'版本信息暂时不可用':r.problem?'上次检查失败':r.available?'可更新至 v'+r.latest:r.latest?'未发现新版本':'尚未检查'
+ return `<div class="card stack">${title('Debian 13',action('系统补丁','tab','refresh','compact','data-tab="deb"'))}
+ ${info('软件源',d.trustedSources?'受管 HTTPS 软件源':'请核对系统软件源')}
+ ${info('更新状态',patches)}${info('需要重启',d.reboot?'是，保存工作后手动重启':'否')}
+ ${info('自动维护',modes[d.settings.mode]+(d.settings.mode==='off'?'':' · '+scheduleText(d.settings.schedule)))}</div>
+ <div class="card stack">${title('作死Nas · v'+(r?.current||state.me.version||'—'),action('程序版本','tab','info','compact','data-tab="release"'))}
+ ${info('GitHub 正式版',status)}<small>只检查版本，安装由管理员决定。</small></div>
+ <div class="card stack">${title('上次维护',action('任务与历史','tab','log','compact','data-tab="maintenance"'))}
+ ${last.status?`<div class="line wrap">${badge(stages[last.status]||last.status,failed?'red':'blue')}<span>${esc(jobLabel[last.kind]||'系统维护')}</span><small>${date(last.finished||last.started)}</small></div>
+ <p class="selectable">${esc(last.message||last.current)}</p>`:'<small>还没有维护记录</small>'}</div>`
+}
+
+function maintenance(d,history){
+ const r=d.report
+ const previous=history?.filter(item=>item.id!==r.id).slice(0,8)||[]
+ const end=r.finished?Date.parse(r.finished):serverNow()
+ const elapsed=r.started?Math.max(0,Math.round((end-Date.parse(r.started))/1000)):0
+ return `<div class="card stack">${title(isBusy(d)?'当前任务':'最近任务')}
+ ${r.status?`<div class="line wrap"><strong>${esc(jobLabel[r.kind]||'系统维护')}</strong>
+ <small>${date(r.started)} · 耗时 ${elapsed} 秒</small></div>
+ <small class="selectable mono">${esc(r.id||'')}</small>${packageReport(d)}`:'<small>还没有维护记录</small>'}</div>
+ <div class="card stack">${title('历史记录',action('打开日志中心','allMaintenance','log','compact'))}
+ ${history===undefined?loading():!history?hint('维护记录暂时不可用，可在日志中心重试。','warning'):previous.length?previous.map(j=>`<div class="space-between wrap">
+ <div class="stack-info grow"><b>${esc(jobLabel[j.kind]||'系统维护')}</b><small>${date(j.started)} · ${esc(stages[j.status]||j.status)}</small></div>
+ ${action('详情','jobHistory','right','compact',`data-id="${esc(j.id)}"`)}</div>`).join(''):'<small>没有更早的记录</small>'}</div>`
+}
+
+function deb(d){
  const report=d.report,locked=(!d.trustedSources||isBusy(d)||d.trialId)?'disabled':''
  const pending=report.pending||[]
  return `<div class="card stack">
@@ -163,7 +194,7 @@ const zfsPackages='linux-headers-amd64 zfs-dkms zfsutils-linux'
 async function packagePreview(d,which,preset){
  const selectExisting=which==='selectPackages'
  const list=d.report.pending?.filter(p=>p.from&&/^[a-z0-9][a-z0-9.+-]{0,157}[a-z0-9+]$/.test(p.name))||[]
- const choose=preset?field('Debian 服务组件','names',preset,'text','readonly')+hint(preset==='nut-server'?'组件安装完成后，请返回电源页面连接 USB UPS。':'组件安装后，请返回共享协议添加目录授权。'):selectExisting?`<div class="stack change-list">${list.map(p=>check(p.name+' · '+p.from+' → '+p.to,'package',false,p.name)).join('')}</div>`:
+ const choose=preset?field('Debian 服务组件','names',preset,'text','readonly')+hint(preset.startsWith('docker.io ')?'安装后返回 Docker。安装引擎会引入 Docker 自身的转发和 NAT 规则，请核对与虚拟机的网段及防火墙。':preset==='nut-server'?'组件安装完成后，请返回电源页面连接 USB UPS。':'组件安装后，请返回共享协议添加目录授权。'):selectExisting?`<div class="stack change-list">${list.map(p=>check(p.name+' · '+p.from+' → '+p.to,'package',false,p.name)).join('')}</div>`:
   field('Debian 包名（空格或逗号分隔）','names',which==='zfs'?zfsPackages:'','text','required maxlength="4096" placeholder="例如 rsync smartmontools"')+
   `<div class="line wrap">${action('填入 OpenZFS 组件','zfsPreset','storage','compact')}</div>`+
   hint('OpenZFS 需匹配的内核头文件和 DKMS 模块。启用安全启动时还需在本机核对模块签名。安装后系统会尝试为当前内核加载模块，结果可在执行详情中查看。')
@@ -180,7 +211,7 @@ async function packagePreview(d,which,preset){
 }
 async function reviewPackage(p){
  if(!p||serverNow()>=Date.parse(p.until))throw Error('计划已过期，请重新预览')
- return dialog('确认软件包变更',info('所选软件包',p.selection.names.join(' · '))+changes(p.changes)+
+ return dialog('确认软件包变更',info('所选软件包',p.selection.names.join(' · '))+changes(p.changes)+(p.installedBytes?info('展开总量（不扣除旧版）',bytes(p.installedBytes)):'')+
   hint('将以系统权限安装所列包和依赖，可能启用或重启服务。安装前会重新核对计划。','warning')+
   check('我已核对所有变更','accept',false,'yes','required'),
   {wide:true,ok:'确认安装',submit:()=>api('system',{action:'package-apply',planId:p.id})})
@@ -295,10 +326,11 @@ export async function powerAction(act,owner=null){
 export async function appliance(w,params={}){
  const {sections,parents}=navigation()
  let problem='',progressIssue=''
- let release,data,tab=state.me.managed?'overview':'about',seq=0,drawn=''
+ let release,history,data,tab=state.me.managed?'overview':'about',seq=0,drawn=''
  const redraw=key=>()=>{if(!w.closed&&tab===key)draw()}
  const sharing=sharePane(w,redraw('shares'))
  const embedded={
+  memory:memoryPane(w,redraw('memory')),
   addons:addonPane(w,redraw('addons')),
   shares:sharing,remote:relayPane(w,redraw('remote')),
   ups:powerPane(w,redraw('ups')),
@@ -306,7 +338,7 @@ export async function appliance(w,params={}){
   firewall:controlPane(w,'firewall',redraw('firewall'))
  }
  const network=()=>networkPage(data,tab)
- const panes={overview,power,patch,software,schedule,drivers,proxy:network,dns:network,hosts:network,access,ssh:account,about,
+ const panes={overview,power,patch:d=>updates(d,release),maintenance:d=>maintenance(d,history),deb,software,schedule,drivers,proxy:network,routes:network,dns:network,hosts:network,access,ssh:account,about,
   protection:()=>'<div class="guard-host">正在读取防护设置…</div>',release:()=>releaseCard(release)}
  // Keep the navigation and independent Web settings available when the
  // system agent is busy or version information is unavailable.
@@ -334,6 +366,7 @@ export async function appliance(w,params={}){
   if(!same){
    for(const b of [$('.nav .active',w.body),$('.os-tabs .active',w.body)])b?.scrollIntoView({block:'nearest',inline:'nearest'})
   }
+  embedded[tab]?.bind?.()
   if(tab==='protection')loginProtection($('.guard-host',w.body))
   const pane=$('.os-pane',w.body),next=$('.job-trace',w.body)
   if(next&&trace?.open){next.open=true;const log=next.querySelector('pre');if(log)log.scrollTop=auto?log.scrollHeight:box?.scrollTop||0}
@@ -358,6 +391,7 @@ export async function appliance(w,params={}){
    await embedded[tab]?.load(protocol)
    return now===seq&&!w.closed
   }
+  if(tab==='maintenance')history=undefined
   if(drawn!==tab){
    if(route==='release')release=null
    else data=null
@@ -372,12 +406,20 @@ export async function appliance(w,params={}){
   if(now!==seq||w.closed)return false
   if(route==='release')release=result
   else data=result
+  if(result&&(tab==='patch'||tab==='maintenance')){
+   const side=tab==='patch'?'release':'system?view=history'
+   draw()
+   const extra=await readStatus(side,8000).catch(()=>null)
+   if(now!==seq||w.closed)return false
+   if(tab==='patch')release=extra
+   else history=extra||null
+  }
   draw()
   return !!result
  }
  async function move(next){
   if(!Object.hasOwn(parents,next)||w.closed)return
-  const cached=data&&source(tab)==='system'&&source(next)==='system'
+  const cached=data&&source(tab)==='system'&&source(next)==='system'&&!['patch','maintenance'].includes(next)
   tab=next
   if(cached){seq++;draw();return}
   await load()
@@ -408,13 +450,15 @@ export async function appliance(w,params={}){
  w.navigate=async p=>{
   if(Object.hasOwn(parents,p.tab))tab=p.tab
   const ready=await load(p.protocol)
-  if(!ready||w.closed||p.preset!=='zfs'||tab!=='software'||!data)return
+  if(ready&&!w.closed&&tab==='routes'&&p.preset==='docker'&&data)return w.act('network-route-docker')
+  if(!ready||w.closed||!['zfs','docker'].includes(p.preset)||tab!=='software'||!data)return
   if(!data.trustedSources)return notice('请先核对受管 HTTPS 软件源',true)
   if(isBusy(data)||data.trialId)return notice('请在维护任务或网络试用结束后再安装软件包',true)
-  return w.act('zfs')
+  return w.act(p.preset)
  }
  w.act=async(act,b)=>{
-  if(act==='jobHistory')return openApp('events',{tab:'maintenance',job:data.report.id})
+  if(act==='allMaintenance')return openApp('events',{tab:'maintenance'})
+  if(act==='jobHistory')return openApp('events',{tab:'maintenance',job:b.dataset.id||data.report.id})
   if(act==='stopMaintenance'){
    const id=data.report.id,result=await stopMaintenance(id)
    if(result&&id===data.report.id){data.report=result.report;seq++;draw();notice('已发出停止请求')}
@@ -426,8 +470,8 @@ export async function appliance(w,params={}){
    finally{b.disabled=false}
    return
   }
-  if(act==='newPackage'||act==='zfs'||act==='selectPackages'||act==='review'){
-   const d=act==='review'?await reviewPackage(data.report.plan):await packagePreview(data,act)
+  if(act==='newPackage'||act==='docker'||act==='zfs'||act==='selectPackages'||act==='review'){
+   const d=act==='review'?await reviewPackage(data.report.plan):await packagePreview(data,act,act==='docker'?'docker.io docker-cli skopeo':undefined)
    if(d){data=d;seq++;draw();notice(act==='review'?'已提交安装任务':'已提交预览任务')}
    return
   }
@@ -487,23 +531,26 @@ export async function appliance(w,params={}){
   if(source(tab)!=='system'||!data)return
   if(data.trialId&&data.trialUntil*1000<serverNow())return load()
   if(!isBusy(data))return
-  const version=seq
+  // Cached tabs share one live job. Changing tabs should not discard
+  // a timeout or the result of that same request. A fresh report should.
+  const current=data.report
+  const applies=()=>!w.closed&&source(tab)==='system'&&data?.report===current
   let r
   try{r=await readStatus('system?view=progress',12000)}
   catch(e){
-   if(!w.closed&&version===seq&&!progressIssue){
+   if(applies()&&!progressIssue){
     progressIssue='进度更新中断，当前显示上次记录。正在重试。'+e.message
     draw()
    }
    return
   }
-  if(w.closed||version!==seq)return
+  if(!applies())return
   if(!['running','queued'].includes(r.status)){await load();return}
   const restored=!!progressIssue
   progressIssue=''
   if(restored||JSON.stringify(data.report)!==JSON.stringify(r)){
    data.report=r
-   if(restored||['patch','software','drivers','power'].includes(tab))draw()
+   if(restored||['patch','deb','maintenance','software','drivers','power'].includes(tab))draw()
   }
  },3000)
  await w.navigate(params)

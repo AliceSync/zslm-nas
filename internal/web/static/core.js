@@ -38,7 +38,7 @@ export const admin=()=>state.me.role==='admin'
 export const demo=()=>!!state.me.demo
 export const roleName=role=>({admin:'管理员',member:'用户'}[role]||role)
 export const needsPass=()=>!(demo()&&state.me.user==='alice')
-export const humanPath=p=>p==='/'?'我的文件':p==='/local'?'本地存储':p==='/ocean'&&demo()?'海洋存储':p.split('/').pop()
+export const humanPath=p=>p==='/'?'我的文件':p==='/ocean'&&demo()?'海洋存储':p.split('/').pop()
 export const paths=()=>state.overview?.volumes||[]
 export const defaultDir=()=>paths().find(v=>v.name==='ocean')?.path||paths()[0]?.path||'/'
 export const roleLabels={admin:'管理员',member:'用户'}
@@ -180,6 +180,7 @@ function showPrompt(title,body,opts={}){
         w.layers=w.layers.filter(x=>x!==layer)
         ;(w.layers.at(-1)||w.body).inert=false
         $('[data-act=reload]',w.el).disabled=w.layers.length>0
+        if(!w.layers.length&&!w.closed)w.onPromptClosed?.()
         if(w===state.top&&!w.closed&&!w.el.hidden&&prior?.isConnected&&w.el.contains(prior))prior.focus({preventScroll:true})
       }
       resolve(answer)
@@ -303,7 +304,7 @@ function front(w){
 }
 function updateDock(){
   $$('#dock [data-app]').forEach(el=>{
-    const w=state.windows.get(el.dataset.app)
+    const w=el.dataset.app==='files'?fileWindows()[0]:state.windows.get(el.dataset.app)
     el.classList.toggle('open',!!w)
     el.classList.toggle('focused',!!w&&!w.el.hidden&&w===state.top)
   })
@@ -356,12 +357,22 @@ function drag(w,bar){
   bar.addEventListener('lostpointercapture',()=>bar.removeEventListener('pointermove',move),{once:true})
  })
 }
+let fileInstance=1
+export function fileWindows(){
+ return [...state.windows.values()].filter(w=>w.id==='files').sort((a,b)=>Number(b.el.style.zIndex)-Number(a.el.style.zIndex))
+}
 export function openApp(id,params){
  closePopup()
  if(id==='home'){hideAll();return}
  // A shortcut and notification destination, never a separate application.
- if(id==='trash')return openApp('files',{tab:'trash'})
+ if(id==='trash'||id==='sync')return openApp('files',{tab:id,section:params?.tab,reuse:true})
  let key=id
+ if(id==='files'&&!params?.instance){
+  const active=fileWindows().filter(w=>!w.layers.length)
+  const reuse=params?.reuse&&(active.find(w=>w.fileTab===params.tab)||active[0])
+  if(reuse)key=reuse.key
+  else if(state.windows.has('files'))key='files-'+(++fileInstance)
+ }
  if(id==='vnc'){
   if(!/^[a-z][a-z0-9_-]{0,30}$/.test(params?.name||''))return
   key='vnc-'+params.name
@@ -370,7 +381,7 @@ export function openApp(id,params){
  if(w){
   front(w)
   bounds(w)
-  if(params&&!w.layers.length)attempt(()=>w.navigate?.(params))
+  if(params&&!params.instance&&!w.layers.length)attempt(()=>w.navigate?.(params))
   if(!w.layers.length)w.focus?.()
   return w
  }
@@ -389,6 +400,9 @@ export function openApp(id,params){
  const body=$('.content',el)
  w={id,key,el,body,title,glyph,layers:[],width:cfg.size[0],height:cfg.size[1],clean:[],closed:false,
    html(html){if(!this.closed)body.innerHTML=html},
+   setTitle(label){
+    this.title=label;$('.titlebar h1',el).textContent=label;el.setAttribute('aria-label',label)
+   },
    repeat(fn,ms){
     let t
     const tick=async()=>{

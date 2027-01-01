@@ -22,10 +22,10 @@ LAB = Path(__file__).resolve().parent
 PYTHON = [sys.executable, "-I", "-u"]
 MEDIA = {
     "member": ["--member", "--bus", "virtio"],
-    "partition": ["--partition-member", "--bus", "nvme"],
+    "partition": ["--partition-member", "--bus", "nvme", "--system-gib", "20"],
     "bios": ["--bus", "sata", "--finish", "reboot"],
     "uefi": ["--uefi-cd", "--bus", "scsi", "--finish", "reboot"],
-    "usb": ["--uefi-usb", "--bus", "nvme", "--finish", "off"],
+    "usb": ["--uefi-usb", "--bus", "nvme", "--system-gib", "16", "--finish", "off"],
 }
 SYSTEM = {"availability": ["--availability"], "accounts": ["--accounts"], "privacy": ["--privacy"],
           "sftp": ["--sftp"],
@@ -35,7 +35,7 @@ SYSTEM = {"availability": ["--availability"], "accounts": ["--accounts"], "priva
           "raid6": ["--initial-sync", "6"], "raid10": ["--initial-sync", "10"]}
 DEFAULT = [*SYSTEM, "entry", "raid1", "rebuild"]
 OPTIONAL = {"autotask": ["autotask"], "probe": ["link"], "infrastructure_mirror": ["ups"], "iso": [*MEDIA, "vm", "nested"], "sharing_mirror": ["sharing"],
-            "zfs_mirror": ["packages", "zfs"], "relay": ["relay"], "deb": ["lifecycle"]}
+            "zfs_mirror": ["packages", "zfs"], "relay": ["relay"], "deb": ["lifecycle"], "containers_mirror": ["components"]}
 CASES = DEFAULT + [case for group in OPTIONAL.values() for case in group]
 
 
@@ -52,6 +52,7 @@ def options():
     p.add_argument("--iso", nargs=2, metavar=("ISO", "SHA256"))
     p.add_argument("--reference", type=Path, help="installer --preview directory from the same build")
     p.add_argument("--sharing-mirror", type=Path, help="local signed --sharing-lab archive")
+    p.add_argument("--containers-mirror", type=Path, help="local signed --containers-lab archive for the components suite")
     p.add_argument("--zfs-mirror", type=Path, help="local signed --zfs-lab archive")
     p.add_argument("--relay", nargs=2, metavar=("AMD64_KIT", "SHA256"))
     p.add_argument("--deb", nargs=2, metavar=("NAS_DEB", "SHA256"), help="also test package reinstall")
@@ -88,6 +89,8 @@ def command(a, case, img):
         return [*store, "--link-probe", *a.probe]
     if case == "ups":
         return [*store, "--ups-mirror", a.infrastructure_mirror]
+    if case == "components":
+        return [*store, "--containers-mirror", a.containers_mirror]
     if case == "sharing":
         return [*store, "--sharing-mirror", a.sharing_mirror]
     if case == "lifecycle":
@@ -145,7 +148,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="nas-check-") as scratch:
         wd = Path(scratch)
         need = 16
-        if {"hardware", "fault", "raid5", "raid6", "raid10", "rebuild"}.intersection(a.cases):
+        if {"components", "hardware", "fault", "raid5", "raid6", "raid10", "rebuild"}.intersection(a.cases):
             need = 24
         if {"zfs", "nested"}.intersection(a.cases):
             need = 36
@@ -169,7 +172,7 @@ def main():
         with (a.output/"results.tsv").open("x", encoding="utf-8", buffering=1) as results:
             results.write("test\tstatus\tseconds\n")
             for case in a.cases:
-                env = dict(os.environ, ZSLMNAS_VM_DATA_GIB="20" if case == "nested" else "2")
+                env = dict(os.environ, ZSLMNAS_VM_DATA_GIB={"nested": "20", "components": "5"}.get(case, "2"))
                 env.setdefault("ZSLMNAS_VM_MIB", "2560" if case == "nested" else "2304")
                 path = a.output/(case+".log")
                 print("RUN ", case, path, flush=True)

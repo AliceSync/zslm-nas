@@ -140,7 +140,7 @@ Acquire::AllowDowngradeToInsecureRepositories "false";
 Acquire::Check-Valid-Until "true";
 APT::Get::AllowUnauthenticated "false";
 APT
-deps='sudo openssh-server openssh-client mdadm smartmontools e2fsprogs util-linux mount adduser init-system-helpers libvirt-daemon-system libvirt-daemon-driver-qemu libvirt-clients qemu-system-x86 qemu-utils ovmf passt dnsmasq-base nftables linux-image-amd64'
+deps='sudo openssh-server openssh-client mdadm smartmontools e2fsprogs util-linux libarchive-tools mount adduser init-system-helpers libvirt-daemon-system libvirt-daemon-driver-qemu libvirt-clients qemu-system-x86 qemu-utils ovmf passt dnsmasq-base nftables linux-image-amd64'
 # The initramfs hook in Debian's mdadm uses BusyBox utilities. A minimal
 # installation with --no-install-recommends can lack both providers.
 if ! dpkg-query -W -f='${db:Status-Status}\n' busybox 2>/dev/null | grep -qx installed; then

@@ -1,10 +1,16 @@
 import {prompts,$,$$,state,demo,api as request,icon,esc,action,tool,popup,menuItem,notice,attempt,field,pre,hint,empty,loading,bytes,date,openApp,humanPath,join,parent,pathURL,downloadURL,copyText} from './core.js'
+import {archive,operations} from './file-jobs.js'
 import {volumeUsage,sync} from './overview.js'
-import {uploadBatch,transferring,discarded} from './transfers.js'
+import {transferCenter,uploadBatch,transferring,discarded} from './transfers.js'
 
 import {pinItems,pinCommand,shortcutMenu} from './shortcuts.js'
 import {folderAccess,modes} from './folder-access.js'
 export {modes}
+const clipboards=new Map()
+window.addEventListener('sessionending',()=>clipboards.clear())
+function fileChanged(...parents){
+ for(const w of state.windows.values())for(const p of new Set(parents))if(p)w.onTransfer?.(p)
+}
 const ext=v=>v.name.split('.').pop().toLowerCase()
 function kind(v){
  if(v.dir)return 'folder'
@@ -28,6 +34,7 @@ function fileIcon(v,large=false){
 function browserFor(scope,owner){
  const {dialog,view}=prompts(owner)
  const manage=scope==='admin'
+ const jobs=operations(scope,owner,{pathField,bindPaths})
  const api=(route,...args)=>request(route+(route.includes('?')?'&':'?')+'view='+scope,...args)
  const contentURL=(v,inline=false)=>'/api/'+(v.dir?'archive':'content')+'?path='+pathURL(v.path)+'&etag='+pathURL(v.etag)+(inline?'&inline=1':'')+'&view='+scope
  const entries=(p,cursor='')=>api('files?paged=1&path='+pathURL(p)+'&cursor='+pathURL(cursor))
@@ -35,7 +42,13 @@ function browserFor(scope,owner){
   if(!next&&history.length===1)return ''
   return `<div class="file-pages">${tool('left','上一页','pagePrev',history.length<=1?'disabled':'')}<span>第 ${history.length} 页</span>${tool('right','下一页','pageNext',next?'':'disabled')}</div>`
  }
- const run=(action,path='',extra={})=>api('files',{action,path,...extra})
+ const run=async(action,path='',extra={})=>{
+  const result=await api('files',{action,path,...extra})
+  if(action==='trash'){
+   for(const w of state.windows.values())w.onTrashChange?.(parent(path))
+  }else if(['mkdir','move','copy'].includes(action))fileChanged(parent(path),extra.to&&parent(extra.to))
+  return result
+ }
  const canRead=v=>Boolean(v.rights&2)
  const canAdd=v=>v.path!=='/'&&Boolean(v.rights&4)
  const removable=v=>parent(v.path)!=='/'&&Boolean(v.rights&16)
@@ -43,7 +56,7 @@ function browserFor(scope,owner){
   Number(b.dir)-Number(a.dir)||(mode==='time'?b.modified.localeCompare(a.modified):mode==='size'?b.size-a.size:a.name.localeCompare(b.name,'zh-CN',{numeric:true})))
 
  function pathField(title,name,value='',mode='dir',required=true){
-  return `<div class="path-field">${field(title,name,value,'text',(required?'required ':'')+'placeholder="/local/…"')}${action('选择','pick','folder','','data-mode="'+mode+'" data-key="'+name+'"')}</div>`
+  return `<div class="path-field">${field(title,name,value,'text',(required?'required ':'')+'placeholder="/存储池/…"')}${action('选择','pick','folder','','data-mode="'+mode+'" data-key="'+name+'"')}</div>`
  }
  function bindPaths(form,options){
   $$('[data-act=pick]',form).forEach(b=>b.onclick=async()=>{
@@ -197,12 +210,13 @@ function browserFor(scope,owner){
   ${!v.dir?`<dt>文件大小</dt><dd>${bytes(v.size)} · ${v.size.toLocaleString()} 字节</dd>`:''}
   ${manage&&v.dir?`<dt>目录所有者</dt><dd>${esc(v.owner||'系统管理')}</dd>`:''}<dt>上次修改</dt><dd>${date(v.modified)}</dd><dt>有效权限</dt><dd>${modes(v.rights)}</dd></dl>
   <div class="toolbar">${action('复制路径','path','copy')}${canRead(v)&&!v.dir?action('SHA-256','hash','shield'):''}
-  ${canRead(v)?action(v.dir?'下载 ZIP':'下载','download','download'):''}</div><div class="codebox" hidden></div>`
+  ${canRead(v)?action(v.dir?'统计大小':'校验与比对',v.dir?'size':'checksum',v.dir?'info':'shield')+action(v.dir?'下载 ZIP':'下载','download','download'):''}</div><div class="codebox" hidden></div>`
   return view('属性',html,{ready:form=>{
     form.addEventListener('click',e=>{
      const b=e.target.closest('[data-act]');if(!b)return
      if(b.dataset.act==='path')attempt(()=>copyText(v.path))
      if(b.dataset.act==='download')downloadURL(contentURL(v))
+     if(['size','checksum'].includes(b.dataset.act))attempt(()=>jobs.run(b.dataset.act,[v]))
      if(b.dataset.act==='hash')attempt(async()=>{
       const out=$('.codebox',form);out.hidden=false;out.textContent='正在计算…'
       try{out.textContent=(await run('sha256',v.path,{etag:v.etag})).sha256}catch(e){out.textContent=e.message}
@@ -214,24 +228,53 @@ function browserFor(scope,owner){
  const uploads=(input,dest)=>uploadBatch(input,dest,scope,owner)
 
  async function files(w,params={}){
-  const home=state.overview?.home||state.me.home
+  let home=state.overview?.home||state.me.home
+  let homes=state.overview?.homes||state.me.homes||[]
+  let stack=[],future=[],center,oldScroll=0
+  const aggregate=()=>!manage&&dir==='/'
+  const target=()=>aggregate()?homes.find(v=>v.path===home&&canAdd(v))?.path||homes.find(canAdd)?.path:dir
+  const record=()=>({dir,search,scroll:$('.file-scroll',w.body)?.scrollTop||0})
+  const setTab=name=>{
+   if(w.fileTab==='files')oldScroll=$('.file-scroll',w.body)?.scrollTop||0
+   if(center){center.closed=true;center.clean.forEach(fn=>fn());center=null}
+   w.fileTab=name
+   const label=name==='sync'?'同步状态':name==='trash'?'回收站':dir==='/'?'全部位置':dir
+   w.setTitle(rootTitle+' · '+label)
+  }
   const rootTitle=manage?'全部存储':'我的文件'
   let vols=[]
-  let dir=params.path||(manage?'/':home||'/'),data=null,list=[],selected=new Set(),search='',mode=localStorage.getItem('fileLayout')||'list'
+  let dir=params.path||'/',data=null,list=[],selected=new Set(),search='',mode=localStorage.getItem('fileLayout')||'list'
   let serial=0,sort='name',limit=150,pages=[''],paused=[]
   function selection(){return list.filter(v=>selected.has(v.path))}
   const icons=v=>fileIcon(v)
   let bin=params.tab==='trash'
   const render=html=>w.html(`<div class="file-space">
    <nav class="file-tabs" aria-label="文件视图">
-    <button data-act="showFiles" aria-pressed="${!bin}">${icon('folder',16)}${rootTitle}</button>
+    <button data-act="showFiles" aria-pressed="${!bin&&!center}">${icon('folder',16)}${rootTitle}</button>
     <button data-act="showTrash" aria-pressed="${bin}">${icon('trash',16)}回收站</button>
+    <button data-act="sync" aria-pressed="${!!center}">${icon('sync',16)}同步状态</button>
+    ${manage?'':`<button class="file-new-window" title="新建文件窗口" aria-label="新建文件窗口" data-act="newWindow">${icon('plus',17)}</button>`}
    </nav>${html}</div>`)
+  async function showSync(section){
+   if(center)return section?center.navigate({tab:section}):center.refresh()
+   serial++;resetChange();bin=false
+   w.body.inert=w.layers.length>0;w.body.removeAttribute('aria-busy')
+   setTab('sync')
+   center={closed:false,clean:[],dialog:w.dialog,jobResult:j=>j.scope===scope?jobs.result(j):browserFor(j.scope,w).jobs.result(j),html(html){if(!this.closed)this.body.innerHTML=html},
+    repeat(fn,ms){let timer
+     const poll=async()=>{try{if(!this.closed&&!w.el.hidden&&!document.hidden)await fn()}finally{if(!this.closed)timer=setTimeout(poll,ms)}}
+     timer=setTimeout(poll,ms);this.clean.push(()=>clearTimeout(timer))
+    }}
+   render('<div class="sync-host"></div>')
+   center.body=$('.sync-host',w.body)
+   await transferCenter(center,{tab:section,scope})
+  }
+  w.clean.push(()=>{if(center){center.closed=true;center.clean.forEach(fn=>fn())}})
   let removed=[],binPages=[''],binNext=''
   async function showTrash(stack=['']){
    const ticket=++serial
-   clearTimeout(changed)
-   bin=true;selected.clear();removed=[]
+   resetChange()
+   setTab('trash');bin=true;removed=[]
    w.body.inert=w.layers.length>0
    w.body.removeAttribute('aria-busy')
    render(loading())
@@ -267,24 +310,48 @@ function browserFor(scope,owner){
     {danger:del,ok:del?'永久删除':'还原',submit:x=>run(act,'',{id:v.id,confirm:x.confirm||''})})
    if(done){
     await showTrash()
-    const other=state.windows.get(manage?'files':'adminfiles')
-    if(other&&!other.layers.length)other.onTrashChange?.(parent(v.path))
+    for(const other of state.windows.values())if(other!==w)other.onTrashChange?.(parent(v.path))
     sync(true)
    }
   }
-  const reload=()=>bin?showTrash():go(dir,search)
-  w.onTrashChange=path=>bin?attempt(reload):w.onTransfer(path)
-  let changed
-  w.onTransfer=path=>{
-   if(bin||path!==dir||w.closed||w.layers.length)return
+  const reload=()=>center?center.refresh():bin?showTrash():go(dir,search,[''],true)
+  // Keep a single invalidation while a result dialog, search field or
+  // in-flight request owns this window. Never replace an active editor.
+  let changed,dirty=false
+  function resetChange(){
+   clearTimeout(changed)
+   dirty=false
+  }
+  function scheduleChange(){
+   if(!dirty||center||w.closed)return
    clearTimeout(changed)
    changed=setTimeout(()=>{
-    if(!bin&&path===dir&&!w.closed&&!w.layers.length&&!search&&!selected.size&&pages.length===1&&
-     !w.body.hasAttribute('aria-busy')&&!w.body.querySelector('input:focus'))attempt(reload)
+    if(!dirty||center||w.closed||w.layers.length||w.body.hasAttribute('aria-busy')||
+       w.body.querySelector('input:focus,textarea:focus,[contenteditable]:focus'))return
+    dirty=false
+    attempt(reload)
    },360)
   }
-  w.clean.push(()=>clearTimeout(changed))
-  async function go(path,word='',history=['']){
+  w.onPromptClosed=scheduleChange
+  w.body.addEventListener('focusout',scheduleChange)
+  w.onTrashChange=path=>{
+   if(!bin)return w.onTransfer(path)
+   dirty=true
+   scheduleChange()
+  }
+  w.onTransfer=path=>{
+   if(bin||center||w.closed)return
+   const relevant=w.body.hasAttribute('aria-busy')||path===dir||
+    (aggregate()?homes.some(v=>path===v.path||search&&path.startsWith(v.path+'/')):search&&path.startsWith(dir+'/'))
+   if(relevant){dirty=true;scheduleChange()}
+  }
+  w.clean.push(()=>{resetChange();w.body.removeEventListener('focusout',scheduleChange)})
+  async function go(path,word='',history=[''],retain=false,back=false){
+   resetChange()
+   const old=record(),fromTab=!!center||bin
+   if(center){setTab('files');data=null}
+   const scroll=fromTab?oldScroll:retain?old.scroll:0
+   const all=!manage&&path==='/'
    const n=++serial
    if(bin){bin=false;data=null;removed=[]}
    w.body.setAttribute('aria-busy','true')
@@ -292,9 +359,10 @@ function browserFor(scope,owner){
    if(!data)render(loading())
    let current,found,pending,root
    try{
-    ;[current,pending,root]=await Promise.all([entries(path,history.at(-1)),api('uploads'),path==='/'?null:entries('/')])
+    ;[current,pending,root]=await Promise.all([all?api('homes?cursor='+pathURL(history.at(-1))+'&q='+pathURL(word)):entries(path,history.at(-1)),api('uploads'),path==='/'&&!all?null:entries('/')])
     if(n!==serial||w.closed)return
-    if(word)found=await api('search?path='+pathURL(path)+'&q='+pathURL(word))
+    if(all&&word)found=current
+    else if(word)found=await api('search?path='+pathURL(path)+'&q='+pathURL(word))
    }catch(e){
     if(n!==serial||w.closed)return
     if(path!=='/'&&[403,404].includes(e.status)){
@@ -304,38 +372,50 @@ function browserFor(scope,owner){
     }
     throw e
    }
-   finally{if(n===serial){w.body.removeAttribute('aria-busy');w.body.inert=w.layers.length>0}}
+   finally{if(n===serial){w.body.removeAttribute('aria-busy');w.body.inert=w.layers.length>0;scheduleChange()}}
    if(n!==serial||w.closed)return
    vols=(root||current).items
-   dir=path;search=word;data=current;pages=history;paused=pending.filter(j=>!transferring(scope,j.path));selected.clear();limit=150
+   if(all)homes=current.homes||[]
+   else if(!manage)homes=state.overview?.homes||homes
+   home=state.overview?.home||home
+   if(!back&&!fromTab&&data&&(path!==dir||word!==search)){stack.push(old);if(stack.length>80)stack.shift();future=[]}
+   dir=path;search=word;data=current;pages=history;paused=pending.filter(j=>!transferring(scope,j.path));if(!retain){selected.clear();limit=150}
    list=sorted(found?.items||current.items,sort)
+   if(retain)selected=new Set(list.filter(v=>selected.has(v.path)).map(v=>v.path))
+   setTab('files')
    if(found?.limited)notice('搜索已到上限，请缩小范围')
    draw()
+   if(scroll)$('.file-scroll',w.body).scrollTop=scroll
   }
   function draw(){
-   const add=canAdd(data.current)
+   const destination=target(),add=aggregate()?!!destination:canAdd(data.current)
+   const myHome=homes.find(v=>dir===v.path||dir.startsWith(v.path+'/'))
    const crumb=dir.split('/').slice(1).filter(Boolean).map((part,i,arr)=>{
      const p='/'+arr.slice(0,i+1).join('/')
+     if(myHome&&i<2)return ''
+     if(myHome&&p===myHome.path)return icon('right',13)+`<button data-act="goto" data-path="${esc(p)}">${esc(arr[0])} · ${esc(part)}</button>`
      return icon('right',13)+`<button data-act="goto" data-path="${esc(p)}">${esc(humanPath(p))}</button>`
    }).join('')
    const volumeBar=vols.map(v=>{
     const usage=volumeUsage(v)
-    return `<button class="place ${dir.startsWith(v.path+'/')||dir===v.path?'active':''}" data-act="goto" data-path="${esc(v.path)}">${icon('disk',18)}<span class="clip">${esc(humanPath(v.path))}</span><div class="meter"><i style="width:${usage.percent}%"></i></div></button>`
+    const location=manage?v.path:homes.find(h=>h.path.split('/')[1]===v.name)?.path||v.path
+    return `<button class="place ${dir.startsWith(v.path+'/')||dir===v.path?'active':''}" data-act="goto" data-path="${esc(location)}">${icon('disk',18)}<span class="clip">${esc(humanPath(v.path))}</span><div class="meter"><i style="width:${usage.percent}%"></i></div></button>`
    }).join('')
    render(`<div class="split browser">
     <aside class="nav">
      <button class="${dir==='/'?'active':''}" data-act="goto" data-path="/">${icon('home')}${rootTitle}</button>
-     ${!manage&&home?`<button class="${dir===home?'active':''}" data-act="goto" data-path="${esc(home)}">${icon('user')}个人目录</button>
+     ${!manage&&homes.length?`<button class="${myHome?'active':''}" data-act="goto" data-path="${esc(homes.find(v=>v.path===home)?.path||homes[0].path)}">${icon('user')}首选目录</button>
      <button class="quota-chip" data-act="usage">${icon('info',15)}${state.overview?.quota?'配额 '+bytes(state.overview.quota):'容量用量'}</button>`:''}
      <label>存储位置</label>${volumeBar}<hr>
-     <button data-act="sync">${icon('sync')}同步状态</button>
+     ${manage?'':`<label>授权目录</label>${vols.map(v=>`<button data-act="goto" data-path="${esc(v.path)}">${icon('folder',16)}${esc(v.name)}</button>`).join('')}`}
     </aside>
     <div class="file-main">
-     <div class="crumbs">${tool('up','上一级','up',dir==='/'?'disabled':'')}<div><button data-act="goto" data-path="/">${rootTitle}</button>${crumb}</div>
+     <div class="crumbs">${tool('left','后退','back',stack.length?'':'disabled')}${tool('right','前进','forward',future.length?'':'disabled')}${tool('up','上一级','up',dir==='/'?'disabled':'')}<div><button data-act="goto" data-path="/">${rootTitle}</button>${aggregate()?`<small>全部位置 · ${esc(state.me.user)}</small>`:crumb}</div>
       <label class="finder">${icon('search',16)}<input placeholder="搜索文件" type="search" value="${esc(search)}" aria-label="搜索文件"></label>
      </div>
      <div class="toolbar file-tools">
       ${add?action('上传','upload','upload','primary compact')+action('新建文件夹','mkdir','folderplus','compact')+tool('file','新建文本','new'):''}
+      ${add?tool('copy','粘贴','paste',clipboards.has(scope)?'':'disabled'):''}
       <input type="file" multiple hidden>
       <div class="selected-tools"></div>
       <div class="spread"></div>
@@ -346,7 +426,7 @@ function browserFor(scope,owner){
      </div>
      ${search?`<div class="search-note">“${esc(search)}” 的搜索结果${action('退出搜索','clear','close','flat compact')}</div>`:''}
      <div class="file-scroll" tabindex="0" aria-label="文件列表"></div>
-     <footer><span class="totals"></span>${!search?pager(pages,data.next):''}${paused.length?action('待续传 '+paused.length,'partials','upload','flat compact'):`<span class="page-tip">${!search&&(data.next||pages.length>1)?'仅排序当前页':dir==='/'?'存储卷':add?'可写入':'受限访问'}</span>`}</footer>
+     <footer><span class="totals"></span>${!search?pager(pages,data.next):''}${paused.length?action('待续传 '+paused.length,'partials','upload','flat compact'):`<span class="page-tip">${!search&&(data.next||pages.length>1)?'仅排序当前页':aggregate()?destination?'写入 '+destination.split('/')[1]:'全部位置':dir==='/'?'存储卷':add?'可写入':'受限访问'}</span>`}</footer>
      <div class="drop" hidden>${icon('upload',40)}放开以上传文件</div>
     </div>
    </div>`)
@@ -366,7 +446,7 @@ function browserFor(scope,owner){
    const body=$('.file-scroll',w.body)
    const rows=list.slice(0,limit).map((v,i)=>{
     const attr=`data-file="${i}" data-act="choose"`
-    const attribution=v.dir&&manage?`<small class="file-owner">${esc(v.owner?'所有者 · '+v.owner:'系统管理')}</small>`:''
+    const attribution=aggregate()?`<small class="file-pool-label">${esc(v.path.split('/')[1])}</small>`:v.dir&&manage?`<small class="file-owner">${esc(v.owner?'所有者 · '+v.owner:'系统管理')}</small>`:''
     const name=esc(parent(v.path)==='/'?humanPath(v.path):v.name)
     if(mode==='grid')return `<div ${attr} class="file-grid-cell" title="${esc(v.path)}">
      <input type="checkbox" aria-label="选择 ${name}" data-act="mark">
@@ -377,7 +457,7 @@ function browserFor(scope,owner){
      <td>${v.dir?(manage?tool('shield','目录权限','acl'):'—'):bytes(v.size)}</td><td class="file-time">${date(v.modified)}</td>
      <td>${tool('more','更多操作','menu')}</td></tr>`
    }).join('')
-   body.innerHTML=!list.length?empty(search?'没有匹配的文件':'此目录为空','folder',canAdd(data.current)?'可拖入文件，或使用上方按钮上传。':''):
+   body.innerHTML=!list.length?empty(search?'没有匹配的文件':aggregate()&&!homes.length?'暂无可用的个人目录':'此目录为空','folder',aggregate()&&!homes.length?'请先创建或导入存储池，或联系管理员。':(aggregate()?target():canAdd(data.current))?'可拖入文件，或使用上方按钮上传。':''):
     (mode==='grid'?`<div class="file-grid">${rows}</div>`:`<table class="file-list"><thead><tr><th><input type="checkbox" aria-label="全选当前页" data-act="markAll"></th><th>名称</th><th>${manage?'大小 / 权限':'大小'}</th><th class="file-time">修改时间</th><th></th></tr></thead><tbody>${rows}</tbody></table>`)+
     (list.length>limit?`<div class="load-more">${action('显示更多 · 余下 '+(list.length-limit)+' 项','more','','flat')}</div>`:'')
    mark()
@@ -385,7 +465,7 @@ function browserFor(scope,owner){
     e.preventDefault()
     const row=e.target.closest('[data-file]')
     if(row)menu(e,list[Number(row.dataset.file)])
-    else if(canAdd(data.current))popup(menuItem('upload','upload','上传文件')+menuItem('mkdir','folderplus','新建文件夹')+menuItem('new','file','新建文本'),e,act=>w.act(act))
+    else if(aggregate()?target():canAdd(data.current))popup(menuItem('upload','upload','上传文件')+menuItem('mkdir','folderplus','新建文件夹')+menuItem('new','file','新建文本'),e,act=>w.act(act))
    }
   }
   function mark(){
@@ -401,11 +481,17 @@ function browserFor(scope,owner){
    tools.innerHTML=items.length?
     (items.every(canRead)&&!items.some(v=>parent(v.path)==='/')?tool('copy','批量复制','copy'):'')+
     (items.every(v=>removable(v)&&canRead(v))?tool('move','批量移动','move'):'')+
+    (items.every(canRead)?tool('archive','压缩','pack'):'')+
+    (items.every(v=>!v.dir&&canRead(v))?tool('shield','计算校验值','checksum'):'')+
     (items.every(removable)?tool('trash','移到回收站','trash'):'')+
     (items.length===1&&canRead(items[0])?tool('download','下载','download'):''):''
   }
+  const choosePool=()=>aggregate()&&homes.filter(canAdd).length>1
+  const poolField=()=>choosePool()?`<label class="field"><span>目标存储池</span><select name="home">${homes.filter(canAdd).map(v=>`<option value="${esc(v.path)}" ${v.path===target()?'selected':''}>${esc(v.path.split('/')[1])}</option>`).join('')}</select></label>`:''
+  const destinationFor=title=>choosePool()?dialog(title,poolField(),{ok:'选择',submit:x=>x.home}):target()
   async function send(input){
-   const path=dir
+   const path=await destinationFor('上传到')
+   if(!path)return
    await uploads(input,path)
    if(!w.closed)await reload()
   }
@@ -447,9 +533,12 @@ function browserFor(scope,owner){
    const movable=removable(v),regular=parent(v.path)!=='/'
    const html=(v.dir||canRead(v)?menuItem('browse',v.dir?'folder':'eye',v.dir?'打开':'查看'):'')+
      (canRead(v)?menuItem('download','download',v.dir?'下载 ZIP':'下载'):'')+
+     (canRead(v)&&archive(v)?menuItem('preview','folder','预览与解压…'):'')+
+     (canRead(v)?menuItem('pack','archive','压缩…')+menuItem(v.dir?'size':'checksum',v.dir?'info':'shield',v.dir?'统计大小':'校验与比对…'):'')+
+     (v.dir&&!manage?menuItem('openWindow','folder','在新窗口打开'):'')+
      (v.dir?'<hr>'+pinItems(shortcut(v)):'')+
      (manage&&!v.dir&&ext(v)==='iso'?menuItem('install','vm','安装虚拟机'):'')+
-     (regular&&canRead(v)?'<hr>'+menuItem('copy','copy','复制到…'):'')+
+     (regular&&canRead(v)?'<hr>'+menuItem('clip','copy','复制')+menuItem('copy','copy','复制到…'):'')+
      (movable&&canRead(v)?menuItem('move','move','移动到…')+menuItem('rename','edit','重命名'):'')+
      (movable?menuItem('trash','trash','移到回收站','class="danger"'):'')+
      '<hr>'+menuItem('detail','info','属性与校验')+(manage?menuItem('acl','shield','权限设置'):'')
@@ -458,7 +547,14 @@ function browserFor(scope,owner){
   async function itemAction(act,items){
    const v=items[0];if(!v)return
    if(v.dir&&/^(un)?pin-/.test(act))return pinCommand(act,shortcut(v))
+   if(act==='openWindow'&&v.dir&&!manage)return openApp('files',{path:v.path})
+   if(act==='clip'){
+    clipboards.set(scope,items.map(v=>({...v})))
+    for(const instance of state.windows.values())instance.clipChanged?.(scope)
+    notice('已复制 '+items.length+' 项，进入目标目录后粘贴');return
+   }
    if(act==='browse')return v.dir?go(v.path):preview(v,reload,list)
+   if(['pack','preview','size','checksum'].includes(act))return jobs.run(act,items)
    if(act==='detail')return detail(v)
    if(act==='download')return downloadURL(contentURL(v))
    if(act==='acl'&&manage){
@@ -475,7 +571,7 @@ function browserFor(scope,owner){
    const del=act==='trash',label=del?'移到回收站':act==='move'?'移动':'复制'
    const body=`<p>${items.length===1?esc(v.name):'已选择 '+items.length+' 项'}</p>`+(del?
     hint('移动后可从回收站恢复。已关联授权规则的目录会被保护。','warning'):
-    pathField('目标目录','target',dir==='/'?'':dir)+hint('同名文件不会被覆盖。跨卷请使用复制。'))
+    pathField('目标目录','target',aggregate()?target()||'':dir==='/'?'':dir)+hint('同名文件不会被覆盖。跨卷请使用复制。'))
    const result=await dialog(label,body,{ok:label,danger:del,ready:bindPaths,submit:async x=>{
     const failed=[]
     for(const item of items){
@@ -490,9 +586,21 @@ function browserFor(scope,owner){
     else notice(label+'完成')
    }
   }
+  w.clipChanged=view=>{const button=$('[data-act=paste]',w.body);if(button&&view===scope)button.disabled=false}
+  const keys=e=>{
+   if(state.top!==w||w.layers.length||w.closed||w.el.hidden||bin||center||!(e.ctrlKey||e.metaKey)||e.target.closest('input,textarea,select,[contenteditable]'))return
+   const op=e.key.toLowerCase()
+   if(op==='c'&&selection().length&&selection().every(canRead)){e.preventDefault();attempt(()=>itemAction('clip',selection()))}
+   if(op==='v'&&clipboards.has(scope)&&target()&&(aggregate()||canAdd(data.current))){e.preventDefault();attempt(()=>w.act('paste'))}
+  }
+  document.addEventListener('keydown',keys)
+  w.clean.push(()=>document.removeEventListener('keydown',keys))
   w.act=async(act,b)=>{
+   if(act==='newWindow')return openApp('files',{path:dir})
+   if(act==='sync')return showSync()
    if(act==='showTrash')return showTrash()
-   if(act==='showFiles')return go(dir,search)
+   if(act==='showFiles')return go(dir,search,pages,true)
+   if(center)return center.act(act,b)
    if(bin)return trashAction(act,b)
    const idx=b?.closest('[data-file]')?.dataset.file
    const v=idx!=null?list[Number(idx)]:null
@@ -500,14 +608,30 @@ function browserFor(scope,owner){
     case 'folder-pin':return shortcutMenu(b,shortcut(data.current))
     case 'folder-access':return itemAction('acl',[data.current])
     case 'usage':{
-     const q=await request('quota')
+     const q=await request('quota?pool='+pathURL((homes.find(v=>dir===v.path||dir.startsWith(v.path+'/'))?.path||target()||'').split('/')[1]||''))
      return view('个人目录用量',`<div class="card stack"><b class="selectable">${esc(q.home)}</b><strong>${bytes(q.used)} / ${q.quota?bytes(q.quota):'无限额'}</strong>
      ${q.quota?`<progress max="${q.quota}" value="${Math.min(q.used+q.reserved,q.quota)}"></progress>`:''}
      <small>待完成上传预留 ${bytes(q.reserved)} · 已用量含回收站</small></div>`)
     }
-    case 'sync':return openApp('sync',{tab:'queue'})
+    case 'back':case 'forward':{
+     const [from,to]=act==='back'?[stack,future]:[future,stack]
+     const x=from.pop();if(!x)return
+     to.push(record());await go(x.dir,x.search,[''],false,true)
+     const body=$('.file-scroll',w.body);if(body)body.scrollTop=x.scroll;return
+    }
+    case 'paste':{
+     const list=clipboards.get(scope)||[]
+     const to=await destinationFor('粘贴到')
+     if(!to)return
+     const failed=[]
+     for(const item of list)try{await run('copy',item.path,{etag:item.etag,to:join(to,item.name)})}catch(e){failed.push(item.name+' · '+e.message)}
+     await reload()
+     if(failed.length)await view('部分项目未完成',pre(failed.join('\n')))
+     else notice('已粘贴 '+list.length+' 项')
+     return
+    }
     case 'partials':return pendingUploads()
-    case 'up':return go(parent(dir))
+    case 'up':return go(!manage&&homes.some(v=>v.path===dir)?'/':parent(dir))
     case 'goto':return go(b.dataset.path)
     case 'clear':return go(dir)
     case 'layout':mode=mode==='list'?'grid':'list';localStorage.setItem('fileLayout',mode);draw();return
@@ -521,10 +645,11 @@ function browserFor(scope,owner){
     case 'new':case 'mkdir':{
      const folder=act==='mkdir'
      const done=await dialog(folder?'新建文件夹':'新建文本',
-      field('名称','name',folder?'':'笔记.txt','text','required')+(folder?'':'<label class="field"><span>内容</span><textarea rows="8" name="body"></textarea></label>'),
+      poolField()+field('名称','name',folder?'':'笔记.txt','text','required')+(folder?'':'<label class="field"><span>内容</span><textarea rows="8" name="body"></textarea></label>'),
       {ok:'创建',submit:async x=>{
-       const p=join(dir,x.name)
-       return folder?run('mkdir',p):api('files?path='+pathURL(p),x.body,{method:'PUT',raw:true})
+       const p=join(x.home||target(),x.name)
+       const result=await (folder?run('mkdir',p):api('files?path='+pathURL(p),x.body,{method:'PUT',raw:true}))
+       fileChanged(parent(p));return result
       }})
      if(done)await reload()
      return
@@ -533,12 +658,13 @@ function browserFor(scope,owner){
    }
   }
   w.refresh=reload
-  w.navigate=({path,tab})=>tab==='trash'?showTrash():path?go(path):tab==='files'?go(dir):reload()
-  await reload()
+  w.navigate=({path,tab,section})=>tab==='trash'?showTrash():tab==='sync'?showSync(section):path?go(path):tab==='files'?go(dir,search,pages,true):reload()
+  await w.navigate(params)
  }
 
- return {files,picker,pathField,bindPaths,mediaType,playFromListing}
+ return {files,picker,pathField,bindPaths,mediaType,playFromListing,jobs,entries,run}
 }
+export const grantBrowser=w=>browserFor('admin',w)
 export const files=(w,p)=>browserFor('personal',w).files(w,p)
 export const adminFiles=(w,p)=>browserFor('admin',w).files(w,p)
 export const {picker,pathField,bindPaths,mediaType,playFromListing}=browserFor('')

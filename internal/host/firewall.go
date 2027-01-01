@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,31 +24,11 @@ const nft = "/usr/sbin/nft"
 const fwTable = "zslm_nas_input"
 const fwOwner = "managed-by-zslm-nas/v1/"
 
-type FirewallRule struct {
-	Action   string `json:"action"`
-	Source   string `json:"source,omitempty"`
-	Protocol string `json:"protocol"`
-	Port     int    `json:"port,omitempty"`
-	End      int    `json:"end,omitempty"`
-}
-type FirewallPolicy struct {
-	Enabled bool           `json:"enabled"`
-	Default string         `json:"default"`
-	Rules   []FirewallRule `json:"rules"`
-}
-type FirewallStatus struct {
-	FirewallPolicy
-	Available bool   `json:"available"`
-	Protected []int  `json:"protected"`
-	Token     string `json:"token"`
-	Active    bool   `json:"active"`
-	Warning   string `json:"warning,omitempty"`
-}
-
 type fwState struct {
 	mu         sync.Mutex
 	ports      ports.Bindings
 	generation uint64
+	trial      *firewallTrial
 }
 
 func revisionOf(v any) string {
@@ -63,103 +42,9 @@ func cleanPrefix(value string) (netip.Prefix, error) {
 	}
 	p, e := netip.ParsePrefix(value)
 	if e != nil || p.Addr().Is4In6() || p.Masked() != p {
-		return netip.Prefix{}, errors.New("来源必须为 IPv4、IPv6 地址或规范的 CIDR 网段")
+		return netip.Prefix{}, errors.New("地址必须为 IPv4、IPv6 地址或规范的 CIDR 网段")
 	}
 	return p, nil
-}
-func (r FirewallRule) expression() (string, error) {
-	if r.Action != "accept" && r.Action != "drop" {
-		return "", errors.New("规则动作只能是放行或丢弃")
-	}
-	if r.Protocol != "any" && r.Protocol != "tcp" && r.Protocol != "udp" {
-		return "", errors.New("只支持 TCP、UDP 或所有协议")
-	}
-	if r.Port < 0 || r.Port > 65535 || r.End < 0 || r.End > 65535 || r.End != 0 && r.End < r.Port || r.Port == 0 && r.End != 0 || r.Protocol == "any" && r.Port != 0 {
-		return "", errors.New("端口须在 1–65535 范围内，指定端口时请选择 TCP 或 UDP")
-	}
-	var expr string
-	if r.Source != "" {
-		p, e := cleanPrefix(r.Source)
-		if e != nil {
-			return "", e
-		}
-		if p.Addr().Is4() {
-			expr = "ip saddr "
-		} else {
-			expr = "ip6 saddr "
-		}
-		expr += p.String() + " "
-	} else if r.Port == 0 {
-		return "", errors.New("需要指定来源或端口，全部流量请使用默认动作")
-	}
-	if r.Port > 0 {
-		expr += r.Protocol + " dport " + strconv.Itoa(r.Port)
-		if r.End > r.Port {
-			expr += "-" + strconv.Itoa(r.End)
-		}
-		expr += " "
-	} else if r.Protocol != "any" {
-		expr += "meta l4proto " + r.Protocol + " "
-	}
-	return expr + r.Action, nil
-}
-
-func (p FirewallPolicy) batch(protected []int) (string, error) {
-	if (p.Default != "accept" && p.Default != "drop") || len(p.Rules) > 128 {
-		return "", errors.New("检查防火墙默认动作与规则数量，最多 128 条")
-	}
-	seen := map[string]bool{}
-	var lines strings.Builder
-	for i, r := range p.Rules {
-		expr, err := r.expression()
-		if err != nil {
-			return "", fmt.Errorf("第 %d 条规则：%w", i+1, err)
-		}
-		key := strings.TrimSuffix(expr, r.Action)
-		if seen[key] {
-			return "", fmt.Errorf("第 %d 条与此前规则匹配条件重复", i+1)
-		}
-		seen[key] = true
-		lines.WriteString("  " + expr + "\n")
-	}
-	const clear = "destroy table inet " + fwTable + "\n"
-	if !p.Enabled {
-		return clear, nil
-	}
-	ports := []int{22, 443}
-	for _, port := range protected {
-		if port == 22 {
-			continue
-		}
-		if port != 443 && port != 80 && (port < 1024 || port > 65535 || port == 2022) {
-			return "", errors.New("无效的网页端口")
-		}
-		if !slices.Contains(ports, port) {
-			ports = append(ports, port)
-		}
-	}
-	slices.Sort(ports)
-	parts := make([]string, len(ports))
-	for i, p := range ports {
-		parts[i] = strconv.Itoa(p)
-	}
-	// Own exactly one input hook. Never flush the ruleset, change forward
-	// policy, rewrite a pre-existing table or take over libvirt's NAT.
-	return clear + fmt.Sprintf(`table inet %s {
- comment "%s%s"
- chain input {
-  type filter hook input priority filter; policy %s;
-  iifname "lo" accept
-  tcp dport { %s } accept
-  ct state established,related accept
-  meta l4proto { icmp, ipv6-icmp } accept
-  udp sport 67 udp dport 68 accept
-  udp sport 547 udp dport 546 accept
-  iifname { "virbr*", "zv*" } udp dport { 53, 67 } accept
-  iifname { "virbr*", "zv*" } tcp dport 53 accept
-%s }
-}
-`, fwTable, fwOwner, revisionOf(p), p.Default, strings.Join(parts, ", "), lines.String()), nil
 }
 func (m *Machine) firewallFile() string { return filepath.Join(m.db, "firewall.json") }
 func (m *Machine) policy() (FirewallPolicy, error) {
@@ -250,8 +135,57 @@ func (m *Machine) applyFirewall(ctx context.Context, p FirewallPolicy) error {
 	}
 	return nil
 }
+
+type firewallTrial struct {
+	FirewallTrial
+	policy FirewallPolicy
+	timer  *time.Timer
+}
+
+func (m *Machine) effectiveFirewall(saved FirewallPolicy) FirewallPolicy {
+	if t := m.fw.trial; t != nil {
+		return t.policy
+	}
+	return saved
+}
+func (m *Machine) finishTrial() {
+	if m.fw.trial != nil {
+		if m.fw.trial.timer != nil {
+			m.fw.trial.timer.Stop()
+		}
+		m.fw.trial = nil
+	}
+}
+
+// The candidate never replaces the persisted configuration before keep.
+// Agent restarts reapply the last confirmed policy, including disabled.
+func (m *Machine) rollbackFirewall(id string) {
+	m.fw.mu.Lock()
+	defer m.fw.mu.Unlock()
+	t := m.fw.trial
+	if t == nil || t.ID != id {
+		return
+	}
+	if err := m.applyFirewall(context.Background(), t.Previous); err != nil {
+		log.Printf("防火墙试用回退失败，稍后重试，%v", err)
+		t.timer = time.AfterFunc(10*time.Second, func() { m.rollbackFirewall(id) })
+		return
+	}
+	log.Print("防火墙试用超时，已还原")
+	m.finishTrial()
+}
+func (m *Machine) startTrial(previous, next FirewallPolicy) {
+	t := &firewallTrial{FirewallTrial: FirewallTrial{ID: secure.Random(16), Until: time.Now().Add(120 * time.Second), Previous: previous}, policy: next}
+	m.fw.trial = t
+	t.timer = time.AfterFunc(time.Until(t.Until), func() { m.rollbackFirewall(t.ID) })
+}
+
 func (m *Machine) firewallStatus(ctx context.Context, p FirewallPolicy) FirewallStatus {
 	s := FirewallStatus{FirewallPolicy: p, Available: available(nft), Token: revisionOf(p), Protected: m.managementPorts()}
+	if t := m.fw.trial; t != nil {
+		view := t.FirewallTrial
+		s.Trial = &view
+	}
 	if !s.Available {
 		s.Warning = "请先安装 Debian nftables"
 		return s
@@ -261,7 +195,12 @@ func (m *Machine) firewallStatus(ctx context.Context, p FirewallPolicy) Firewall
 	if err != nil {
 		s.Warning = err.Error()
 	} else if s.Active != p.Enabled || s.Active && s.Token != id {
-		s.Warning = "已保存策略与内核表状态不同，请核对后重新应用"
+		s.Warning = "当前策略与内核表状态不同，请核对后重新应用"
+	} else if s.Active {
+		s.Hits, err = m.firewallHits(ctx)
+		if err != nil {
+			s.Warning = "读取规则计数失败"
+		}
 	}
 	return s
 }
@@ -272,8 +211,14 @@ func (m *Machine) firewall(ctx context.Context, r Request) (Reply, error) {
 	if err != nil {
 		return Reply{}, fmt.Errorf("防火墙配置不可读：%w", err)
 	}
+	saved := p
+	p = m.effectiveFirewall(p)
+	t := m.fw.trial
 	switch r.Action {
 	case "save":
+		if t != nil {
+			return Reply{}, errors.New("请先保留或还原当前试用策略")
+		}
 		if r.Firewall == nil || r.Token != revisionOf(p) {
 			return Reply{}, errors.New("策略已有变化，请重新读取")
 		}
@@ -282,15 +227,53 @@ func (m *Machine) firewall(ctx context.Context, r Request) (Reply, error) {
 			return Reply{}, err
 		}
 		if err = m.applyFirewall(ctx, next); err != nil {
+			// A timeout can race a successful kernel commit. Reconcile even
+			// if the HTTP request has already been cancelled.
+			if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
+				err = errors.Join(err, m.applyFirewall(context.Background(), p))
+			}
 			return Reply{}, err
 		}
-		if err = secure.Save(m.firewallFile(), next); err != nil {
-			if current, e := m.policy(); e == nil && revisionOf(current) == revisionOf(next) {
-				return Reply{}, err
-			}
-			return Reply{}, errors.Join(err, m.applyFirewall(context.Background(), p))
+		if next.Enabled || p.Enabled {
+			m.startTrial(p, next)
+		} else if err = secure.Save(m.firewallFile(), next); err != nil {
+			return Reply{}, err
 		}
 		p = next
+	case "keep", "restore":
+		if t == nil || r.Token != t.ID {
+			return Reply{}, errors.New("试用已结束，请重新读取")
+		}
+		if r.Action == "restore" {
+			if err = m.applyFirewall(ctx, saved); err != nil {
+				return Reply{}, err
+			}
+			p = saved
+		} else {
+			if !time.Now().Before(t.Until) || revisionOf(saved) != revisionOf(t.Previous) {
+				return Reply{}, errors.New("试用已过期或配置已变化")
+			}
+			id, e := m.ownedTable(ctx)
+			if e != nil {
+				return Reply{}, e
+			}
+			if p.Enabled && id != revisionOf(p) || !p.Enabled && id != "" {
+				return Reply{}, errors.New("内核策略已变化，不可保留")
+			}
+			if err = secure.Save(m.firewallFile(), p); err != nil {
+				if current, e := m.policy(); e == nil && revisionOf(current) == revisionOf(p) {
+					m.finishTrial()
+				}
+				return Reply{}, err
+			}
+		}
+		m.finishTrial()
+	case "recover":
+		if err = m.applyFirewall(ctx, saved); err != nil {
+			return Reply{}, err
+		}
+		m.finishTrial()
+		p = saved
 	case "":
 	case "sync":
 		b, e := liveBindings()
@@ -334,7 +317,8 @@ func (m *Machine) refreshEntrance(ctx context.Context, p FirewallPolicy, b ports
 				return
 			}
 			st.ports = st.ports.Active(time.Now())
-			if current, e := m.policy(); e == nil && current.Enabled {
+			if current, e := m.policy(); e == nil && m.effectiveFirewall(current).Enabled {
+				current = m.effectiveFirewall(current)
 				if err := m.applyFirewall(context.Background(), current); err != nil {
 					log.Printf("防火墙撤销试用端口失败：%v", err)
 				}
@@ -359,6 +343,9 @@ func (m *Machine) restoreFirewall(ctx context.Context) {
 	p, err := m.policy()
 	if err == nil {
 		err = m.refreshEntrance(ctx, p, b)
+		if err == nil && !p.Enabled {
+			err = m.applyFirewall(ctx, p)
+		}
 	}
 	if err != nil {
 		log.Printf("防火墙恢复失败：%v", err)

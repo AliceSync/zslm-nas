@@ -15,7 +15,7 @@ def test(owner, tmp, port, require, wait_for):
     staff.user = "fileguest"
     staff.password = secrets.token_urlsafe(14)
     staff.cookie = staff.csrf = ""
-    folder = "/local/exchange"
+    folder = "/scratch/exchange"
 
     def policy(action, **kwargs):
         revision = owner.api("policy")["revision"]
@@ -26,7 +26,7 @@ def test(owner, tmp, port, require, wait_for):
     owner.api("files?path="+folder+"/hello.bin", payload, (200, 201, 204))
     owner.api("files?path="+folder+"/restricted.bin", b"hidden", (200, 201, 204))
     policy("addUser", role="member", name=staff.user, newPassword=staff.password)
-    policy("rule", rule=dict(path="/local", subject="user:"+staff.user, allow=1, selfOnly=True))
+    policy("rule", rule=dict(path="/scratch", subject="user:"+staff.user, allow=1, selfOnly=True))
     policy("rule", rule=dict(path=folder, subject="user:"+staff.user, allow=7))
     policy("rule", rule=dict(path=folder+"/restricted.bin", subject="user:"+staff.user, deny=31))
     member = staff.api("login", dict(user=staff.user, password=staff.password))
@@ -38,7 +38,7 @@ def test(owner, tmp, port, require, wait_for):
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True)
     key_text = key.with_suffix(".pub").read_text().strip()
     grant = dict(action="add", root=folder, mode="read", days=7, label="lab", publicKey=key_text)
-    staff.api("sftp", {**grant, "root": "/local", "mode": "add"}, 403)
+    staff.api("sftp", {**grant, "root": "/scratch", "mode": "add"}, 403)
     device = staff.api("sftp", grant)["devices"][0]
     require("publicKey" not in device and device["fingerprint"].startswith("SHA256:"), "unexpected device record")
     owner.api("sftp", grant, 400)

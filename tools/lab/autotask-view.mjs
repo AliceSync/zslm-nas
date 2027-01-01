@@ -8,7 +8,9 @@ await signedInGuest(async ({js,send,shot,show,until,click,input})=>{
   assert.equal(input.version,'2.2.0-rc.1')
   await click('#shortcuts [data-app=system]')
   await click('.app-system aside [data-tab=addons]')
+  await click('.app-system [data-component=autotask] [data-key=overview]')
   if (input.archive) {
+    await click('.app-system .tabs [data-key=versions]')
     assert(input.archive.startsWith('/') && input.archive.endsWith('/autotask.tar.gz'))
     await show('.app-system [name=addon-version]')
     assert.equal(await js('return document.querySelector("[name=addon-version]").value'),'')
@@ -18,6 +20,7 @@ await signedInGuest(async ({js,send,shot,show,until,click,input})=>{
     await show('.app-system dialog input[type=file]')
     const file=await send('element',{using:'css selector',value:'.app-system dialog input[type=file]'})
     await send('element/'+file['element-6066-11e4-a52e-4f735466cecf']+'/value',{text:input.archive})
+    await click('.app-system dialog input[name=candidate]')
     await click('.app-system dialog button[type=submit]')
     await until("return document.querySelector('.app-system [data-act=addon-open]')!==null",'installation of reviewed release',80)
     assert.equal((await send('window/handles')).length,1)

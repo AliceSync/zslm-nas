@@ -14,6 +14,7 @@ import (
 )
 
 type publicUser struct {
+	Homes     []string `json:"homes"`
 	Home      string   `json:"home"`
 	Quota     int64    `json:"quota"`
 	Downloads bool     `json:"downloads,omitempty"`
@@ -29,7 +30,7 @@ func (s *Server) policyInfo() any {
 	data := s.store.Snapshot()
 	list := []publicUser{}
 	for k, u := range data.Users {
-		list = append(list, publicUser{data.Home(k), u.Quota, s.extra != nil && u.Downloads, k, u.Role, u.Groups, u.Disabled, u.MFA != "" || u.EmailOTP, len(u.SFTP) > 0})
+		list = append(list, publicUser{data.Homes(k), data.Home(k), u.Quota, s.extra != nil && u.Downloads, k, u.Role, u.Groups, u.Disabled, u.MFA != "" || u.EmailOTP, len(u.SFTP) > 0})
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
 	return map[string]any{"users": list, "homePool": data.HomePool, "groups": data.Groups, "rules": data.Rules, "revision": data.Revision}

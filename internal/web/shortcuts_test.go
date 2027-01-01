@@ -42,12 +42,12 @@ func TestShortcutScopeAndConcurrency(t *testing.T) {
 	trash := shortcut{App: "trash"}
 	other.call(403, "POST", path, shortcutChange{Token: b.Token, Place: "dock", Action: "add", Item: trash}, "X-CSRF-Token", "bad")
 	post(other, 409, a.Token, "dock", "add", trash, 0)
-	for _, v := range []shortcut{{"adminfiles", "/local/reader"}, {"files", "/local/tester"}, {"files", "/local/reader/.."}, {"files", "/"}, {"files", "/local/reader/unknown"}, {"events", "/local/reader"}, {"vm", ""}, {"vnc", ""}, {"downloads", ""}, {"terminal", ""}, {"javascript:foo", ""}} {
+	for _, v := range []shortcut{{"adminfiles", "/local/user/reader"}, {"files", "/local/user/tester"}, {"files", "/local/user/reader/.."}, {"files", "/"}, {"files", "/local/user/reader/unknown"}, {"events", "/local/user/reader"}, {"vm", ""}, {"vnc", ""}, {"downloads", ""}, {"terminal", ""}, {"javascript:foo", ""}} {
 		post(other, 403, b.Token, "dock", "add", v, 0)
 	}
-	post(admin, 403, a.Token, "desktop", "add", shortcut{"files", "/local/reader"}, 0)
-	aa := read(post(admin, 200, a.Token, "desktop", "add", shortcut{"adminfiles", "/local/reader"}, 0))
-	if aa.Desktop[len(aa.Desktop)-1].Path != "/local/reader" {
+	post(admin, 403, a.Token, "desktop", "add", shortcut{"files", "/local/user/reader"}, 0)
+	aa := read(post(admin, 200, a.Token, "desktop", "add", shortcut{"adminfiles", "/local/user/reader"}, 0))
+	if aa.Desktop[len(aa.Desktop)-1].Path != "/local/user/reader" {
 		t.Fatal("admin path missing")
 	}
 	bb := read(post(other, 200, b.Token, "dock", "add", trash, 0))
@@ -59,10 +59,10 @@ func TestShortcutScopeAndConcurrency(t *testing.T) {
 	if bb.Dock[0] != trash || slices.Contains(bb.Desktop, trash) || !slices.Contains(get(admin).Desktop, trash) {
 		t.Fatal("place or account scope confused")
 	}
-	target := shortcut{"files", "/local/reader/私有资料"}
+	target := shortcut{"files", "/local/user/reader/私有资料"}
 	other.call(200, "POST", "/api/files", map[string]string{"action": "mkdir", "path": target.Path})
-	other.call(200, "PUT", "/api/files?path=/local/reader/data", "text")
-	post(other, 403, bb.Token, "desktop", "add", shortcut{"files", "/local/reader/data"}, 0)
+	other.call(200, "PUT", "/api/files?path=/local/user/reader/data", "text")
+	post(other, 403, bb.Token, "desktop", "add", shortcut{"files", "/local/user/reader/data"}, 0)
 	bb = read(post(other, 200, bb.Token, "desktop", "add", target, 0))
 	if !slices.Contains(bb.Desktop, target) || slices.Contains(bb.Dock, target) {
 		t.Fatal(bb)
@@ -86,7 +86,7 @@ func TestShortcutScopeAndConcurrency(t *testing.T) {
 	policy(map[string]any{"action": "removeRule", "rule": deny})
 	bb = get(other)
 	e := parse(t, other.call(200, "GET", "/api/stat?path="+target.Path, nil))["etag"]
-	other.call(200, "POST", "/api/files", map[string]any{"action": "move", "path": target.Path, "to": "/local/reader/moved", "etag": e})
+	other.call(200, "POST", "/api/files", map[string]any{"action": "move", "path": target.Path, "to": "/local/user/reader/moved", "etag": e})
 	if tag := parse(t, other.call(200, "GET", "/api/overview", nil))["shortcutTag"]; tag == nil || tag == bb.Token {
 		t.Fatal("missing move invalidation")
 	}

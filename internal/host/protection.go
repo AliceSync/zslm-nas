@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/AliceSync/zslm-nas/internal/docker"
 	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
@@ -114,6 +115,11 @@ func (m *Machine) protect(ctx context.Context, v Volume, reason string) {
 		log.Printf("记录保护 %s 失败: %v", v.Name, err)
 	}
 	log.Printf("volume %s protected: %s", v.Name, reason)
+	stopCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	if err := docker.StopPool(stopCtx, m.db, v.Name); err != nil {
+		log.Printf("卷 %s 关联容器未确认停止，请立即检查 Docker: %v", v.Name, err)
+	}
+	cancel()
 	// Registry revocation is the primary gate. Remount only a matching
 	// filesystem; never operate on an unrelated mount that replaced it.
 	if !v.Mounted {
@@ -137,7 +143,7 @@ func (m *Machine) protect(ctx context.Context, v Volume, reason string) {
 				continue
 			}
 			name := strings.TrimPrefix(f[i+2], "/dev/")
-			if !driveName.MatchString(name) && !mdName.MatchString(name) {
+			if !driveName.MatchString(name) && !mdName.MatchString(name) && !dataPartName.MatchString(name) {
 				continue
 			}
 			id, err := m.ext4ID(ctx, "/dev/"+name)

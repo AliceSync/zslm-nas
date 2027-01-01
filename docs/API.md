@@ -43,6 +43,7 @@
 
 | 方法及路径 | 主要参数或行为 |
 | --- | --- |
+| `GET /api/homes` | 本人在可用池的个人目录 `homes` 与合并的顶层条目。支持 `q, cursor`。各项保留池名与完整路径，不能用显示名当唯一键 |
 | `GET /api/stat` | `path` 获取单项元数据，包含 `path, name, dir, size, modified, etag, rights` |
 | `GET /api/files` | `path, paged=1`，续页带 `cursor`，返回 `current, items, next`。缺少 next 表示本次结束 |
 | `GET /api/search` | `path, q`，返回 `items, limited` |
@@ -54,11 +55,19 @@
 
 网页返回的 `etag` 是应用版本标识。JSON 和查询中传原值。HTTP 标准响应头中的 ETag 带引号。目录有增删或授权变化时，游标可能失效。遇到冲突从第一页重新开始。未分页的兼容接口对超大目录有限制。
 
+### 后台文件任务
+
+`/api/file-jobs?view=personal` 和 `?view=admin` 分开授权，必须指定视图。任务属于当前会话。关闭文件窗口不影响运行。
+
+- `POST` 发 `action, items, format?, expected?, to?, selection?`。`items` 为 1–128 个 `{path,etag}`。`size` 统计大小，`checksum` 使用 `sha256` 或 `sha512`，单文件时可附预期十六进制值。`pack` 需要 `zip`、`tar.gz` 或 `7z` 和完整输出路径。`preview` 或 `extract` 接受单个归档，解压必须指定新目录，可选至多 512 个成员路径。
+- 返回含 `id, scope, action, state, started, progress` 的任务。`GET` 列表，附 `id` 查询结果。`queued, running` 表示正在等待或执行。`done` 后重新核对来源再提供 `result`，`cancelled, failed, expired` 均不能重用旧输出。列表保留最近完成的有限条目，最长 30 分钟。
+- `POST` 发 `{action:"cancel",id}` 请求取消，`forget` 移除已结束记录。取消不会撤回已发布文件。重启后检查 `/api/activity` 的中断提示，不自动重试写入。
+
 ### 分块上传
 
 仅在发起请求的 Web 会话内有效，临时数据不出现在普通文件列表中。每次提交顺序的一块，不能跳过、并发追加或覆盖。块大小由 `chunk` 返回，当前为 8388608 字节，最后一块用实际剩余长度。空文件使用普通 PUT。
 
-1. `POST /api/uploads` 发送 `{"action":"begin","path":"/local/example.bin","size":16777230}`。返回 `id, path, size, chunk, offset, prefix, updated`。对同一会话和同一路径的相同长度重复调用会取得现有进度。
+1. `POST /api/uploads` 发送 `{"action":"begin","path":"/ocean/user/alice/example.bin","size":16777230}`。返回 `id, path, size, chunk, offset, prefix, updated`。对同一会话和同一路径的相同长度重复调用会取得现有进度。
 2. `PUT /api/uploads?id=…&offset=…` 发送带准确 Content-Length 的原始分块。`X-Chunk-SHA256` 为本块的 64 位小写十六进制摘要，`X-Upload-Prefix` 为上次确认的 prefix。起点是 32 个零字节。每块确认后，新的 prefix 为上次的 32 字节原值与本块的 32 字节 SHA-256 摘要拼接后的 SHA-256。该指纹用于检测重选文件时内容是否连续。
 3. 重新选择文件须重新计算已确认的本地前缀，一致后才从 offset 续传。服务端在完成时另返回整个文件的 `sha256`。客户端错过响应时先用 `GET /api/uploads?id=…` 询问进度或回执，再决定是否重试。确认回执不能代替本地源文件的独立摘要。
 4. `GET /api/uploads` 列出此会话的未完成任务。`POST /api/uploads` 发送 `{"action":"cancel","id":"任务编号"}` 仅丢弃未发布的暂存内容。登出、过期、服务重启或失去有效权限后不能继续原任务。
@@ -73,9 +82,20 @@
 | `GET /api/logs?view=system` | 管理员查看系统事件、错误、服务和维护记录的关联编号 |
 | `GET /api/activity` | 本人最近的文件活动，最多 100 条，字段 `at, action, target, ok`。路径按当前权限复核，不含来源 IP、会话或任务令牌 |
 | `GET /api/logs?view=sources` | 管理员获得可查的服务清单。通过 `GET /api/host?op=logs&name=…` 读取，来源必须在清单中 |
-| `GET /api/quota` | `home, used, reserved, quota`，容量单位为字节。管理员可以用 `user` 指定其他账户 |
+| `GET /api/quota` | `home, used, reserved, quota`，容量单位为字节。可选 `pool` 指定已登记的个人目录所在池，管理员可以用 `user` 指定其他账户 |
 
-当前版本未开放 `/api/apps`、`/api/store`、`/api/app-data` 和 `/api/downloads`。
+### 应用商店
+
+`GET /api/shop` 按会话返回可见应用与授权。仅本机管理员管理来源、密钥、安装和实例权限。`POST /api/shop` 的 `action` 与字段见 [shopInput](../internal/web/shop.go) 和[协议类型](../internal/shop/types.go)。
+
+| 阶段 | 动作 |
+| --- | --- |
+| 信任与发现 | `fingerprint, trust, revoke, source, sync` |
+| 安装 | 在线候选使用 `online`。离线 `PUT /api/shop` 发送原始 GNAPP/2 包并附 `X-Store-Revision`。预览后用 `install` 提交批准信息。禁止复用过期审批 |
+| 运行与维护 | `start, stop, auto, rollback, uninstall, purge, backup, restore` |
+| 用户实例 | `grant, effective, browse, run`。浏览与运行须受实例实际授权约束 |
+
+签名和应用侧消息见 [GNAPP/2](APPLICATIONS.md)。旧 `/api/apps`、`/api/store`、`/api/app-data` 和 `/api/downloads` 仍不开放。
 
 ## 管理员接口
 
@@ -92,7 +112,7 @@
 | `GET /api/folder-access` | 管理员传 `path` 和可选 `user`。返回 `folder, policy, rules, inherited, decision, users, groups, etag, revision`。有效权限按所选用户的个人视图计算 |
 | `POST /api/folder-access` | 管理员提交 `action, path, etag, revision, user, policy:{owner,isolated}, rules`。传完整本级规则数组，空数组清除本级规则。`preview` 返回预览，`save` 原子保存。路径标识或版本变化时先重读 |
 | `GET /api/addons/autotask` | 返回已审核的 `releases`、`demo` 和 `status` 或执行中的 `operation`。没有安装能力的主机适配器返回空版本列表，禁止安装和面板通信。执行中显示 `phase, loaded, total` |
-| `POST /api/addons/autotask` | `action` 为 `install, start, stop, uninstall`，传 `status.token` 作为 `token`。安装另传精确 `version`，使用固定的 GitHub 发行地址。卸载保留数据 |
+| `POST /api/addons/autotask` | `token` 对应当前 `status.token`。`install` 指定精确版本，`start, stop, enable, disable, uninstall` 分别管理运行、自启与卸载。`snapshot, rollback, purge` 还须 `accept`。`grant, browse, import, export, tasks` 执行受控的权限与目录操作 |
 | `PUT /api/addons/autotask` | 原始发行包字节，`application/octet-stream`。设置 `X-Addon-Revision` 和 `X-Addon-Version`，与在线安装共用内容校验 |
 | `GET /api/addons/autotask/frame?id=…` | 32 位小写十六进制窗口标识。只在隔离的 iframe 中载入，校验静态资源摘要 |
 | `POST /api/addons/autotask/request` | `method, path, body?, etag?`。仅允许[已登记的组件操作](../internal/addon/protocol.go)，返回 `status, etag?, body?`，不转发任意地址、头部或权限变更 |
@@ -131,10 +151,14 @@
 
 仅专用安装的本地管理员可用。读 `GET /api/host?op=…`，写 `POST /api/host` 的 `request`。设备身份、试用状态与设置凭据由主机代理复核。
 
+`op=inventory` 和 `op=swap` 返回的 `systemSpace` 以字节为单位。`total` 是根文件系统总量，`used` 是已占用块，`free` 是已扣除文件系统保留块的可用量，`reserved` 是维护目标值，`available=max(0, free-reserved)` 是可追加分配量。系统分区不属于 `volumes`。
+
 | `op` | 请求 |
 | --- | --- |
 | `interfaces` | `action=try` 带 `name, token, link`。`link` 含 `mode`（`dhcp` 或 `static`）、`address, gateway, dns, metric, mtu, ipv6`。120 秒内用 `action=keep` 或 `restore`，传 `name` 和 `token=trial.id`。确认时服务端检查当前连接实际到达的管理地址 |
-| `firewall` | `action=save` 带 `token, firewall`。策略含 `enabled, default, rules`。每条使用 `action`（`accept` 或 `drop`）、`source, protocol, port, end`。`protocol` 为 `tcp, udp, any`。管理口放行项由内部控制通道维护 |
+| `firewall` | `action=save` 带 `token, firewall`，试用后 `keep` 或 `restore`。`enabled, default, inputOff, output, outputDefault, groups, rules` 控制方向与策略。规则按顺序匹配 `direction, device, source, destination, protocol, sport, sportEnd, port, end`，指定动作 `accept` 或 `drop`，可选 `log`。返回保护端口、命中统计和试用状态 |
+| `swap` | `action=create` 带 `sizeMiB`，256 至 65536 且为 256 的倍数。`enable, disable, remove` 管理同一受管文件。每次带 `swap.token`。读回 `swap, systemSpace` |
+| `docker` | `request.action, request.token, request.docker`。源和拉取 `sources, pull, cancel`，容器 `create, start, stop, restart, pause, unpause, auto-on, auto-off, remove`，详情 `inspect, logs, stats`，清理 `remove-image, forget, purge`。创建参数与卷和端口字段见[类型定义](../internal/docker/types.go)。只面向本机管理员 |
 | `ups` | `action=save` 带 `token, ups`。`mode=off` 清除策略，`usb` 需设备 `usb`，`network` 需 `host, name`，可设 `tls, server, ca`。启用 `shutdown` 时另设 `delay` 秒和 `charge` 百分比，在 `request` 内传 `confirm=UPS-SHUTDOWN`，须先在市电正常时验证设备 |
 
 ### 专用主机和文件共享
@@ -158,6 +182,8 @@
 更新和驱动任务交给独立的 systemd 服务。`GET /api/system?view=progress` 返回当前报告，包括 `id, status, phase, activity, current, route, details, stopping` 及可用的 `bytes, total, rate, percent, cpuMillis, worker`。`cpuMillis` 是维护服务的累计 CPU 时间，`worker` 仅报告识别出的 `dpkg, build, dkms, initramfs`。`percent` 缺失时显示未定进度。`view=history` 返回最近 32 项和可能尚未归档的当前任务。历史不含可提交的计划。`POST /api/system` 用 `action=stop-maintenance, jobId, confirm=STOP` 请求停止该编号的当前任务。等状态到达终态再开始下一次。网页不接受 shell 命令、软件包路径或任意主机代理请求。
 
 ### 代理和名称解析
+
+`settings.network.routes` 以 `apt, docker, release, catalog, addons, relay, smtp, push, doh` 为键。每项 `mode` 取 `inherit, direct, custom`。未配置时默认继承。专用代理包括 `proxy` 和可选的 `user, password`。读取仅返回认证状态，不回显密码。详见[服务分流](NETWORK.md#按服务选择线路)。
 
 专用系统管理员向 `POST /api/system` 提交以下动作。`GET /api/system` 返回脱敏设置、`hasPassword` 和当前试用的 `trialId, trialUntil`。不应将完整请求体记入日志。
 

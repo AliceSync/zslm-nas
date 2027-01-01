@@ -70,7 +70,7 @@ func run() error {
 	}
 	defer relay.Close()
 	state, vol, credentials := filepath.Join(dir, "nas"), filepath.Join(dir, "vol"), filepath.Join(dir, "link")
-	if e = os.MkdirAll(filepath.Join(vol, "local/data"), 0700); e != nil {
+	if e = os.MkdirAll(filepath.Join(vol, "ocean/data"), 0700); e != nil {
 		return e
 	}
 	if e = os.Mkdir(credentials, 0700); e != nil {

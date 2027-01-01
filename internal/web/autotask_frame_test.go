@@ -1,9 +1,11 @@
 package web
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -48,6 +50,16 @@ func TestReviewedUI(t *testing.T) {
 		body, e := base64.StdEncoding.DecodeString(data)
 		if e != nil || len(body) == 0 {
 			t.Fatal(name, e)
+		}
+		if node, e := exec.LookPath("node"); e == nil {
+			cmd := exec.Command(node, "--input-type=module", "--check")
+			cmd.Stdin = bytes.NewReader(body)
+			if b, e := cmd.CombinedOutput(); e != nil {
+				t.Fatalf("invalid %s: %.300s", name, b)
+			}
+		}
+		if name == "autotask/network.js" && (!bytes.Contains(body, []byte("受控网络")) || bytes.Contains(body, []byte("data-proxy-fields"))) {
+			t.Fatal("unmanaged routes")
 		}
 		for _, bad := range []string{"from './", "fetch(", "sessionStorage", "/permissions/", "headers.Authorization", "api('/login'", "api('/logout'"} {
 			if strings.Contains(string(body), bad) {

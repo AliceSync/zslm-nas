@@ -27,6 +27,7 @@ if command -v python3 >/dev/null; then
 for path in sys.argv[1:]:
     compile(Path(path).read_bytes(), path, "exec")' tools/*.py tools/lab/*.py installer/*.py tests/*.py
     python3 -I tests/distribution.py
+    python3 -I tools/lab/signed_app.py
 fi
 go version
 go vet ./...
@@ -49,6 +50,11 @@ if command -v node >/dev/null; then
         go build -trimpath -buildvcs=false -o "$tmp/zslm-nas" ./cmd/zslm-nas
         ./scripts/build-site.sh "$tmp/site" example/test-fork
         node tests/desktop.mjs "$tmp/zslm-nas" "$tmp/site"
+        if [ -x /usr/bin/bsdtar ]; then
+            TEST_FILE_JOBS_ONLY=1 node tests/desktop.mjs "$tmp/zslm-nas"
+        else
+            echo 'SKIP 7z browser check (Debian libarchive-tools not installed)'
+        fi
         go build -trimpath -buildvcs=false -o "$tmp/relay-lab" ./tools/lab/relay
         node tests/relay.mjs "$tmp/relay-lab"
     fi

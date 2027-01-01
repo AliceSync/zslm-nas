@@ -37,7 +37,7 @@ done
 for path in /usr/bin/lsblk /usr/sbin/wipefs /usr/sbin/blkid /usr/sbin/mdadm /usr/sbin/mkfs.ext4 /usr/bin/mount /usr/bin/systemctl /usr/bin/journalctl /usr/bin/ssh; do
     [ -x "$path" ] || missing "Missing executable $path"
 done
-for path in /srv /srv/zslm-nas /srv/zslm-nas/local /srv/zslm-nas/local/data /var/lib/zslm-nas /var/lib/zslm-nas-link /var/lib/zslm-nas-agent; do
+for path in /srv /srv/zslm-nas /var/lib/zslm-nas /var/lib/zslm-nas-link /var/lib/zslm-nas-agent; do
     if [ -L "$path" ]; then
         missing "Unexpected symlink $path"
     elif [ -e "$path" ] && [ ! -d "$path" ]; then

@@ -187,7 +187,7 @@ ip -4 route show default
                  'cd /run; echo "'+digest+'  zslm-nas-upgrade.deb" | sha256sum --strict -c -; '
                  'test "$(dpkg-deb -f zslm-nas-upgrade.deb Package)" = zslm-nas; '
                  'export DEBIAN_FRONTEND=noninteractive; ')
-        path, data = "/local/keep.txt", secrets.token_bytes(1024)
+        path, data = "/scratch/keep.txt", secrets.token_bytes(1024)
         self.api("files?path="+path, data, (200, 201, 204))
         self.sudo(check+"""
 systemctl stop zslm-nas.service zslm-nas-agent.service
@@ -208,7 +208,7 @@ test ! -L /etc/systemd/system/getty@.service.d/zslm-nas.conf
 test ! -e /etc/systemd/system/ssh.service.d/zslm-nas.conf
 test ! -e /usr/lib/systemd/system/libvirt-guests.service.d/90-zslm-nas.conf
 test -s /var/lib/zslm-nas/policy.json
-test -s /srv/zslm-nas/local/data/keep.txt
+test -s /srv/zslm-nas/scratch/data/keep.txt
 test -s /etc/apt/sources.list.d/zslm-nas.sources
 test "$(readlink /etc/systemd/system-generators/zfs-mount-generator)" = /dev/null
 for unit in zfs-import-cache zfs-import-scan zfs-mount zfs-mount@ zfs-share; do
@@ -896,6 +896,7 @@ def main():
     mode.add_argument("--applications", action="store_true", help="check scoped workers, reports and revocation after cold boot")
     mode.add_argument("--accounts", action="store_true", help="check promotion, demotion, password reset and suspension")
     mode.add_argument("--initial-sync", choices=("1", "5", "6", "10"), help="exercise this MD level on new disks")
+    mode.add_argument("--containers-mirror", type=Path, help="test personal storage, signed apps and local Docker in a fresh guest")
     mode.add_argument("--sharing-mirror", type=Path, help="real SMB, NFSv4 and FTPS clients against a Debian --sharing-lab mirror")
     mode.add_argument("--package-mirror", type=Path, help="run the APT suite using a signed --zfs-lab mirror")
     mode.add_argument("--zfs-mirror", type=Path, help="run the OpenZFS suite with a signed --zfs-lab mirror")
@@ -917,6 +918,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix="zslm-nas-storage-") as tmp:
         wd = Path(tmp)
         count = {"1": 2, "6": 4, "10": 4}.get(args.initial_sync, 3)
+        if args.containers_mirror:
+            require(DATA_GIB == 5 and os.getenv("ZSLMNAS_VM_BUS", "nvme") == "nvme",
+                    "components requires ZSLMNAS_VM_DATA_GIB=5 and NVMe")
+            count = 2
         if args.zfs_mirror:
             count = 10
         if args.standby or args.nested:
@@ -925,16 +930,22 @@ def main():
                 args.interfaces or args.firewall or args.sharing_mirror or args.package_mirror or
                 args.accounts or args.lifecycle or args.availability or args.sftp):
             count = 0
+        # No production data lives on the system disk. Supply a separately
+        # verified, blank virtio disk for cases that need user-facing files.
+        scratch = args.applications or args.privacy or args.link_probe or args.sharing_mirror or args.lifecycle or args.sftp or args.hardware
+        if scratch:
+            count += 1
         want = 12+DATA_GIB*count
         require(shutil.disk_usage(tmp).free >= want*2**30, f"allow {want} GiB temporary space")
         manifest = wd/"verified.sha256"
-        archive = args.zfs_mirror or args.package_mirror or args.sharing_mirror or args.ups_mirror
+        archive = args.zfs_mirror or args.package_mirror or args.sharing_mirror or args.ups_mirror or args.containers_mirror
         if archive:
             subprocess.run([sys.executable, "-I", ROOT/"tools/debian-mirror.py", "--keyring", args.keyring,
-                            "--infrastructure-lab" if args.ups_mirror else "--sharing-lab" if args.sharing_mirror else "--zfs-lab",
+                            "--containers-lab" if args.containers_mirror else "--infrastructure-lab" if args.ups_mirror
+                            else "--sharing-lab" if args.sharing_mirror else "--zfs-lab",
                             "--verify-only", "--checksums", manifest, archive],
                            check=True, timeout=600)
-        if archive and not (args.sharing_mirror or args.ups_mirror):
+        if args.package_mirror or args.zfs_mirror:
             build = """. ./scripts/offline.sh
 check_source
 GOOS=linux GOARCH=amd64 GOAMD64=v1 go test -c -trimpath -tags aptlab -ldflags='-s -w -buildid=' -o "$1" ./internal/appliance
@@ -992,7 +1003,15 @@ GOOS=linux GOARCH=amd64 GOAMD64=v1 go test -c -trimpath -tags aptlab -ldflags='-
                 guest = Guest(child, ports, pin, cmd, user, power_cycle, not args.rebuild or original is not None)
                 if args.candidate_deb:
                     guest.upgrade(wd/"candidate.deb", sha.lower())
-                if args.ups_mirror:
+                if scratch:
+                    require(not guest.inventory().get("volumes") and not guest.api("homes").get("homes"),
+                            "unexpected initial pool")
+                    guest.create("scratch", "single", ["vd"+"abcdefghij"[count-1]])
+                    require(guest.api("session")["home"] == "/scratch/user/"+guest.user,
+                            "missing per-pool administrator directory")
+                if args.containers_mirror:
+                    runpy.run_path(str(LAB/"components_lab.py"))["test"](guest, wd, archive, manifest, require, wait_for)
+                elif args.ups_mirror:
                     runpy.run_path(str(LAB/"ups_lab.py"))["test"](guest, archive, manifest, require, wait_for)
                 elif args.sharing_mirror:
                     runpy.run_path(str(LAB/"sharing_lab.py"))["test"](guest, archive, manifest, require, wait_for)

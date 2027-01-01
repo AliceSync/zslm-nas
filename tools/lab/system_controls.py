@@ -65,6 +65,7 @@ def firewall(g, require):
     active = g.api("host?op=firewall")["firewall"]
     require(active["active"] and active["protected"] == [22, 80, 443] and not active.get("warning"), "inactive table")
     g.host("firewall", 400, action="save", token=before["token"], firewall=policy)
+    g.host("firewall", action="keep", token=active["trial"]["id"])
     table = g.sudo("nft list table inet zslm_nas_input")
     require("policy drop" in table and "4500-4504" in table and "2001:db8::7" in table, "missing rules")
     def check_ports(ports):
@@ -106,6 +107,7 @@ def firewall(g, require):
     g.sudo("nft list table inet zslm_nas_input")
     stopped = g.host("firewall", action="save", token=active["token"], firewall=dict(policy, enabled=False))
     require(not stopped["firewall"]["active"], "firewall still active")
+    g.host("firewall", action="keep", token=stopped["firewall"]["trial"]["id"])
     require("zslm_nas_input" not in g.sudo("nft list tables"), "managed table left behind")
     print("PASS  real nftables independent table, IPv4/6, default drop, mandatory SSH, HTTP/S and trial, reboot and disable")
 
@@ -194,7 +196,7 @@ cat >30-zslm-nas-spare.network <<'END'
 
 
 def probe(g, media, require, wait_for):
-    path = "/local/probe.iso"
+    path = "/scratch/probe.iso"
     with media.open("rb") as src:
         g.api("files?path="+path, src)
     g.passt_route()

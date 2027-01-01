@@ -168,3 +168,46 @@ func TestNetworkFailures(t *testing.T) {
 		t.Fatal("configuration not rolled back")
 	}
 }
+
+func TestDedicatedAPTPersistence(t *testing.T) {
+	m := networkHarness(t)
+	cfg := Default()
+	cfg.Network.Routes = map[string]netcfg.Route{netcfg.APT: {Mode: "custom", Proxy: "socks5://pkg.test:1080", User: "pkg", Password: "private-password"}}
+	if e := m.configure(cfg, true); e != nil {
+		t.Fatal(e)
+	}
+	n, e := m.pending()
+	if e != nil || n == nil {
+		t.Fatal(e)
+	}
+	if e = m.finishTrial(n.ID, true); e != nil {
+		t.Fatal(e)
+	}
+	b, e := os.ReadFile(m.path("/etc/apt/apt.conf.d/90zslm-nas-proxy"))
+	if e != nil || !strings.Contains(string(b), netcfg.APTBrokerURL) || strings.Contains(string(b), "pkg") || strings.Contains(string(b), "private-password") {
+		t.Fatal("apt dedicated route missing or exposed")
+	}
+	b, e = os.ReadFile(m.path("/etc/environment.d/90-zslm-nas-proxy.conf"))
+	if e != nil || len(b) != 0 {
+		t.Fatal("custom route became global")
+	}
+	cfg.Network, _ = cfg.Network.Redacted()
+	if e = m.configure(cfg, true); e != nil {
+		t.Fatal(e)
+	}
+	state, e := m.settings()
+	if e != nil || state.Network.Routes[netcfg.APT].Password != "private-password" {
+		t.Fatal("lost saved password")
+	}
+	cfg.Network.Hosts = map[string][]string{"pkg.test": {"192.0.2.1"}}
+	if e = m.configure(cfg, true); e == nil {
+		t.Fatal("credential moved after bootstrap changed")
+	}
+	cfg.Network.Hosts = nil
+	r := cfg.Network.Routes[netcfg.APT]
+	r.Proxy = "socks5://another.test:1080"
+	cfg.Network.Routes[netcfg.APT] = r
+	if e = m.configure(cfg, true); e == nil {
+		t.Fatal("credential followed proxy")
+	}
+}

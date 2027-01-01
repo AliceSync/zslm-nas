@@ -62,6 +62,14 @@ func harness(t *testing.T) *testMachine {
 			if !slices.Contains(args, "Dir::Etc::sourcelist="+source) || !slices.Contains(args, "Dir::Etc::sourceparts=-") {
 				t.Fatal("foreign cache")
 			}
+			if idx := slices.Index(args, "show"); idx >= 0 {
+				var sizes strings.Builder
+				for _, spec := range args[idx+1:] {
+					name, version, _ := strings.Cut(spec, "=")
+					sizes.WriteString("Package: " + name + "\nVersion: " + version + "\nInstalled-Size: 42\n\n")
+				}
+				return sizes.String(), nil
+			}
 			return m.policy, nil
 		case aptGet:
 			if !slices.Contains(args, "--no-remove") || !slices.Contains(args, "Dir::Etc::sourcelist="+source) || !slices.Contains(args, "Acquire::https::Verify-Peer=true") {

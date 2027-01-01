@@ -51,7 +51,7 @@ func TestFolderOwnerPreviewAndAtomicRules(t *testing.T) {
 	if !s.store.Snapshot().Can("writer", p, model.Write) || s.store.Snapshot().Can("writer", p, model.Delete) {
 		t.Fatal("owner rights escaped deny")
 	}
-	if s.store.Snapshot().Can("writer", "/local/reader", model.Browse) {
+	if s.store.Snapshot().Can("writer", "/local/user/reader", model.Browse) {
 		t.Fatal("private boundary bypass")
 	}
 	if !strings.Contains(string(b.call(200, "GET", "/api/stat?view=admin&path="+p, nil)), `"owner":"writer"`) {
@@ -69,7 +69,7 @@ func TestFolderOwnerPreviewAndAtomicRules(t *testing.T) {
 	b.call(409, "POST", route, req)
 	fresh := parse(t, b.call(200, "GET", read, nil))
 	req["etag"] = fresh["etag"]
-	req["rules"] = []model.Rule{{Subject: "*", Path: "/local/reader", Allow: model.All}}
+	req["rules"] = []model.Rule{{Subject: "*", Path: "/local/user/reader", Allow: model.All}}
 	b.call(400, "POST", route, req)
 	req["rules"] = []model.Rule{{Subject: "*", Allow: model.Read}, {Subject: "*", Allow: model.Write}}
 	b.call(400, "POST", route, req)
@@ -86,8 +86,8 @@ func TestFolderOwnerPreviewAndAtomicRules(t *testing.T) {
 		t.Fatal("removed rules still pin folder")
 	}
 	m.call(200, "GET", "/api/content?path="+p+"/a", nil)
-	home := parse(t, b.call(200, "GET", route+"?path=/local/reader", nil))
-	req["path"], req["revision"], req["etag"] = "/local/reader", home["revision"], home["etag"]
+	home := parse(t, b.call(200, "GET", route+"?path=/local/user/reader", nil))
+	req["path"], req["revision"], req["etag"] = "/local/user/reader", home["revision"], home["etag"]
 	req["policy"] = model.FolderPolicy{Owner: "writer"}
 	b.call(400, "POST", route, req)
 }

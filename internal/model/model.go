@@ -47,7 +47,10 @@ type Rule struct {
 }
 
 type State struct {
+	Instances   map[string]Instance     `json:"instances,omitempty"`
 	Shares      []Share                 `json:"shares,omitempty"`
+	PoolIDs     map[string]string       `json:"poolIds,omitempty"`
+	PoolUsers   map[string][]string     `json:"poolUsers,omitempty"`
 	HomePool    string                  `json:"homePool,omitempty"`
 	SystemName  string                  `json:"systemName,omitempty"`
 	SFTPEnabled bool                    `json:"sftpEnabled,omitempty"`
@@ -63,9 +66,11 @@ type State struct {
 }
 
 type Store struct {
-	file  string
-	mu    sync.Mutex
-	state atomic.Pointer[State]
+	missingPreference bool
+	file              string
+	mu                sync.Mutex
+	state             atomic.Pointer[State]
+	changed           chan struct{}
 }
 
 func Open(file string) (*Store, error) {
@@ -94,6 +99,14 @@ func Open(file string) (*Store, error) {
 	}
 	if enrolled && len(data.Users) == 0 {
 		return nil, errState
+	}
+	// A preferred destination is not an authority. Losing its registration
+	// must not disable login or silently claim a folder from an imported disk.
+	if data.HomePool != "" && Name(data.HomePool) {
+		if _, ok := data.PoolUsers[data.HomePool]; !ok {
+			data.HomePool = ""
+			s.missingPreference = true
+		}
 	}
 	if err := data.Validate(); err != nil {
 		return nil, err
@@ -136,7 +149,25 @@ func (s *Store) markEnrolled() error {
 	return err
 }
 
+func (s *Store) MissingPreference() bool { return s.missingPreference }
+
 func (s *Store) Snapshot() *State { return s.state.Load() }
+
+// Changed is closed on the first committed policy change after this snapshot.
+// A caller which raced an update receives an already-closed channel.
+func (s *Store) Changed(snapshot *State) <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Snapshot() != snapshot {
+		stale := make(chan struct{})
+		close(stale)
+		return stale
+	}
+	if s.changed == nil {
+		s.changed = make(chan struct{})
+	}
+	return s.changed
+}
 
 func (s *Store) Update(update func(*State) error) error {
 	s.mu.Lock()
@@ -151,6 +182,12 @@ func (s *Store) Update(update func(*State) error) error {
 	}
 	if err = update(&next); err != nil {
 		return err
+	}
+	for id, g := range next.Instances {
+		a, ok := next.Users[g.User]
+		if !ok || g.App == TaskService && a.Role != "admin" {
+			delete(next.Instances, id)
+		}
 	}
 	if err = next.reconcileTools(s.Snapshot()); err != nil {
 		return err
@@ -171,6 +208,10 @@ func (s *Store) Update(update func(*State) error) error {
 		return err
 	}
 	s.state.Store(&next)
+	if s.changed != nil {
+		close(s.changed)
+		s.changed = nil
+	}
 	return nil
 }
 
@@ -266,6 +307,9 @@ func (s *State) Validate() error {
 	if e := ValidateShares(s.Shares); e != nil {
 		return e
 	}
+	if err := s.validateHomes(); err != nil {
+		return err
+	}
 	if s.HomePool != "" && !Name(s.HomePool) {
 		return errors.New("默认存储池名称无效")
 	}
@@ -294,7 +338,7 @@ func (s *State) Validate() error {
 			}
 			keys[v.Hash] = true
 		}
-		if u.Quota < 0 || u.Quota > MaxQuota || u.Quota > 0 && s.HomePool == "" {
+		if u.Quota < 0 || u.Quota > MaxQuota {
 			return errors.New("个人目录容量上限无效")
 		}
 		if !Name(k) || (u.Role != "admin" && u.Role != "member") || !validAccount(u) {
@@ -340,6 +384,9 @@ func (s *State) Validate() error {
 	if e := s.validateMedia(); e != nil {
 		return e
 	}
+	if err := s.validateInstances(); err != nil {
+		return err
+	}
 	return s.validateApps()
 }
 
@@ -361,6 +408,9 @@ func (s *State) Rights(who, p string) Access { return s.resolve(who, p, nil) }
 func (s *State) resolve(who, p string, why *Decision) Access {
 	if !Clean(p) {
 		return 0
+	}
+	if id, ok := strings.CutPrefix(who, "app:"); ok {
+		return s.instanceRights(id, p)
 	}
 	if id, shared := strings.CutPrefix(who, "export:"); shared {
 		return s.exportRights(id, p)
@@ -391,15 +441,10 @@ func (s *State) resolve(who, p string, why *Decision) Access {
 	if p == "/" {
 		allow = Browse
 	}
-	if home := s.Home(who); home != "" {
-		if p == path.Dir(home) {
-			allow |= Browse
-		}
-		if Under(home, p) {
-			allow = All
-			if why != nil {
-				why.Scope = "home"
-			}
+	if grant := s.homeAccess(who, p); grant != 0 {
+		allow |= grant
+		if why != nil && grant == All {
+			why.Scope = "home"
 		}
 	}
 	folder := s.Folder(p)
@@ -426,6 +471,9 @@ func (s *State) resolve(who, p string, why *Decision) Access {
 		why.Granted = allow
 		why.Denied = deny
 	}
+	if s.ManagedPath(p) && (path.Dir(p) == "/" || p == "/"+strings.Split(p, "/")[1]+"/user") {
+		allow &= Browse | Read
+	}
 	return allow &^ deny
 }
 
@@ -440,6 +488,9 @@ func (s *State) Can(who, p string, need Access) bool {
 			return false
 		}
 		root = g.Root
+	}
+	if strings.HasPrefix(who, "app:") {
+		return true
 	}
 	if strings.HasPrefix(who, "tool:") {
 		// toolRights already checks scope and every parent up to /
@@ -457,7 +508,18 @@ func (s *State) Can(who, p string, need Access) bool {
 }
 
 // Block namespace changes that would strand rules or redirect a grant.
-func (s *State) Pinned(p string) bool {
+func (s *State) Pinned(p string) bool { return s.ManagedPath(p) || s.Referenced(p) }
+
+func (s *State) Referenced(p string) bool {
+	for _, g := range s.Instances {
+		if g.Enabled {
+			for _, d := range g.Directories {
+				if Under(p, d.Path) {
+					return true
+				}
+			}
+		}
+	}
 	for dir := range s.Folders {
 		if Under(p, dir) {
 			return true
@@ -466,7 +528,7 @@ func (s *State) Pinned(p string) bool {
 	if s.ShareUnder(p) {
 		return true
 	}
-	if s.HomePool != "" && (p == "/" || p == "/"+s.HomePool || s.Home(path.Base(p)) == p) {
+	if p == "/" {
 		return true
 	}
 	if s.Media != nil && Under(p, s.Media.Root) {

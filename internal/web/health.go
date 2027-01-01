@@ -142,8 +142,8 @@ func assess(h host.Reply, offline bool, visible []vault.Entry, plugins []plugin.
 			add("orange", "卷 "+v.Name+" 剩余空间较少", "可用容量不超过 10%。请提前规划空间。", "files")
 		}
 	}
-	if !online["local"] {
-		add("red", "本地存储不可用", "请检查本地数据目录权限、主机代理与卷身份。", "storage")
+	if len(visible) == 0 && !offline && len(h.Volumes) == 0 {
+		add("blue", "尚未创建存储池", "在存储管理中创建或导入存储池后即可使用个人文件。", "storage")
 	}
 	if offline {
 		add("red", "无法读取存储状态", "请确认主机代理正在运行并检查服务日志。", "storage")

@@ -12,6 +12,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/AliceSync/zslm-nas/internal/local"
@@ -116,6 +117,13 @@ func (p *provider) call(ctx context.Context, v Request) (Response, error) {
 	if _, e := v.Route(); e != nil {
 		return Response{}, e
 	}
+	if v.Method == "PUT" && v.Path == "/api/settings" {
+		b, err := managedSettings([]byte(v.Body))
+		if err != nil {
+			return Response{}, err
+		}
+		v.Body = string(b)
+	}
 	req, e := http.NewRequestWithContext(ctx, v.Method, "http://"+p.addr+v.Path, strings.NewReader(v.Body))
 	if e != nil || req.Host != p.addr {
 		return Response{}, ErrRequest
@@ -159,6 +167,13 @@ func (p *provider) handler(uid int, bundle []byte) http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
+		case "/usage":
+			var f syscall.Statfs_t
+			if syscall.Statfs(taskRoot, &f) != nil || f.Bsize <= 0 || f.Bavail > f.Blocks || f.Blocks > uint64(Quota)/uint64(f.Bsize) {
+				w.WriteHeader(503)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(Usage{(f.Blocks - f.Bavail) * uint64(f.Bsize), f.Blocks * uint64(f.Bsize)})
 		case "/bundle":
 			w.Write(bundle)
 		case "/request":

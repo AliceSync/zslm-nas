@@ -84,7 +84,7 @@ export async function checkWebsite(root,{send,js,click,until,resize,has}){
     await layout()
     const choices=await js('return Array.from(document.querySelectorAll(".showcase [data-img]"),b=>b.dataset.img)')
     assert.equal(new Set(choices).size,choices.length)
-    for(const item of ['storage','storage-tools','autotask','autotask-night','addon-install','night','shortcuts','trash','web-ssh','network','ups','directory-access','transfers','firewall','progress','hardware','linux-guest','cloud-remote','cloud-network'])assert(choices.includes(item))
+    for(const item of ['storage','storage-tools','shop','addon-catalog','docker','file-jobs','memory','updates','routes','autotask','autotask-night','addon-install','night','shortcuts','trash','web-ssh','network','ups','directory-access','transfers','firewall','progress','hardware','linux-guest','cloud-remote','cloud-network'])assert(choices.includes(item))
     for(const item of choices)await gallery(item)
     await resize(320,900,true)
     await gallery('directory-access')

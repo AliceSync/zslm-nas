@@ -21,7 +21,7 @@ gofmt -l cmd internal examples gnapp cloud tools/lab
 RACE=1 ./scripts/check.sh
 ```
 
-默认构建排除暂停的应用中心和下载中心。离线脚本检查 NAS 的 Go 依赖图，禁止引入 `internal/market`、`internal/appsvc` 和 `internal/transfer`。如需单独运行原型测试，在加载 `scripts/offline.sh` 后使用 `go test -tags nasprototype ./internal/web`。`scripts/check.sh` 已覆盖这两种配置。
+默认程序使用 GNAPP/2，排除旧 GNAPP/1 和下载中心原型。离线脚本检查 NAS 的 Go 依赖图，禁止引入 `internal/market`、`internal/appsvc` 和 `internal/transfer`。如需单独运行原型测试，在加载 `scripts/offline.sh` 后使用 `go test -tags nasprototype ./internal/web`。`scripts/check.sh` 已覆盖这两种配置。
 
 额外的中继弱网测试约需 60 秒。它让本机代理单向停止回包，检查心跳超时、访客断开和重新连接。可选的 ARM64 测试需要本机已有经核验的 `qemu-aarch64`。
 
@@ -43,7 +43,7 @@ chromedriver --port=9515 --allowed-ips=127.0.0.1
 BROWSER_BINARY=/usr/bin/chromium DRIVER_PORT=9515 DESKTOP=1 ./scripts/check.sh
 ```
 
-`tests/desktop.mjs` 启动独立的演示子进程，`tests/relay.mjs` 通过 `tools/lab/relay` 验证中继面板、设备审批、网络试用和远程登录。两者只连接回环环境。按需将 `DESKTOP_SHOTS`、`RELAY_SHOTS` 和 `SITE_SHOTS` 设为不同的空目录，分别保存演示桌面、中继和官网截图。官网分别拍摄 1280 与 390 像素布局，使用空的发行列表。更新前检查画面不含密钥、密码或 Token。测试不接受任意 NAS 地址。不得把测试指向真实部署。浏览器测试与虚拟机验收的分工见[验证记录](docs/VALIDATION.md)。
+可设置 `DESKTOP_CAPTURE=routes,memory` 等逗号分隔的名称只保存指定截图。`tests/desktop.mjs` 启动独立的演示子进程，`tests/relay.mjs` 通过 `tools/lab/relay` 验证中继面板、设备审批、网络试用和远程登录。两者只连接回环环境。按需将 `DESKTOP_SHOTS`、`RELAY_SHOTS` 和 `SITE_SHOTS` 设为不同的空目录，分别保存演示桌面、中继和官网截图。官网分别拍摄 1280 与 390 像素布局，使用空的发行列表。更新前检查画面不含密钥、密码或 Token。测试不接受任意 NAS 地址。不得把测试指向真实部署。浏览器测试与虚拟机验收的分工见[验证记录](docs/VALIDATION.md)。
 
 ## 代码入口
 
@@ -57,11 +57,12 @@ BROWSER_BINARY=/usr/bin/chromium DRIVER_PORT=9515 DESKTOP=1 ./scripts/check.sh
 | `cloud/server`、`cloud/link`、`cloud/protocol` | 自建中继、NAS 客户端、授权协议与证书策略 |
 | `cloud/scripts`、`cloud/packaging` | 独立中继构建、发布、安装与卸载 |
 | `internal/appliance`、`internal/netcfg` | 受管系统账户、补丁、驱动、网络和电源 |
-| `internal/ups`、`internal/host` | NUT 采样、USB 驱动、关机策略、网卡试用、入站防火墙 |
+| `internal/ups`、`internal/host` | NUT 采样、USB 驱动、关机策略、网卡试用、双向防火墙 |
 | `internal/notify`、`internal/ports` | 个人收件箱与投递、HTTPS 端口试用与回滚 |
 | `internal/sharing`、`internal/sftp` | 局域网服务配置、独立凭据、设备网关 |
 | `internal/media` | DLNA 发现、内容目录和只读传输 |
-| `gnapp`、`cmd/gnapp`、`examples/wordcount` | [暂停的扩展原型](docs/APPLICATIONS.md)、签名工具与示例 |
+| `gnapp/v2`、`cmd/gnapp`、`internal/shop`、`examples/notebook` | [GNAPP/2](docs/APPLICATIONS.md) 签名、目录、隔离执行与示例 |
+| `internal/docker`、`internal/addon` | 受管容器、拉取、附加组件和授权模型 |
 | `internal/market`、`internal/appsvc` | 暂停的扩展开发包，保留离线测试 |
 | `internal/plugin`、`internal/transfer`、`internal/console` | 存储工具、暂停的下载原型、SSH 和图形会话 |
 | `cmd/installer`、`installer` | 图形向导、磁盘选择、网络、只读引导环境 |

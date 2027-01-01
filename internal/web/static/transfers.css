@@ -20,3 +20,27 @@
  .transfer-center .file-event>.badge{grid-column:2;grid-row:1/3}
  .transfer-center .file-event>small{grid-column:1}
 }
+
+#popup.sync-popup{width:min(392px,calc(100vw - 16px));padding:17px 18px;max-height:min(76dvh,620px);overflow:auto}
+.sync-popup>progress{width:100%;margin:14px 0 3px}
+.sync-popup .sync-summary{margin:10px 0}
+.sync-popup .sync-summary>.line{padding:10px 0;min-width:0;border-top:1px solid var(--line);gap:10px}
+.sync-popup .sync-summary .stack-info{min-width:0;flex:1}
+.sync-popup footer{display:flex;justify-content:flex-end}
+.sync-popup .sync-summary b{font-size:13px}
+.sync-host{min-height:0;overflow:auto}
+.sync-host .page.transfer-center{height:auto;overflow:visible}
+.file-tabs .file-new-window{margin-left:auto}
+.file-tabs button{white-space:nowrap}
+.file-tabs{overflow-x:auto;scrollbar-width:none}
+.file-pool-label{color:var(--blue);font-size:11px}
+.file-tools .selected-tools:empty{display:none}
+@media(max-width:600px){.file-space .file-tabs{gap:10px;padding:0 8px}.file-tabs button{font-size:12px;gap:4px}.file-tools{overflow-x:auto}}
+
+.job-live progress{width:100%}
+.archive-list{max-height:min(28dvh,280px);overflow:auto;padding:6px 12px}
+.archive-list label{padding:7px 2px;cursor:pointer}
+.archive-list .grow,.digest-result{overflow-wrap:anywhere;white-space:pre-wrap}
+.archive-list label+label{border-top:1px solid var(--line)}
+.sync-summary .line .grow{min-width:0}
+.selected-tools{overflow-x:auto}

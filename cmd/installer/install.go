@@ -103,6 +103,10 @@ func bootConfig(root, system, efi string) error {
 }
 
 func (d disk) partition() error {
+	layout, e := d.table()
+	if e != nil {
+		return e
+	}
 	if err := d.check(d.path(), true); err != nil {
 		return err
 	}
@@ -205,6 +209,19 @@ func (d disk) populate(n network, stage func(int)) (result error) {
 	if err = bootConfig(target, sysID, efiID); err != nil {
 		return err
 	}
+	if d.systemGiB > 0 {
+		if err = d.check(d.part(4), true); err != nil {
+			return err
+		}
+		b, e := run(10*time.Second, "", "lsblk", "-dnro", "PARTUUID", d.part(4))
+		id := strings.TrimSpace(string(b))
+		if e != nil || !regexp.MustCompile("^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$").MatchString(id) {
+			return errors.New("数据分区标识核验失败")
+		}
+		if err = os.WriteFile(target+"/etc/zslm-nas/data-partition", []byte(id+"\n"), 0600); err != nil {
+			return err
+		}
+	}
 	if err = n.write(target); err != nil {
 		return err
 	}
@@ -281,5 +298,36 @@ func install(d disk, typed string, n network, stage func(int)) error {
 		return err
 	}
 	syscall.Sync()
+	unlockSourceTray(source)
 	return nil
+}
+
+// The ISO and its read-only SquashFS are still mounted when the success
+// page appears. Allow a normal eject on the original optical drive only.
+// PID 1, this program and all assets needed from now on are in RAM.
+func unlockSourceTray(source string) {
+	const cdromLockDoor = 0x5329 // linux/cdrom.h, argument 0 unlocks
+	if !majorMinor.MatchString(source) || read("/sys/dev/block/"+source+"/device/type") != "5" {
+		return
+	}
+	devices, _ := os.ReadDir("/dev")
+	for _, d := range devices {
+		if !strings.HasPrefix(d.Name(), "sr") || d.Type()&os.ModeDevice == 0 || d.Type()&os.ModeCharDevice != 0 {
+			continue
+		}
+		path := "/dev/" + d.Name()
+		var st syscall.Stat_t
+		if syscall.Lstat(path, &st) != nil || number(st.Rdev) != source {
+			continue
+		}
+		f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			return
+		}
+		defer f.Close()
+		if syscall.Fstat(int(f.Fd()), &st) == nil && st.Mode&syscall.S_IFMT == syscall.S_IFBLK && number(st.Rdev) == source {
+			_, _, _ = syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), cdromLockDoor, 0)
+		}
+		return
+	}
 }

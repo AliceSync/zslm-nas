@@ -93,6 +93,9 @@
 .relay-banner p{max-width:76%;font-size:13px;overflow-wrap:anywhere}
 .net-row{display:grid;grid-template-columns:minmax(85px,auto) minmax(0,1fr) auto;align-items:center;gap:12px;font-size:13px}
 .net-row strong{justify-self:end;text-align:right}
+.route-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px;font-size:13px}
+.route-row .stack-info,.route-row small{overflow-wrap:anywhere;white-space:normal;min-width:0}
+@media(min-width:830px){.route-row .stack-info{display:grid;grid-template-columns:minmax(150px,1fr) minmax(90px,1.35fr);align-items:center}}
 .os-pane:has(.relay-banner) .net-row:has(.tool) strong{font:13px/1.4 ui-monospace,monospace;word-break:break-all}
 .os-pane:has(.relay-banner) .identity summary{color:var(--blue2);font-weight:600;font-size:14px;cursor:pointer}
 .os-pane:has(.relay-banner) .identity[open] summary{margin-bottom:14px}
@@ -173,3 +176,8 @@
 .tool-tabs{display:flex;flex-wrap:wrap;align-self:stretch}
 .tool-tabs button{flex:1 0 auto}
 .plugin-card .net-row strong,.plugin-card details p{overflow-wrap:anywhere;min-width:0}
+.tool-roots{display:flex;flex-wrap:wrap;gap:6px;min-width:0;max-height:150px;overflow:auto;padding:2px}
+.tool-roots button{display:flex;align-items:center;gap:6px;padding:5px 8px;max-width:100%;border:1px solid var(--tint-border);background:var(--soft);border-radius:8px;text-align:left}
+.tool-roots button .glyph{flex:none;color:var(--blue)}
+.tool-roots button:hover,.tool-roots button:focus-visible{color:var(--blue);border-color:currentColor}
+.tool-roots bdi{min-width:0;overflow-wrap:anywhere;white-space:normal}

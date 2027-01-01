@@ -1,4 +1,4 @@
-import {prompts,$,demo,api,hostInfo,hostAction,tile,esc,action,tool,badge,pill,hint,empty,field,check,pre,bytes,date,openApp,notice,attempt,localDownload} from './core.js'
+import {prompts,$,demo,api,hostInfo,hostAction,tile,icon,esc,action,tool,badge,pill,hint,empty,field,check,pre,bytes,date,openApp,notice,attempt,localDownload} from './core.js'
 import {sync} from './overview.js'
 const {dialog,view}=prompts('plugins')
 export {storage} from './storage.js'
@@ -7,7 +7,7 @@ const pair=arr=>`<div class="metric-pair">${arr.map(([k,v])=>`<div><small>${esc(
 const title=(name,desc,buttons='')=>`<div class="section-title"><div><h2>${esc(name)}</h2><small>${esc(desc)}</small></div><div class="toolbar">${buttons}</div></div>`
 const warningDemo=text=>demo()?hint(text||'本机演示使用模拟状态，操作不会改变真实系统。'):''
 
-const serviceNames={'ssh.service':'SSH 远程登录','cron.service':'定时任务','libvirtd.service':'虚拟机管理','smartmontools.service':'SMART 硬盘监测','systemd-timesyncd.service':'系统时间同步'}
+const serviceNames={'docker.service':'Docker 容器引擎','ssh.service':'SSH 远程登录','cron.service':'定时任务','libvirtd.service':'虚拟机管理','smartmontools.service':'SMART 硬盘监测','systemd-timesyncd.service':'系统时间同步'}
 const verbs={start:'启动',stop:'停止',enable:'开机启动',disable:'取消自启',restart:'重启',shutdown:'关机',reboot:'重启',destroy:'强制关机',eject:'弹出镜像',delete:'删除'}
 export async function services(w){
  const {dialog,view}=w
@@ -107,12 +107,13 @@ export async function plugins(w,params={}){
    (canRun||p.interval?action('扫描计划','schedule','clock','compact'):'')+
    (pending||!(r||p.interval||p.error&&p.status==='error')?'':tool('trash','清除本工具的个人记录','clear'))
   w.html(`<div class="page storage-tools">
-    ${title('存储工具','仅处理个人目录内可浏览且可读取的文件。报告和扫描计划仅本人可用。')}
+    ${title('存储工具','自动识别各池个人目录和归属本人的目录。只扫描本人能浏览和读取的文件。')}
     ${appTabs(list,p.id)}
     <article class="card stack plugin-card" data-id="${p.id}">
      <div class="space-between wrap"><div class="line">${tile('plugins',40)}<div class="stack-info"><h3>${name}</h3><small>${desc}</small></div></div>
      ${pill(health[p.status],p.status==='error'?'red':pending?'orange':canRun?'green':'gray')}</div>
-     <div class="net-row"><span>个人目录</span>${p.home?`<button class="link selectable" data-act="home">${esc(p.home)}</button>`:'未配置'}</div>
+     <div class="net-row"><span>自有目录</span><div class="tool-roots">${(p.homes||[]).map(path=>
+      `<button data-act="home" data-path="${esc(path)}" title="打开 ${esc(path)}">${icon('folder',15)}<bdi>${esc(path)}</bdi></button>`).join('')||'暂无可扫描的目录'}</div></div>
      <div class="net-row"><span>扫描计划</span><b>${schedule}${p.next?' · '+date(p.next):''}</b></div>
      ${p.error?hint(p.error,'warning'):''}
      ${r?pair([['文件',r.count],['总大小',bytes(r.bytes)],[r.alerts&&!r.accepted?'需关注':'未处理',r.accepted?0:r.alerts]])+
@@ -140,7 +141,7 @@ export async function plugins(w,params={}){
   if(act==='toolTab'){focused=b.dataset.tool;draw();return}
   const p=list.find(v=>v.id===focused)
   if(!p)return
-  if(act==='home')return openApp('files',{path:p.home})
+  if(act==='home')return openApp('files',{path:b.dataset.path})
   if(act==='report')return report(p.id,load)
   busy=true
   try{

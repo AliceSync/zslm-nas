@@ -32,7 +32,7 @@ func TestLogScopeAndFailureLink(t *testing.T) {
 	}
 	s.audit.system("maintain", "更新失败", "dpkg error 123", job, false)
 	s.audit.system("test", "检查连接", "password = should-be-hidden", "", false)
-	s.audit.write(Event{User: "reader", Source: "localhost", Action: "移动", Target: "/local/reader", Detail: "admin detail"})
+	s.audit.write(Event{User: "reader", Source: "localhost", Action: "移动", Target: "/local/user/reader", Detail: "admin detail"})
 	s.audit.record("tester", "local", "主机 · vm", "private-guest", true)
 	for _, path := range []string{"/api/logs?view=system", "/api/logs?view=sources", "/api/host?op=logs&name=ssh.service", "/api/system?view=history"} {
 		reader.call(403, "GET", path, nil)

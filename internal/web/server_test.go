@@ -223,7 +223,7 @@ func TestPolicyAndRevocation(t *testing.T) {
 	if home := parse(t, member.call(200, "GET", "/api/files?path=/local", nil)); len(home["items"].([]any)) != 1 {
 		t.Error("default home isolation", home)
 	}
-	member.call(403, "GET", "/api/files?path=/local/tester", nil)
+	member.call(403, "GET", "/api/files?path=/local/user/tester", nil)
 	member.call(403, "GET", "/api/host?op=inventory", nil)
 	member.call(403, "GET", "/api/host?op=vm-network", nil)
 	member.call(403, "GET", "/api/host?op=vm-networks", nil)
@@ -238,12 +238,12 @@ func TestPolicyAndRevocation(t *testing.T) {
 	member.call(403, "GET", "/api/policy", nil)
 	member.call(403, "GET", "/api/application-directories?path=/local&user=tester", nil)
 	rows := member.call(200, "GET", "/api/plugins", nil)
-	if !bytes.Contains(rows, []byte("/local/reader")) || bytes.Contains(rows, []byte("/local/tester")) {
+	if !bytes.Contains(rows, []byte("/local/user/reader")) || bytes.Contains(rows, []byte("/local/user/tester")) {
 		t.Fatal("incorrect storage tool home")
 	}
 	member.call(404, "GET", "/api/report?id=index", nil)
 	member.call(400, "POST", "/api/plugins", map[string]any{"id": "index", "action": "save"})
-	member.call(400, "POST", "/api/plugins", map[string]any{"id": "index", "action": "run", "grant": map[string]string{"source": "/local/tester"}})
+	member.call(400, "POST", "/api/plugins", map[string]any{"id": "index", "action": "run", "grant": map[string]string{"source": "/local/user/tester"}})
 	admin.call(404, "GET", "/api/access?user=plugin:dedup&path=/local", nil)
 	admin.call(404, "GET", "/api/application-directories?user=tester&path=/local", nil)
 	admin.call(400, "POST", "/api/policy", map[string]any{"revision": s.store.Snapshot().Revision, "action": "rule", "rule": model.Rule{Path: "/local", Subject: "plugin:dedup", Allow: model.All}})
@@ -318,7 +318,7 @@ func TestHealthOfStaticDemo(t *testing.T) {
 
 func TestStaleWebAndDAVConditions(t *testing.T) {
 	_, _, b := fixture(t, true)
-	const p = "/local/tester/doc.txt"
+	const p = "/local/user/tester/doc.txt"
 	b.call(200, "PUT", "/api/files?path="+p, "old")
 	meta := parse(t, b.call(200, "GET", "/api/stat?path="+p, nil))
 	tag := meta["etag"].(string)
@@ -327,7 +327,7 @@ func TestStaleWebAndDAVConditions(t *testing.T) {
 	for _, op := range []string{"move", "trash", "copy", "sha256"} {
 		b.call(409, "POST", "/api/files", map[string]string{"action": op, "path": p, "to": "/local/new", "etag": tag})
 	}
-	b.dav, _ = addDAV(t, b, "tester", "/local/tester", "write")
+	b.dav, _ = addDAV(t, b, "tester", "/local/user/tester", "write")
 	b.davLogin = "zs_tester"
 	const dp = "/dav/tester/doc.txt"
 	newTag := parse(t, b.call(200, "GET", "/api/stat?path="+p, nil))["etag"].(string)

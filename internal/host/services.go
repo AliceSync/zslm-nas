@@ -11,7 +11,7 @@ import (
 	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
-var services = []string{"ssh.service", "cron.service", "smartmontools.service", "systemd-timesyncd.service", "libvirtd.service"}
+var services = []string{"ssh.service", "cron.service", "smartmontools.service", "systemd-timesyncd.service", "libvirtd.service", "docker.service"}
 
 // Log visibility does not grant service control. The client selects
 // exactly one known unit, never a pattern, journal path or arbitrary flag.
@@ -20,7 +20,7 @@ var logUnits = []string{
 	"zslm-nas-maintain@manual.service", "zslm-nas-maintain@daily.service",
 	"zslm-nas-display.service", "zslm-nas-hostkeys.service",
 	"zslm-nas-plugin@index.service", "zslm-nas-plugin@dedup.service", "zslm-nas-plugin@verify.service",
-	"zslm-nas-autotask.service", "zslm-nas-net.service", "zslm-nas-link.service", "zslm-nas-ups.service",
+	"zslm-nas-pull.service", "zslm-nas-autotask.service", "zslm-nas-net.service", "zslm-nas-link.service", "zslm-nas-ups.service",
 	"zslm-nas-sftp.service", "zslm-nas-smb.service", "zslm-nas-ftp.service", "zslm-nas-nfs.service",
 	"systemd-networkd.service", "systemd-modules-load.service", "systemd-udevd.service",
 	"zfs-load-module.service", "mdmonitor.service",

@@ -154,6 +154,9 @@ func Handler(api API, uid int) http.Handler {
 		var result Reply
 		var err error
 		switch r.URL.Path {
+		case "/shop":
+			serveStore(w, r, api)
+			return
 		case "/command":
 			var v Request
 			if err = secure.Decode(http.MaxBytesReader(w, r.Body, (1<<20)+4096), &v); err == nil {

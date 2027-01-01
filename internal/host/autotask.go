@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/AliceSync/zslm-nas/internal/addon"
+	"github.com/AliceSync/zslm-nas/internal/appliance"
 	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
@@ -49,6 +50,7 @@ func (m *Machine) taskStatus(ctx context.Context) (addon.Status, error) {
 	}
 	if f, e := os.Lstat(filepath.Join(dir, taskData)); e == nil {
 		st.Data = true
+		st.Allocated = f.Sys().(*syscall.Stat_t).Blocks * 512
 		dataID = fmt.Sprintf("%x/%x", f.Sys().(*syscall.Stat_t).Dev, f.Sys().(*syscall.Stat_t).Ino)
 		if !f.Mode().IsRegular() || f.Size() != addon.Quota || f.Mode().Perm() != 0600 || int(f.Sys().(*syscall.Stat_t).Uid) != os.Geteuid() || f.Sys().(*syscall.Stat_t).Nlink != 1 {
 			st.StorageError = true
@@ -82,7 +84,14 @@ func (m *Machine) taskStatus(ctx context.Context) (addon.Status, error) {
 	if active == "failed" && st.Warning == "" {
 		st.Warning = "服务启动失败，请查看日志中心的 AutoTask 服务日志"
 	}
-	st.Token = secure.Digest(fmt.Sprintf("%s/%s/%s/%s/%t/%t/%s", fileID, dataID, st.Version, active, st.Enabled, st.Data, st.Warning))
+	st.Inactive = active == "inactive" || active == "failed"
+	checkpoint, identity, problem := checkTaskSlot(m.restorePoint())
+	if problem == nil {
+		st.Checkpoint = checkpoint
+	} else if !os.IsNotExist(problem) && st.Warning == "" {
+		st.Warning = "组件还原点异常，原数据未改动"
+	}
+	st.Token = secure.Digest(fmt.Sprintf("%s/%s/%s/%s/%t/%t/%s/%s", fileID, dataID, st.Version, active, st.Enabled, st.Data, st.Warning, identity))
 	return st, nil
 }
 func (m *Machine) taskUnit(ctx context.Context, op string) error {
@@ -108,10 +117,6 @@ func (m *Machine) taskStart(ctx context.Context) error {
 		_ = m.taskUnit(ctx, "stop")
 		return errors.New("AutoTask 服务未进入就绪状态，请查看服务日志")
 	}
-	if e := m.taskUnit(ctx, "enable"); e != nil {
-		_ = m.taskUnit(ctx, "stop")
-		return e
-	}
 	return nil
 }
 func (m *Machine) controlAutoTask(ctx context.Context, v Request) (addon.Status, error) {
@@ -136,7 +141,7 @@ func (m *Machine) controlAutoTask(ctx context.Context, v Request) (addon.Status,
 	if !secure.Same(v.Token, st.Token) {
 		return st, errTaskChanged
 	}
-	if !st.Installed && !st.Running && !st.Enabled {
+	if !st.Installed && !st.Running && !st.Enabled && v.Action != "purge" {
 		return st, os.ErrNotExist
 	}
 	// Once a state change begins, a disconnected browser must not cancel
@@ -149,8 +154,33 @@ func (m *Machine) controlAutoTask(ctx context.Context, v Request) (addon.Status,
 			return st, addon.ErrDigest
 		}
 		err = m.taskStart(tx)
+	case "snapshot", "rollback":
+		if !st.Inactive || st.Enabled || st.StorageError || st.Version == "" {
+			return st, errors.New("先停止组件并关闭自启，核对程序和数据盘后再操作")
+		}
+		allocation, e := appliance.LockAllocation(m.db)
+		if e != nil {
+			return st, e
+		}
+		defer allocation.Close()
+		if v.Action == "snapshot" {
+			err = m.checkpointTask(tx)
+		} else {
+			err = m.rollbackTask(tx)
+		}
+	case "purge":
+		if !st.Inactive || st.Installed || st.Enabled || st.StorageError || !st.Data {
+			return st, errors.New("请先卸载组件，并核对私有数据盘")
+		}
+		err = m.purgeTask()
+	case "enable", "disable":
+		if v.Action == "enable" && (st.Version == "" || st.StorageError || !st.Data) {
+			return st, addon.ErrDigest
+		}
+		err = m.taskUnit(tx, v.Action)
 	case "stop", "uninstall":
-		if err = m.taskUnit(tx, "stop"); err == nil {
+		err = m.taskUnit(tx, "stop")
+		if err == nil && v.Action == "uninstall" {
 			err = m.taskUnit(tx, "disable")
 		}
 		if err == nil && v.Action == "uninstall" {
@@ -202,22 +232,22 @@ func (m *Machine) createTaskDisk(ctx context.Context, owner string) error {
 	if err := syscall.Statfs(dir, &fs); err != nil {
 		return err
 	}
-	if fs.Bavail*uint64(fs.Bsize) < uint64(addon.Quota)+(1<<30) {
-		return errors.New("首次安装要求系统盘至少有 2 GiB 可用空间")
+	if fs.Bavail*uint64(fs.Bsize) < uint64(addon.Quota+addon.MaxBinary)+(4<<30) {
+		return errors.New("首次安装需 1 GiB 并为系统维护保留 4 GiB")
 	}
 	f, err := os.CreateTemp(dir, ".data-")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	if err = f.Truncate(addon.Quota); err != nil {
+	if err = syscall.Fallocate(int(f.Fd()), 0, 0, addon.Quota); err != nil {
 		f.Close()
 		return err
 	}
 	if err = f.Close(); err != nil {
 		return err
 	}
-	if _, err = m.r.run(ctx, 40*time.Second, nil, mkfs, "-q", "-F", "-m", "0", "-E", "root_owner="+owner, f.Name()); err != nil {
+	if _, err = m.r.run(ctx, 40*time.Second, nil, mkfs, "-q", "-F", "-m", "0", "-E", "nodiscard,root_owner="+owner, f.Name()); err != nil {
 		return errors.New("无法创建 AutoTask 专用数据盘")
 	}
 	if err = os.Link(f.Name(), filepath.Join(dir, taskData)); err != nil {
@@ -263,6 +293,20 @@ func (m *Machine) InstallAutoTask(ctx context.Context, version, token string, sr
 	}
 	if got, e := addon.Identify(payload); e != nil || got != v {
 		return empty, addon.ErrDigest
+	}
+	allocation, err := appliance.LockAllocation(m.db)
+	if err != nil {
+		return empty, err
+	}
+	defer allocation.Close()
+	if before.Data {
+		space, e := appliance.SystemVolume(m.db)
+		if e != nil {
+			return empty, e
+		}
+		if space.Available < int64(len(payload))+(4<<20) {
+			return empty, errors.New("系统盘空间不足，须保留维护空间")
+		}
 	}
 	owner, err := taskIDs()
 	if err != nil {
@@ -319,6 +363,9 @@ func (m *Machine) InstallAutoTask(ctx context.Context, version, token string, sr
 	}
 	if err == nil {
 		err = m.taskStart(tx)
+		if err == nil && (!before.Installed || before.Enabled) {
+			err = m.taskUnit(tx, "enable")
+		}
 	}
 	if err != nil {
 		failed := m.taskUnit(tx, "stop") != nil

@@ -1,9 +1,12 @@
 import {$,$$,state,admin,demo,api,esc,icon,tile,register,apps,openApp,attempt,notice,hideAll,closePopup,popup,menuItem,field,action,view,roleName,signOut} from './core.js'
 import {avatar,setAvatar} from './icons.js'
 import {dashboard,sync,showAlerts} from './overview.js'
-import {transferCenter} from './transfers.js'
+import {transferPopup} from './transfers.js'
+import {fileWindows} from './core.js'
 import {files,adminFiles} from './files.js'
 import {storage,services,plugins} from './system.js'
+import {shop} from './shop.js'
+import {docker} from './docker.js'
 import {virtual} from './virtual.js'
 import {loadPins,pins,pinTitle,pinDetails,pinGlyph,followPin,shortcutMenu} from './shortcuts.js'
 import {loadTheme} from './theme.js'
@@ -17,12 +20,14 @@ import {terminal,vncWindow} from './console.js'
 
 register('dashboard','系统概览',[820,608],dashboard)
 register('files','我的文件',[965,620],files)
-register('sync','同步状态',[752,610],transferCenter)
+register('sync','同步状态',[752,610],()=>openApp('sync'),false,{hidden:true})
 register('adminfiles','文件管理',[988,648],adminFiles,true)
 register('storage','存储管理',[950,720],storage,true)
 register('system','系统设置',[920,760],appliance,true)
 register('autotask','AutoTask',[1210,790],autoTaskWindow,true,{hidden:true})
 register('plugins','存储工具',[842,570],plugins)
+register('shop','应用商店',[930,688],shop)
+register('docker','Docker',[938,672],docker,true)
 register('vm','虚拟机',[935,782],virtual,true)
 register('terminal','Web SSH',[860,560],terminal,true)
 register('vnc','VNC',[1050,730],vncWindow,true,{hidden:true,glyph:'vm'})
@@ -47,7 +52,7 @@ function drawDock(){
  const gap=innerWidth<=1020?8:Math.min(17,Math.max(9,innerWidth/100))
  const slots=Math.max(2,Math.floor((innerWidth-64-2*gap)/(tileSize+gap))-1)
  const count=pins.dock.length>slots?slots-1:pins.dock.length
- const extraKeys=[...state.windows.keys()].filter(id=>!pins.dock.some(p=>p.app===id&&!p.path))
+ const extraKeys=[...new Set([...state.windows.values()].map(w=>w.id==='files'?'files':w.key))].filter(id=>!pins.dock.some(p=>p.app===id&&!p.path))
  overflow=pins.dock.slice(count)
  const extras=innerWidth<=760||overflow.length?[]:extraKeys.slice(Math.max(0,extraKeys.length-(slots-count)))
  const more=overflow.length?`<button class="app-link popup-trigger dock-more" data-do="overflow" aria-label="更多快捷方式">${icon('more',25)}<span class="tooltip">更多快捷方式</span></button>`:''
@@ -78,8 +83,8 @@ function clock(){
 }
 function windowMenu(anchor){
  const create=admin()?menuItem('new-terminal','terminal','新建 SSH 标签'):''
- const items=[...state.windows.keys()].map(id=>menuItem(id,id==='files'?'folder':get(id).glyph,get(id).title)).join('')
- popup(menuItem('home','home','显示桌面')+create+'<hr>'+items,anchor,id=>id==='new-terminal'?openApp('terminal',{newTab:true}):openApp(id))
+ const items=[...state.windows.keys()].map(id=>menuItem(id,get(id).id==='files'?'folder':get(id).glyph,get(id).title)).join('')
+ popup(menuItem('home','home','显示桌面')+menuItem('new-files','folder','新建文件窗口')+create+'<hr>'+items,anchor,id=>id==='new-terminal'?openApp('terminal',{newTab:true}):id==='new-files'?openApp('files'):id==='files'?openApp('files',{instance:true}):openApp(id))
 }
 function launcher(anchor){
  const node=$('#popup')
@@ -126,7 +131,7 @@ function desktop(){
    <button data-do="windows" class="popup-trigger window-top">窗口</button>
    ${state.me.remote?'<button data-do="about" class="demo-label">远程访问</button>':demo()?'<button data-do="about" class="demo-label">演示模式</button>':''}</div>
    <div><button data-do="connect" id="connectivity" title="网络连接">${icon('wifi',18)}</button>
-   <button data-app="sync" class="sync-menu" aria-label="同步状态" title="同步状态">${icon('sync',18)}<i id="file-count" hidden></i></button>
+   <button data-app="sync" class="sync-menu popup-trigger" aria-label="同步状态" title="同步状态">${icon('sync',18)}<i id="file-count" hidden></i></button>
    <button data-do="notices" class="bell" title="系统通知">${icon('bell',18)}<i hidden></i></button><b></b>
    <button data-do="date" class="bar-time popup-trigger"><span id="day"></span><strong id="time"></strong></button>
    <button data-do="user" class="profile popup-trigger" aria-label="账户">${avatar(29)}${icon('chevron',13)}</button></div>`
@@ -136,7 +141,7 @@ function desktop(){
   previous=state.windows.size
   drawDock()
   for(const [id,w] of state.windows){
-   const b=$('#dock [data-app="'+id+'"]')
+   const b=$('#dock [data-app="'+(w.id==='files'?'files':id)+'"]')
    b?.classList.add('open')
    b?.classList.toggle('focused',w===state.top&&!w.el.hidden)
   }
@@ -162,6 +167,12 @@ function desktop(){
   const id=btn.dataset.app
   if(btn.dataset.folder)return followPin(pins[btn.dataset.place][Number(btn.dataset.pin)])
   if(id){
+   if(id==='sync'&&btn.closest('#bar'))return transferPopup(btn)
+   if(id==='files'&&btn.closest('#dock')){
+    const rows=fileWindows()
+    if(rows.length>1)return popup(menuItem('new','folder','新建窗口')+'<hr>'+rows.map(w=>menuItem(w.key,'folder',w.title)).join(''),btn,key=>key==='new'?openApp('files'):openApp(key,{instance:true}))
+    if(rows.length===1)return openApp(rows[0].key,{instance:true})
+   }
    const w=state.windows.get(id)
    if(w&&w===state.top&&!w.el.hidden&&btn.closest('#dock'))w.minimize()
    else openApp(id)

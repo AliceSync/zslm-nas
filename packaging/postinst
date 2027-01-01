@@ -7,7 +7,7 @@ fail() {
     exit 1
 }
 
-for account in zslm-nas zslm-nas-autotask zslm-nas-link zslm-nas-net zslm-nas-sftp zslm-nas-sftp-key gn-index gn-dedup gn-verify; do
+for account in zslm-nas zslm-nas-pull zslm-nas-autotask zslm-nas-link zslm-nas-net zslm-nas-sftp zslm-nas-sftp-key gn-index gn-dedup gn-verify; do
     shell=/usr/sbin/nologin
     if [ "$account" = zslm-nas-sftp ]; then shell=/usr/bin/zslm-nas; fi
     if ! getent passwd "$account" >/dev/null; then
@@ -34,9 +34,8 @@ need_dir() {
         fail "check ownership and mode for $dir (expected $owner:$owner $mode)"
 }
 need_dir /srv/zslm-nas 755 root
-need_dir /srv/zslm-nas/local 755 root
-need_dir /srv/zslm-nas/local/data 700 zslm-nas
 need_dir /var/lib/zslm-nas 700 zslm-nas
+need_dir /var/lib/zslm-nas/component-sockets 711 zslm-nas
 need_dir /var/lib/zslm-nas-agent 700 root
 # Expose only the two public service identities in the AutoTask jail.
 identities=$(mktemp /var/lib/zslm-nas-agent/.identities-XXXXXX)

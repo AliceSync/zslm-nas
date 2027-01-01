@@ -15,6 +15,7 @@ func delegationPolicy(t *testing.T) *Store {
 	}
 	err = store.Update(func(s *State) error {
 		s.HomePool = "pool"
+		s.PoolUsers = map[string][]string{"pool": {"alice", "tom"}}
 		pw := secure.Password{Sum: secure.Random(32), Salt: secure.Random(16), Iterations: 600000}
 		s.Users["alice"] = Account{Role: "admin", Revision: 1, Password: pw}
 		s.Users["tom"] = Account{Role: "member", Revision: 1, Password: pw, Groups: []string{"video"}}
@@ -30,7 +31,7 @@ func delegationPolicy(t *testing.T) *Store {
 				s.Tools[ToolKey(user, id)] = ToolPlan{Generation: secure.Random(16), Epoch: 1}
 			}
 		}
-		s.Rules = append(s.Rules, Rule{Subject: "group:video", Path: "/pool/tom/unreadable", Deny: Read}, Rule{Subject: "user:alice", Path: "/pool/alice/hidden", Deny: Browse})
+		s.Rules = append(s.Rules, Rule{Subject: "group:video", Path: "/pool/user/tom/unreadable", Deny: Read}, Rule{Subject: "user:alice", Path: "/pool/user/alice/hidden", Deny: Browse})
 		return nil
 	})
 	if err != nil {
@@ -57,7 +58,7 @@ func TestToolsAreAlwaysRootedInThePersonalView(t *testing.T) {
 					t.Fatal(scope, right)
 				}
 			}
-			for _, p := range []string{"/pool", "/pool/public", "/extra/sub", "/pool/tom/unreadable/child", "/pool/alice/hidden", "/pool/" + user + "2"} {
+			for _, p := range []string{"/pool", "/pool/public", "/extra/sub", "/pool/user/tom/unreadable/child", "/pool/user/alice/hidden", "/pool/" + user + "2"} {
 				if s.Can(scope, p, Browse) {
 					t.Fatal("escaped", scope, p)
 				}
@@ -68,7 +69,7 @@ func TestToolsAreAlwaysRootedInThePersonalView(t *testing.T) {
 			}
 		}
 	}
-	if s.Can("tool:alice:unknown", "/pool/alice", Browse) || s.Can("plugin:verify", "/pool/tom", Browse) {
+	if s.Can("tool:alice:unknown", "/pool/user/alice", Browse) || s.Can("plugin:verify", "/pool/user/tom", Browse) {
 		t.Fatal("unknown worker")
 	}
 }
@@ -78,7 +79,7 @@ func TestToolsInvalidateOnlyAffectedAccounts(t *testing.T) {
 	for _, deny := range []bool{true, false} {
 		err := store.Update(func(s *State) error {
 			if deny {
-				s.Rules = append(s.Rules, Rule{Subject: "group:video", Path: "/pool/tom/new", Deny: Read})
+				s.Rules = append(s.Rules, Rule{Subject: "group:video", Path: "/pool/user/tom/new", Deny: Read})
 			} else {
 				s.Rules = s.Rules[:len(s.Rules)-1]
 			}
@@ -93,7 +94,11 @@ func TestToolsInvalidateOnlyAffectedAccounts(t *testing.T) {
 		}
 		snapshot = next
 	}
-	if e := store.Update(func(s *State) error { s.HomePool = "other"; return nil }); e != nil {
+	if e := store.Update(func(s *State) error {
+		s.HomePool = "other"
+		s.PoolUsers = map[string][]string{"other": {"alice", "tom"}}
+		return nil
+	}); e != nil {
 		t.Fatal(e)
 	}
 	if store.Snapshot().Tool("alice", "verify").Generation == snapshot.Tool("alice", "verify").Generation {

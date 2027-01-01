@@ -28,7 +28,8 @@ RestrictNamespaces=yes
 RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
 LockPersonality=yes
 SystemCallArchitectures=native
-SystemCallFilter=~@reboot @swap @obsolete
+# Only the root agent manages its own fixed-path swap file.
+SystemCallFilter=~@reboot @obsolete
 SystemCallErrorNumber=EPERM
 LimitCORE=0
 TasksMax=160

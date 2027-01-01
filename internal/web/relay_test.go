@@ -212,6 +212,10 @@ func TestSelfHostedLifecycle(t *testing.T) {
 	remote.csrf = parse(t, remote.call(200, "POST", "/api/login", credential{User: "tester", Password: testPW}, "Origin", remote.base))["csrf"].(string)
 	remote.call(403, "GET", "/api/remote", nil)
 	remote.call(403, "GET", "/api/remote?view=certificate", nil)
+	for _, op := range []string{"docker", "swap", "firewall", "interfaces", "ups"} {
+		remote.call(403, "GET", "/api/host?op="+op, nil)
+		remote.call(403, "POST", "/api/host", map[string]any{"request": map[string]string{"op": op, "action": "start"}})
+	}
 	for _, route := range []string{"/api/shares?protocol=webdav", "/api/media", "/api/sftp"} {
 		remote.call(403, "GET", route, nil)
 		remote.call(403, "POST", strings.Split(route, "?")[0], map[string]any{"action": "delete"})

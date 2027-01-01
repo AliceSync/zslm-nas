@@ -59,7 +59,7 @@ func checkPolicy(file string) error {
 		Permissions struct{ Exec, Private, LocalProxy, UTLS bool }
 	}
 	dec := json.NewDecoder(io.LimitReader(f, 64<<20))
-	if dec.Decode(&state) != nil || dec.Decode(new(any)) != io.EOF || state.Version != 4 || state.Permissions.Exec || state.Permissions.Private || state.Permissions.LocalProxy || state.Permissions.UTLS {
+	if dec.Decode(&state) != nil || dec.Decode(new(any)) != io.EOF || state.Version != 4 || state.Permissions.Exec || state.Permissions.Private || state.Permissions.LocalProxy && !privateNetwork() || state.Permissions.UTLS {
 		return errors.New("AutoTask 私有状态异常或包含不允许的运行权限，已保留原件并阻止启动")
 	}
 	return nil
@@ -111,7 +111,13 @@ func Run(ctx context.Context, webUID int) error {
 	}
 	run, stop := context.WithCancel(ctx)
 	defer stop()
-	cmd := exec.CommandContext(run, "/autotask", "-listen", "127.0.0.1:0", "-data", taskRoot)
+	bridge := connector{uid: webUID, version: rel.BinarySHA256, socket: isolatedGate}
+	closeBridge, e := bridge.listen(run, stop)
+	if e != nil {
+		return errors.New("AutoTask 未能建立隔离网络，请检查命名空间和回环服务")
+	}
+	defer closeBridge()
+	cmd := exec.CommandContext(run, "/autotask", "-allow-local-proxy", "-listen", "127.0.0.1:0", "-data", taskRoot)
 	cmd.Dir = taskRoot
 	cmd.Env = []string{"HOME=" + taskRoot, "TMPDIR=" + taskRoot, "LANG=C.UTF-8", "GOMEMLIMIT=196MiB", "GOMAXPROCS=2"}
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
@@ -121,7 +127,7 @@ func Run(ctx context.Context, webUID int) error {
 	if e != nil {
 		return e
 	}
-	if e = cmd.Start(); e != nil {
+	if e = startChild(cmd); e != nil {
 		return errors.New("无法启动已核对的 AutoTask 程序")
 	}
 	result := make(chan *provider, 1)
@@ -155,8 +161,11 @@ func Run(ctx context.Context, webUID int) error {
 		Version      string
 		Capabilities *struct{ Exec, Private, LocalProxy, UTLS bool }
 	}
-	if json.Unmarshal(state.Body, &snap) != nil || snap.Version != rel.Version || snap.Capabilities == nil || snap.Capabilities.Exec || snap.Capabilities.Private || snap.Capabilities.LocalProxy || snap.Capabilities.UTLS {
+	if json.Unmarshal(state.Body, &snap) != nil || snap.Version != rel.Version || snap.Capabilities == nil || snap.Capabilities.Exec || snap.Capabilities.Private || !snap.Capabilities.LocalProxy || snap.Capabilities.UTLS {
 		return errors.New("AutoTask 实际版本或权限超出允许范围")
+	}
+	if e = p.ensureRoute(startup, state.Body); e != nil {
+		return errors.New("无法应用 AutoTask 受控出口配置")
 	}
 	cancel()
 	srv, l, e := local.Listen(Socket, -1, 0666, p.handler(webUID, bundle))

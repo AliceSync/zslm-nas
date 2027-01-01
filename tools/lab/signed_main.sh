@@ -1,5 +1,5 @@
 #!/bin/sh
-# Sourced only by isolated NUT and sharing integration suites.
+# Sourced only by isolated NUT, container and sharing integration suites.
 set -eu
 test "$(lsblk -dn -o SERIAL /dev/nvme0n1)" = ZSLMNAS-QEMU-01
 test -f /etc/zslm-nas/appliance

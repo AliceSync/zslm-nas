@@ -32,7 +32,7 @@ def main():
     check_vm(args)
 
 
-def check_vm(args, lab_check=None, *, existing_md=False):
+def check_vm(args, lab_check=None, *, existing_md=False, relay_pool=False):
     require(1024 <= args.port <= 65535 and (args.ssh_port is None or
             1024 <= args.ssh_port <= 65535 and args.ssh_port != args.port), "invalid local port")
     st = args.vm.stat()
@@ -44,7 +44,7 @@ def check_vm(args, lab_check=None, *, existing_md=False):
     endpoint = "127.0.0.1"
     origin = f"https://{endpoint}:{args.port}"
 
-    def request(path, payload=None, cookie=None):
+    def request(path, payload=None, cookie=None, csrf=None):
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         # The self-signed leaf is pinned before any request body is sent.
@@ -58,6 +58,8 @@ def check_vm(args, lab_check=None, *, existing_md=False):
             headers = {"Content-Type": "application/json", "Origin": origin, "X-ZSLM-NAS": "1"}
             if cookie:
                 headers["Cookie"] = cookie
+            if csrf:
+                headers["X-CSRF-Token"] = csrf
             conn.request("POST" if body else "GET", "/api/" + path, body, headers)
             resp = conn.getresponse()
             return resp.status, resp.getheader("Set-Cookie", "").split(";")[0], json.loads(resp.read())
@@ -92,7 +94,7 @@ def check_vm(args, lab_check=None, *, existing_md=False):
                 "web account or system activation failed")
         require(request("session")[2]["setup"] is False, "setup remained open")
         require(request("setup", user)[0] == 409, "duplicate registration")
-        code, cookie, _ = request("login", {"user": user["user"], "password": user["password"]})
+        code, cookie, login = request("login", {"user": user["user"], "password": user["password"]})
         require(code == 200 and cookie.startswith("__Host-zslmnas="), "login failed")
         print(f"ZSLM NAS {state['version']}: one admin, three conflicts, replay rejected, login OK")
         code, _, inventory = request("host?op=inventory", cookie=cookie)
@@ -116,6 +118,26 @@ def check_vm(args, lab_check=None, *, existing_md=False):
             else:
                 require(not disk.get("blocked"), "expected an empty data disk")
         print("System disk protected, QEMU data disks:", count, "existing RAID5" if existing_md else "empty")
+        if relay_pool:
+            # smoke-cloud creates exactly one fresh, serial-bound data image.
+            # An ordinary check-setup invocation never changes disk layout.
+            require(not existing_md and count == 1 and not inventory.get("volumes") and
+                    len(disks) == 2 and image.lstat().st_nlink == 1 and length == 2*2**30 and
+                    disk["name"] == "vdb" and system_disk["name"] == "vda" and
+                    not disk.get("fstype") and login.get("csrf"), "unexpected relay test disk")
+            preview = dict(op="plan", name="spare", level="single", disks=["vdb"])
+            code, _, result = request("host", dict(request=preview), cookie, login["csrf"])
+            plan = result.get("plan", {})
+            require(code == 200 and plan.get("level") == "single" and
+                    [item["name"] for item in plan["disks"]] == ["vdb"] and
+                    plan["phrase"].startswith("ERASE spare ") and plan.get("token"),
+                    "wrong lab pool preview")
+            commit = dict(op="commit", token=plan["token"], confirm=plan["phrase"])
+            code, _, _ = request("host", dict(request=commit, password=user["password"]), cookie, login["csrf"])
+            require(code == 200, "lab data pool creation failed")
+            code, _, listing = request("homes", cookie=cookie)
+            require(code == 200 and [item["path"] for item in listing["homes"]] ==
+                    ["/spare/user/"+user["user"]], "relay test missing per-account folder")
         if args.ssh_port:
             # Match the guest's public SSH key to the identity observed over
             # the pinned TLS session before sending a password to sudo.

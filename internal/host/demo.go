@@ -16,14 +16,18 @@ import (
 	"time"
 
 	"github.com/AliceSync/zslm-nas/internal/appliance"
+	"github.com/AliceSync/zslm-nas/internal/docker"
 	"github.com/AliceSync/zslm-nas/internal/model"
 	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 type Demo struct {
+	docker         docker.Demo
+	swapStatus     SwapStatus
 	ups            *UPSStatus
 	linkDemo       *Interfaces
 	firewallPolicy FirewallPolicy
+	firewallTrial  *FirewallTrial
 	customNets     map[string]VMNetwork
 	vmNet          VMNetwork
 	exports        map[string]bool
@@ -56,6 +60,9 @@ func NewDemo(base string) *Demo {
 	d.disks = append(d.disks, Disk{Name: "nvme0n1", Model: "ZSLM System", Size: 512110190592, Serial: "DEMO-SYS", Sector: 512, Mounts: []string{"/", "/boot"}, Bus: "nvme", Device: "259:0", Blocked: "系统盘"})
 	d.arrays = []Array{{Device: "md0", UUID: newID(), Level: "raid1", State: "clean", Disks: []string{"sda", "sdb"}, Size: 4000000000000, Sync: "idle"}}
 	d.volumes = []Volume{{Name: "ocean", Level: "1", Disks: append([]Disk(nil), d.disks[:2]...), UUID: d.arrays[0].UUID, Stage: "ready", Mounted: true, Created: time.Now().Add(-36 * time.Hour)}}
+	other := Disk{Name: "sdg", Size: 512110190592, Model: "ZSLM Data", Serial: "DEMO-PEARL", Device: "8:96", Sequence: "8", Sector: 512, Blocked: "已加入存储池", FSType: "ext4", Bus: "sata", Mounts: []string{"/srv/zslm-nas/pearl"}}
+	d.disks = append(d.disks, other)
+	d.volumes = append(d.volumes, Volume{Name: "pearl", Level: "single", Disks: []Disk{other}, Stage: "ready", Mounted: true, Active: true, FSID: newID(), Created: time.Now().Add(-20 * time.Hour)})
 	for _, n := range services {
 		d.units = append(d.units, Service{Name: n, Description: "演示服务", Active: "active", Enabled: "enabled", Load: "loaded"})
 	}
@@ -150,6 +157,7 @@ func (d *Demo) Do(ctx context.Context, r Request) (Reply, error) {
 		reply, err := inventoryReply(slices.Clone(d.disks), slices.Clone(d.arrays), slices.Clone(d.volumes), f)
 		report := d.health
 		reply.Health = &report
+		reply.Space = demoSpace()
 		if err != nil {
 			return Reply{}, err
 		}
@@ -382,23 +390,54 @@ func (d *Demo) Do(ctx context.Context, r Request) (Reply, error) {
 		return d.demoUPS(r)
 	case "interfaces":
 		return d.demoInterfaces(r)
+	case "docker":
+		var opts docker.Request
+		if r.Docker != nil {
+			opts = *r.Docker
+		}
+		var names []string
+		for _, v := range d.volumes {
+			if v.Mounted {
+				names = append(names, v.Name)
+			}
+		}
+		st, e := d.docker.Do(r.Action, r.Token, opts, names)
+		space := demoSpace()
+		return Reply{Docker: &st, Space: space}, e
+	case "swap":
+		return d.swap(r)
 	case "firewall":
 		if d.firewallPolicy.Default == "" {
 			d.firewallPolicy.Default = "drop"
 		}
-		if r.Action == "save" {
-			if r.Firewall == nil || r.Token != revisionOf(d.firewallPolicy) {
+		if t := d.firewallTrial; t != nil && time.Now().After(t.Until) {
+			d.firewallPolicy = t.Previous
+			d.firewallTrial = nil
+		}
+		if r.Action == "keep" || r.Action == "restore" {
+			if d.firewallTrial == nil || r.Token != d.firewallTrial.ID {
+				return Reply{}, errPlan
+			}
+			if r.Action == "restore" {
+				d.firewallPolicy = d.firewallTrial.Previous
+			}
+			d.firewallTrial = nil
+		} else if r.Action == "save" {
+			if d.firewallTrial != nil || r.Firewall == nil || r.Token != revisionOf(d.firewallPolicy) {
 				return Reply{}, errPlan
 			}
 			if _, err := r.Firewall.batch([]int{443}); err != nil {
 				return Reply{}, err
+			}
+			if r.Firewall.Enabled || d.firewallPolicy.Enabled {
+				d.firewallTrial = &FirewallTrial{ID: secure.Random(16), Previous: d.firewallPolicy, Until: time.Now().Add(120 * time.Second)}
 			}
 			d.firewallPolicy = *r.Firewall
 			d.firewallPolicy.Rules = slices.Clone(r.Firewall.Rules)
 		} else if r.Action != "" && r.Action != "sync" {
 			return Reply{}, os.ErrInvalid
 		}
-		return Reply{Firewall: &FirewallStatus{FirewallPolicy: d.firewallPolicy, Available: true, Protected: []int{22, 80, 443}, Active: d.firewallPolicy.Enabled, Token: revisionOf(d.firewallPolicy)}}, nil
+		return Reply{Firewall: &FirewallStatus{FirewallPolicy: d.firewallPolicy, Trial: d.firewallTrial, Available: true, Protected: []int{22, 80, 443}, Active: d.firewallPolicy.Enabled, Token: revisionOf(d.firewallPolicy)}}, nil
 	case "vm-networks":
 		return Reply{VMNets: d.demoNetworks()}, nil
 	case "vm-network":

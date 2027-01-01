@@ -298,7 +298,7 @@ esac
         sha = "d"*64
         base = ["python3", "-I", "tools/lab/acceptance.py", "local.img.xz", sha, output, "--dry-run"]
         cases = call(*base, "--iso", "local.iso", sha, "--sharing-mirror", "sharing", "--zfs-mirror", "zfs",
-                     "--infrastructure-mirror", "infrastructure", "--probe", "test.iso", sha,
+                     "--infrastructure-mirror", "infrastructure", "--containers-mirror", "docker", "--probe", "test.iso", sha,
                      "--deb", "nas.deb", sha, "--autotask", "auto.tar.gz", "--relay", "server.tar.gz", sha).split()[1:]
         self.assertEqual(len(cases), len(set(cases)))
         script = runpy.run_path(str(ROOT/"tools/lab/acceptance.py"))
@@ -312,7 +312,7 @@ esac
             self.assertEqual(script["SYSTEM"]["raid"+level], ["--initial-sync", level])
         self.assertEqual(call(*base).split()[1:], script["DEFAULT"])
         self.assertEqual(call(*base, "--only", "sftp", "accounts").strip(), "Tests: sftp accounts")
-        for args in (["autotask"], ["nested"], ["member"], ["link"], ["ups"], ["sharing"], ["packages"], ["relay"], ["lifecycle"], ["raid1", "raid1"], ["other"]):
+        for args in (["autotask"], ["nested"], ["member"], ["link"], ["ups"], ["sharing"], ["components"], ["packages"], ["relay"], ["lifecycle"], ["raid1", "raid1"], ["other"]):
             call(*base, "--only", *args, ok=False)
         call(*base, "--iso", "media.iso", "bad checksum", ok=False)
         self.assertFalse(output.exists())
@@ -338,6 +338,16 @@ esac
         cmd = ["./scripts/qemu.sh", "install", vm, iso]
         call(*cmd, env=env)
         before = args.read_text()
+        self.assertEqual((vm/"disk.img").stat().st_size, 24*2**30)
+        self.assertNotIn("-:17080", before)
+        trial = self.path/"trial"
+        for size in ("0", "15", "129", "0x10", "1G", "48.1"):
+            call("./scripts/qemu.sh", "install", trial, iso, env=dict(env, ZSLMNAS_VM_OS_GIB=size), ok=False)
+            self.assertFalse(trial.exists())
+        call("./scripts/qemu.sh", "install", trial, iso,
+             env=dict(env, ZSLMNAS_VM_OS_GIB="48", ZSLMNAS_VM_TRIAL_HTTP="1"))
+        self.assertEqual((trial/"disk.img").stat().st_size, 48*2**30)
+        self.assertIn("hostfwd=tcp:127.0.0.1:26680-:17080", args.read_text())
         self.assertIn("hostfwd=tcp:127.0.0.1:19443-:443", before)
         self.assertIn("hostfwd=tcp:127.0.0.1:12222-:22", before)
         self.assertIn("restrict=on", before)
@@ -387,8 +397,8 @@ esac
 
     def test_current_user_guide(self):
         manual = (ROOT/"docs/USER-GUIDE.md").read_text()
-        self.assertNotRegex(manual, "应用商店|商店安装|光影放映室|下载中心|下载任务|观察员")
-        for section in ("系统设置 → 共享协议", "通过网页安装虚拟机", "虚拟网络", "个人目录", "用量与配额", "日志中心"):
+        self.assertNotRegex(manual, "光影放映室|下载中心|下载任务|观察员")
+        for section in ("应用商店", "Docker", "7z", "系统设置 → 共享协议", "通过网页安装虚拟机", "虚拟网络", "个人目录", "用量与配额", "日志中心"):
             self.assertIn(section, manual)
 
     def test_fork_website(self):
@@ -398,10 +408,11 @@ esac
         call("./scripts/build-site.sh", self.path / "bad", 'owner/repo" onclick="1', ok=False)
         for page in ("index.html", "install.html", "cloud.html"):
             html = (site / page).read_text()
-            self.assertNotRegex(html, r"@[A-Z_]+@|AliceSync/zslm-nas|应用商店|下载中心|assets/store\.png")
+            self.assertNotRegex(html, r"@[A-Z_]+@|AliceSync/zslm-nas|下载中心|assets/store\.png")
             if page == "index.html":
                 for shot in ("sharing", "homes", "events", "hardware", "progress", "firewall",
                              "network", "ups", "transfers", "storage-tools", "night", "shortcuts", "directory-access",
+                             "routes", "memory", "updates", "shop", "docker", "file-jobs", "addon-catalog",
                              "trash", "web-ssh", "addon-install", "autotask", "autotask-night"):
                     self.assertIn(f'data-img="{shot}"', html)
             self.assertIn("https://github.com/ExampleOrg/my-nas/releases", html)
@@ -494,6 +505,17 @@ test -f docs/user.md && ! test -e docs/local.md && ! test -e tests/scratch.mjs &
                      "cloud/server/web_test.go", "cloud/cmd/zslm-nas-server/main_test.go", "cloud/protocol/protocol_test.go",
                      "docs/SHARING.md", "docs/CORE-PLAN.md", "docs/CONSOLE.md", "internal/web/static/logs.js",
                      "docs/PLAN-0.8.md", "docs/images/install-member.png", "docs/images/storage-tools.png",
+                     "docs/DEFERRED.md", "docs/PLAN-0.9-CONTINUED.md", "docs/images/install-confirm.png",
+                     "cmd/gnapp/v2.go", "gnapp/v2/package.go", "gnapp/v2/runtime.go", "examples/notebook/main.go",
+                     "examples/notebook/app.json", "internal/shop/runtime.go", "internal/shop/config.go",
+                     "internal/host/system_partition.go", "internal/host/swap.go", "internal/appliance/space.go",
+                     "internal/host/firewall_rules.go", "internal/netcfg/routes.go", "internal/netcfg/app.go",
+                     "internal/web/static/file-jobs.js", "internal/web/static/memory.js", "internal/web/static/docker.js",
+                     "internal/web/static/grants.js", "internal/web/static/shop.js", "internal/web/static/firewall.js",
+                     "internal/web/shop_event.go", "internal/vault/unpack.go", "internal/vault/homes.go",
+                     "internal/addon/gate.go", "internal/addon/private.go", "internal/docker/worker.go", "internal/docker/pull.go",
+                     "tools/lab/guestcheck/reserved.go", "tools/lab/payload/main.go", "tools/lab/registry/main.go",
+                     "tools/lab/taskproxy/main.go", "packaging/zslm-nas-pull.service",
                      "docs/PLAN-0.9.md", "docs/AUTOTASK.md", "tools/lab/review-autotask.py", "internal/addon/catalog.go",
                      "tools/lab/autotask-view.mjs", "tools/lab/autotask_lab.py", "internal/web/autotask-skin.css",
                      "internal/web/autotask-bridge.js", "packaging/zslm-nas-autotask.service", "internal/web/shortcuts.go",
@@ -511,7 +533,7 @@ test -f docs/user.md && ! test -e docs/local.md && ! test -e tests/scratch.mjs &
                      "internal/appliance/progress.go", "internal/vault/quota.go", "internal/model/share.go",
                      "internal/sharing/config.go", "internal/web/shares.go", "internal/web/static/shares.js",
                      "packaging/zslm-nas-smb.service", "packaging/zslm-nas-ftp.service", "packaging/zslm-nas-nfs.service",
-                     "tools/lab/acceptance.py", "tools/lab/privacy_lab.py", "tools/lab/nested.py", "tools/lab/nested-view.mjs",
+                     "tools/lab/acceptance.py", "tools/lab/components_lab.py", "tools/lab/privacy_lab.py", "tools/lab/nested.py", "tools/lab/nested-view.mjs",
                      "cmd/installer/spare.network", "internal/web/static/folder-access.js", "internal/web/static/shortcuts.js",
                      "internal/web/folder_access.go", "internal/model/folders.go", "internal/ports/bindings.go",
                      "tools/lab/sharing_lab.py", "tools/lab/hardware.py", "tools/lab/browser-test.sh",

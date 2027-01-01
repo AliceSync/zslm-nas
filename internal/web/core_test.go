@@ -97,10 +97,10 @@ func TestPersonalRecycleBinCannotActOnSharedOrRevokedEntries(t *testing.T) {
 	change(map[string]any{"action": "addUser", "name": "reader", "role": "member", "newPassword": testPW, "quota": 5})
 	// Both can delete in this folder. This alone must not allow viewing
 	// or restoring another person's deleted files.
-	change(map[string]any{"action": "rule", "rule": model.Rule{Subject: "user:tester", Path: "/local/reader", Allow: model.All}})
+	change(map[string]any{"action": "rule", "rule": model.Rule{Subject: "user:tester", Path: "/local/user/reader", Allow: model.All}})
 	m := makeBrowser(t, ts)
 	m.csrf = parse(t, m.call(200, "POST", "/api/login", credential{User: "reader", Password: testPW}))["csrf"].(string)
-	const file = "/local/reader/doc"
+	const file = "/local/user/reader/doc"
 	m.call(200, "PUT", "/api/files?view=personal&path="+file, "hello")
 	admin.call(200, "GET", "/api/content?view=personal&path="+file, nil)
 	out := parse(t, m.call(200, "POST", "/api/files?view=personal", map[string]string{"action": "trash", "path": file}))
@@ -109,7 +109,7 @@ func TestPersonalRecycleBinCannotActOnSharedOrRevokedEntries(t *testing.T) {
 		t.Fatal("personal deletion missing")
 	}
 	m.call(403, "GET", "/api/trash?view=admin", nil)
-	m.call(507, "PUT", "/api/files?view=personal&path=/local/reader/full", "x")
+	m.call(507, "PUT", "/api/files?view=personal&path=/local/user/reader/full", "x")
 	purge := map[string]string{"action": "purge", "id": token, "confirm": "PURGE"}
 	restore := map[string]string{"action": "restore", "id": token}
 	for _, suffix := range []string{"", "?view=personal"} {
@@ -122,7 +122,7 @@ func TestPersonalRecycleBinCannotActOnSharedOrRevokedEntries(t *testing.T) {
 	if !strings.Contains(string(admin.call(200, "GET", "/api/trash?paged=1&view=admin", nil)), token) {
 		t.Fatal("admin listing")
 	}
-	change(map[string]any{"action": "rule", "rule": model.Rule{Subject: "user:reader", Path: "/local/reader", Deny: model.Delete}})
+	change(map[string]any{"action": "rule", "rule": model.Rule{Subject: "user:reader", Path: "/local/user/reader", Deny: model.Delete}})
 	if strings.Contains(string(m.call(200, "GET", "/api/trash?view=personal", nil)), token) {
 		t.Fatal("stale permission")
 	}
@@ -135,7 +135,7 @@ func TestPersonalRecycleBinCannotActOnSharedOrRevokedEntries(t *testing.T) {
 	out = parse(t, admin.call(200, "POST", "/api/files?view=admin", map[string]string{"action": "trash", "path": file}))
 	purge["id"] = out["id"].(string)
 	admin.call(200, "POST", "/api/files?view=admin", purge)
-	m.call(200, "PUT", "/api/files?view=personal&path=/local/reader/full", "ok")
+	m.call(200, "PUT", "/api/files?view=personal&path=/local/user/reader/full", "ok")
 }
 
 func TestFileViewsAndHomeGrants(t *testing.T) {
@@ -147,24 +147,24 @@ func TestFileViewsAndHomeGrants(t *testing.T) {
 	}
 	change(200, map[string]any{"action": "addGroup", "name": "family"})
 	change(200, map[string]any{"action": "addUser", "name": "reader", "role": "member", "newPassword": testPW, "quota": 5, "groups": []string{"family"}})
-	b.call(200, "PUT", "/api/files?view=admin&path=/local/reader/note", "hello")
-	b.call(403, "GET", "/api/content?view=personal&path=/local/reader/note", nil)
-	b.call(403, "POST", "/api/files?view=personal", map[string]any{"action": "trash", "path": "/local/reader/note"})
-	b.call(200, "PUT", "/api/files?view=personal&path=/local/tester/welcome", "first")
+	b.call(200, "PUT", "/api/files?view=admin&path=/local/user/reader/note", "hello")
+	b.call(403, "GET", "/api/content?view=personal&path=/local/user/reader/note", nil)
+	b.call(403, "POST", "/api/files?view=personal", map[string]any{"action": "trash", "path": "/local/user/reader/note"})
+	b.call(200, "PUT", "/api/files?view=personal&path=/local/user/tester/welcome", "first")
 	m := makeBrowser(t, ts)
 	me := parse(t, m.call(200, "POST", "/api/login", credential{User: "reader", Password: testPW}))
-	if me["home"] != "/local/reader" || me["quota"] != float64(5) {
+	if me["home"] != "/local/user/reader" || me["quota"] != float64(5) {
 		t.Fatal("missing home or quota")
 	}
 	m.csrf = me["csrf"].(string)
 	m.call(403, "GET", "/api/files?view=admin&path=/local", nil)
 	m.call(403, "GET", "/api/quota?user=tester", nil)
-	m.call(403, "POST", "/api/uploads?view=admin", map[string]any{"action": "begin", "path": "/local/reader/evil", "size": 1})
-	m.call(200, "GET", "/api/content?view=personal&path=/local/reader/note", nil)
-	m.call(507, "PUT", "/api/files?view=personal&path=/local/reader/over", "1")
-	m.call(507, "POST", "/api/uploads", map[string]any{"action": "begin", "path": "/local/reader/new", "size": 1})
+	m.call(403, "POST", "/api/uploads?view=admin", map[string]any{"action": "begin", "path": "/local/user/reader/evil", "size": 1})
+	m.call(200, "GET", "/api/content?view=personal&path=/local/user/reader/note", nil)
+	m.call(507, "PUT", "/api/files?view=personal&path=/local/user/reader/over", "1")
+	m.call(507, "POST", "/api/uploads", map[string]any{"action": "begin", "path": "/local/user/reader/new", "size": 1})
 	change(200, map[string]any{"action": "quota", "name": "reader", "quota": 7})
-	m.call(200, "PUT", "/api/files?view=personal&path=/local/reader/new", "ok")
+	m.call(200, "PUT", "/api/files?view=personal&path=/local/user/reader/new", "ok")
 	if parse(t, m.call(200, "GET", "/api/quota", nil))["used"] != float64(7) {
 		t.Fatal("wrong usage")
 	}
@@ -172,23 +172,23 @@ func TestFileViewsAndHomeGrants(t *testing.T) {
 		change(200, map[string]any{"action": "rule", "rule": model.Rule{Subject: "group:family", Path: p, Allow: allow, Deny: deny}})
 	}
 	rule("/local", model.All, 0)
-	m.call(403, "GET", "/api/content?path=/local/tester/welcome", nil)
-	rule("/local/tester", model.Browse|model.Read, 0)
-	m.call(200, "GET", "/api/content?path=/local/tester/welcome", nil)
-	m.call(403, "PUT", "/api/files?path=/local/tester/denied", "file")
-	rule("/local/reader", 0, model.Read)
-	m.call(403, "GET", "/api/content?path=/local/reader/note", nil)
+	m.call(403, "GET", "/api/content?path=/local/user/tester/welcome", nil)
+	rule("/local/user/tester", model.Browse|model.Read, 0)
+	m.call(200, "GET", "/api/content?path=/local/user/tester/welcome", nil)
+	m.call(403, "PUT", "/api/files?path=/local/user/tester/denied", "file")
+	rule("/local/user/reader", 0, model.Read)
+	m.call(403, "GET", "/api/content?path=/local/user/reader/note", nil)
 	change(400, map[string]any{"action": "homePool", "name": "offline"})
 	if e := os.MkdirAll(filepath.Join(s.dir, "mnt", "bay", "data"), 0700); e != nil {
 		t.Fatal(e)
 	}
 	change(200, map[string]any{"action": "homePool", "name": "bay"})
-	if parse(t, m.call(200, "GET", "/api/session", nil))["home"] != "/bay/reader" {
+	if parse(t, m.call(200, "GET", "/api/session", nil))["home"] != "/bay/user/reader" {
 		t.Fatal("pool did not switch")
 	}
-	m.call(200, "PUT", "/api/files?path=/bay/reader/hello", "ok")
-	m.call(403, "GET", "/api/content?path=/local/reader/note", nil)
-	if string(b.call(200, "GET", "/api/content?view=admin&path=/local/reader/note", nil)) != "hello" {
+	m.call(200, "PUT", "/api/files?path=/bay/user/reader/hello", "ok")
+	m.call(403, "GET", "/api/content?path=/local/user/reader/note", nil)
+	if string(b.call(200, "GET", "/api/content?view=admin&path=/local/user/reader/note", nil)) != "hello" {
 		t.Fatal("old files lost")
 	}
 }

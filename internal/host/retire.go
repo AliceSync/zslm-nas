@@ -96,7 +96,10 @@ func emptyContents(dir string) error {
 		return e
 	}
 	for _, d := range entries {
-		if !d.IsDir() || d.Name() != ".zslmnas-trash" && d.Name() != ".zslmnas-staging" || !empty(filepath.Join(dir, "data", d.Name())) {
+		if d.IsDir() && d.Name() == "user" && emptyAppTree(filepath.Join(dir, "data", "user"), 1) {
+			continue
+		}
+		if !d.IsDir() || d.Name() != "system" && d.Name() != ".zslmnas-trash" && d.Name() != ".zslmnas-staging" || !empty(filepath.Join(dir, "data", d.Name())) {
 			return errNotEmpty
 		}
 	}

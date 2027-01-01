@@ -6,7 +6,7 @@ import secrets
 def test(g, require, wait_for):
     empty_cd = bytearray(65536)
     empty_cd[32768:32775] = b"\x01CD001\x01"
-    path = "/local/check.iso"
+    path = "/scratch/check.iso"
     g.api("files?path="+path, bytes(empty_cd))
 
     spec = dict(name="trial", cpus=1, memory=512, disks=[dict(size=4, image="系统/引导盘")], tablet=True)

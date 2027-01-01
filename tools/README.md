@@ -4,6 +4,10 @@
 
 | 文件 | 用途 |
 | --- | --- |
+| `tools/lab/guestcheck/` | 仅供[可丢弃的 NVMe 来宾](../docs/QEMU.md#分区与文件任务专项验收)验证分区、个人目录、归档、交换文件、应用和防火墙 |
+| `tools/lab/components_lab.py` | [双池、文件任务、交换空间、GNAPP/2 和 Docker 联合验收](../docs/QEMU.md#容器和应用联合测试) |
+| `tools/lab/registry/`、`payload/`、`taskproxy/` | 隔离环境里的本地 HTTPS 仓库、自制测试镜像程序和固定目标代理 |
+| `scripts/example-store.sh` | 生成[GNAPP/2 示例包与签名目录](../docs/APPLICATIONS.md)，私钥不参与发行 |
 | `tools/debian-mirror.py` | 解析 Debian 签名索引、计算包依赖、下载或离线核验、提取临时制镜系统 |
 | `tools/ci/go.sh` | 下载固定摘要的 Go 工具链，仅写入 runner 临时目录 |
 | `tools/ci/builder.sh` | 从 Debian 官方归档获取固定摘要的引导工具，再调用普通用户制镜入口 |

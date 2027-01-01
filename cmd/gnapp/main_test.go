@@ -8,8 +8,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/AliceSync/zslm-nas/gnapp"
+	v2 "github.com/AliceSync/zslm-nas/gnapp/v2"
 	"github.com/AliceSync/zslm-nas/internal/testapp"
 )
 
@@ -121,5 +123,54 @@ func TestPublisherWorkflow(t *testing.T) {
 	}
 	if run([]string{"verify", "-fingerprint", fp, "-sha256", gnapp.Hash(data), bundle}) == nil {
 		t.Fatal("accepted modified application")
+	}
+}
+
+func TestGNAppV2Release(t *testing.T) {
+	dir := t.TempDir()
+	file := func(name string) string { return filepath.Join(dir, name) }
+	must := func(a ...string) {
+		t.Helper()
+		if e := run(append([]string{"v2"}, a...)); e != nil {
+			t.Fatal(e)
+		}
+	}
+	getKey := func(name string) string {
+		must("keygen", "-out", file(name))
+		b, e := read(file(name), ed25519.SeedSize, true)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return base64.StdEncoding.EncodeToString(ed25519.NewKeyFromSeed(b).Public().(ed25519.PublicKey))
+	}
+	pub, cat := getKey("author.key"), getKey("catalog.key")
+	bundle, catalog := file("notes.gnapp"), file("index.json")
+	must("pack", "-key", file("author.key"), "-program", testapp.Wordcount(t), "-manifest", "../../examples/notebook/app.json", "-out", bundle)
+	b, e := os.ReadFile(bundle)
+	if e != nil {
+		t.Fatal(e)
+	}
+	must("inspect", bundle)
+	must("verify", "-fingerprint", gnapp.Fingerprint(pub), "-sha256", gnapp.Hash(b), bundle)
+	must("catalog", "-key", file("catalog.key"), "-out", catalog, "-serial", "50", "-notes", "pocket-notes/0.9.0.gnapp=更新说明", bundle)
+	must("catalog-check", "-public", cat, catalog)
+	data, e := os.ReadFile(catalog)
+	if e != nil {
+		t.Fatal(e)
+	}
+	c, err := v2.VerifyCatalog(data, cat, time.Now())
+	if err != nil || c.Serial != 50 || len(c.Items) != 1 || c.Items[0].Notes != "更新说明" || c.Items[0].Digest != gnapp.Hash(b) {
+		t.Fatal("catalog metadata")
+	}
+	for _, args := range [][]string{
+		{"verify", "-fingerprint", gnapp.Fingerprint(cat), "-sha256", gnapp.Hash(b), bundle},
+		{"verify", "-fingerprint", gnapp.Fingerprint(pub), "-sha256", gnapp.Hash(nil), bundle},
+		{"catalog-check", "-public", pub, catalog},
+		{"catalog", "-key", file("catalog.key"), "-out", file("bad.json"), "-serial", "1", "-notes", "missing=xxxx", bundle},
+		{"catalog", "-key", file("author.key"), "-out", file("same.json"), "-serial", "1", bundle},
+	} {
+		if runV2(args) == nil {
+			t.Fatal("accepted", args[0])
+		}
 	}
 }

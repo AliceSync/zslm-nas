@@ -38,7 +38,7 @@ func (d *Demo) Do(req Request) (Status, error) {
 		if d.trial != nil {
 			return Status{}, errors.New("请先确认网络设置")
 		}
-		if req.Settings.Network.User != "" {
+		if req.Settings.Network.HasCredentials() {
 			return Status{}, errors.New("演示环境不接收代理凭据")
 		}
 		req.Settings.Mode = d.prefs.Mode

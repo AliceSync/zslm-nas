@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"maps"
 	"os"
 	"reflect"
 	"strings"
@@ -64,14 +65,18 @@ func proxies(p string, exceptions []string) []string {
 func (m *Engine) applyProxy(profile netcfg.Profile) error {
 	var apt, env, shell string
 	p := profile.EnvironmentProxy()
-	if p != "" {
+	if addr := profile.APTTransport(""); addr != "" {
 		for _, proto := range []string{"http", "https"} {
-			addr := p + "/"
-			if profile.APTDirect {
-				addr = "DIRECT"
+			key := "Acquire::" + proto + "::Proxy"
+			apt += key + " \"" + addr + "\";\n"
+			for _, host := range []string{"deb.debian.org", "security.debian.org"} {
+				if specific := profile.APTTransport(host); specific != addr {
+					apt += key + "::" + host + " \"" + specific + "\";\n"
+				}
 			}
-			apt += "Acquire::" + proto + "::Proxy \"" + addr + "\";\n"
 		}
+	}
+	if p != "" {
 		for _, x := range proxies(p, profile.Bypass) {
 			env += x + "\n"
 			a, b, _ := strings.Cut(x, "=")
@@ -166,6 +171,7 @@ func (m *Engine) configure(next Settings, trial bool) error {
 		return e
 	}
 	keepSecret := false
+	var retained []string
 	if trial {
 		next.Mode = old.Mode
 		next.Schedule = old.Schedule
@@ -175,16 +181,29 @@ func (m *Engine) configure(next Settings, trial bool) error {
 			keepSecret = true
 			next.Network.Password = old.Network.Password
 		}
+		if next.Network.Routes != nil {
+			next.Network.Routes = maps.Clone(next.Network.Routes)
+			for id, r := range next.Network.Routes {
+				prev := old.Network.Routes[id]
+				if r.Mode == "custom" && prev.Mode == "custom" && r.User != "" && r.User == prev.User && r.Proxy == prev.Proxy && r.Password == "" {
+					r.Password = prev.Password
+					next.Network.Routes[id] = r
+					if !strings.HasPrefix(r.Proxy, "https://") {
+						retained = append(retained, id)
+					}
+				}
+			}
+		}
 	}
 	cfg, e := next.Normalized()
 	if e != nil {
 		return e
 	}
-	if keepSecret && !strings.HasPrefix(cfg.Proxy, "https://") {
+	if len(retained) > 0 || keepSecret && !strings.HasPrefix(cfg.Proxy, "https://") {
 		// HTTP CONNECT and SOCKS5 cannot authenticate the proxy hostname.
 		// A changed DNS provider or bootstrap mapping can change the recipient.
 		a, b := old.Network, cfg.Network
-		if a.DNS != b.DNS || a.DoHProxy != b.DoHProxy || !reflect.DeepEqual(a.Resolvers, b.Resolvers) || !reflect.DeepEqual(a.Hosts, b.Hosts) {
+		if a.DNS != b.DNS || a.DoHProxy != b.DoHProxy || a.Routes[netcfg.DoH] != b.Routes[netcfg.DoH] || a.DNS == "doh" && a.DoHProxy && a.Routes[netcfg.DoH].Mode == "" && old.Proxy != cfg.Proxy || !reflect.DeepEqual(a.Resolvers, b.Resolvers) || !reflect.DeepEqual(a.Hosts, b.Hosts) {
 			return errors.New("解析路径已变更，请核对代理并重新输入代理密码")
 		}
 	}

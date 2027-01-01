@@ -20,11 +20,12 @@ type Selection struct {
 	Upgrade bool     `json:"upgrade"`
 }
 type PackagePlan struct {
-	Selection Selection `json:"selection"`
-	Changes   []Package `json:"changes,omitempty"`
-	Owner     string    `json:"owner,omitempty"`
-	ID        string    `json:"id,omitempty"`
-	Until     time.Time `json:"until,omitzero"`
+	InstalledBytes int64     `json:"installedBytes,omitempty"`
+	Selection      Selection `json:"selection"`
+	Changes        []Package `json:"changes,omitempty"`
+	Owner          string    `json:"owner,omitempty"`
+	ID             string    `json:"id,omitempty"`
+	Until          time.Time `json:"until,omitzero"`
 }
 
 // Debian package names only. No glob, apt patterns, suites, paths, versions,

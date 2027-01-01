@@ -31,6 +31,7 @@ import (
 	"github.com/AliceSync/zslm-nas/internal/plugin"
 	"github.com/AliceSync/zslm-nas/internal/ports"
 	"github.com/AliceSync/zslm-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/shop"
 	"github.com/AliceSync/zslm-nas/internal/vault"
 	"github.com/AliceSync/zslm-nas/internal/version"
 )
@@ -41,8 +42,8 @@ const Version = version.Number
 // the source tree and is not served by a NAS installation.
 //
 //go:embed static/*.html static/*.css static/*.svg static/*.png
-//go:embed static/autotask.js static/accounts.js static/appliance.js static/chunks.js static/console.js static/controls.js static/core.js static/desktop.js
-//go:embed static/transfers.js static/files.js static/folder-access.js static/icons.js static/logs.js static/network.js static/overview.js static/ports.js
+//go:embed static/docker.js static/shop.js static/grants.js static/autotask.js static/accounts.js static/appliance.js static/chunks.js static/console.js static/controls.js static/core.js static/desktop.js
+//go:embed static/transfers.js static/file-jobs.js static/firewall.js static/files.js static/folder-access.js static/icons.js static/logs.js static/network.js static/memory.js static/overview.js static/ports.js
 //go:embed static/profile.js static/protection.js static/reboot.js static/remote.js static/rfb-input.js
 //go:embed static/shares.js static/shortcuts.js static/storage-members.js static/storage.js static/system.js static/theme.js static/ups.js static/virtual.js static/vm-networks.js
 var desktop embed.FS
@@ -75,54 +76,59 @@ type Config struct {
 	Demo               bool
 	Workers            map[string]int
 	TLS                *secure.WebTLS
-	CheckVolume        func(string, *os.File) error
+	VolumeIdentity     func(string, *os.File) (string, error)
+	VolumeRevision     func() int64
 }
 type Server struct {
-	autoTask    addOnState
-	extra       component
-	exportMu    sync.Mutex
-	sftp        fileGateway
-	offline     availability
-	inbox       *notify.Center
-	codes       challengeBook
-	images      chan struct{}
-	ports       *ports.Manager
-	entranceMu  sync.Mutex
-	announced   ports.Bindings
-	relay       *gateway
-	maintenance maintenanceAlerts
-	shareAlerts maintenanceAlerts
-	releases    releases
-	loops       sync.WaitGroup
-	powerGate   sync.Mutex
-	writeGate   sync.RWMutex
-	stopping    bool
-	reboot      rebootWatch
-	guard       *loginguard.Guard
-	media       *media.Controller
-	volumeMu    sync.RWMutex
-	ioGate      volumeIO
-	networkMu   sync.Mutex
-	systemMu    sync.Mutex
-	setupMu     sync.Mutex
-	shortcuts   sync.Map // user -> *shortcutBook
-	managed     bool
-	dir         string
-	demo        bool
-	host        host.API
-	store       *model.Store
-	files       *vault.FS
-	uploads     *vault.Uploads
-	audit       audit
-	auth        auth
-	hub         console.Hub
-	plugins     *plugin.Broker
-	metrics     metrics
-	health      healthCache
-	webTLS      *secure.WebTLS
-	otpTag      string
-	static      http.Handler
-	cancel      context.CancelFunc
+	shop           shopFront
+	autoTask       addOnState
+	extra          component
+	exportMu       sync.Mutex
+	sftp           fileGateway
+	offline        availability
+	inbox          *notify.Center
+	codes          challengeBook
+	images         chan struct{}
+	ports          *ports.Manager
+	entranceMu     sync.Mutex
+	announced      ports.Bindings
+	relay          *gateway
+	maintenance    maintenanceAlerts
+	shareAlerts    maintenanceAlerts
+	releases       releases
+	loops          sync.WaitGroup
+	powerGate      sync.Mutex
+	writeGate      sync.RWMutex
+	stopping       bool
+	reboot         rebootWatch
+	guard          *loginguard.Guard
+	media          *media.Controller
+	volumeMu       sync.RWMutex
+	volumeRevision func() int64
+	ioGate         volumeIO
+	fileQueue      fileQueue
+	networkMu      sync.RWMutex
+	networkChanged chan struct{}
+	systemMu       sync.Mutex
+	setupMu        sync.Mutex
+	shortcuts      sync.Map // user -> *shortcutBook
+	managed        bool
+	dir            string
+	demo           bool
+	host           host.API
+	store          *model.Store
+	files          *vault.FS
+	uploads        *vault.Uploads
+	audit          audit
+	auth           auth
+	hub            console.Hub
+	plugins        *plugin.Broker
+	metrics        metrics
+	health         healthCache
+	webTLS         *secure.WebTLS
+	otpTag         string
+	static         http.Handler
+	cancel         context.CancelFunc
 }
 
 func New(cfg Config) (*Server, error) {
@@ -132,7 +138,7 @@ func New(cfg Config) (*Server, error) {
 	if e := os.MkdirAll(cfg.Dir, 0700); e != nil {
 		return nil, e
 	}
-	s := &Server{autoTask: addOnState{calls: make(chan struct{}, 5)}, ports: cfg.Ports, managed: cfg.Managed, dir: cfg.Dir, demo: cfg.Demo, host: cfg.Host, webTLS: cfg.TLS}
+	s := &Server{networkChanged: make(chan struct{}), autoTask: addOnState{calls: make(chan struct{}, 5)}, ports: cfg.Ports, managed: cfg.Managed, dir: cfg.Dir, demo: cfg.Demo, host: cfg.Host, webTLS: cfg.TLS}
 	// Distinguish the same account name on different devices. This is
 	// only an authenticator label. Certificate renewal cannot change a key.
 	if cfg.TLS != nil {
@@ -146,11 +152,18 @@ func New(cfg Config) (*Server, error) {
 	s.sftp = fileGateway{writers: make(chan struct{}, 4), tickets: make(map[string]shareTicket), sessions: make(map[net.Conn]*fileSession)}
 	s.reboot.load(s.dir)
 	s.guard = loginguard.Open(s.dir)
-	s.files = vault.NewManaged(cfg.Volumes, s.store, cfg.CheckVolume)
+	s.files = vault.NewManaged(cfg.Volumes, s.store, cfg.VolumeIdentity)
+	s.volumeRevision = cfg.VolumeRevision
 	s.uploads = vault.NewUploads(s.files)
 	s.audit.file = filepath.Join(cfg.Dir, "audit.jsonl")
 	if e = s.audit.load(); e != nil {
 		s.warn("审计记录无法完整读取", "请核对 audit.jsonl 文件类型、权限与磁盘空间，部分新活动可能仅在内存中可见。", "events", e)
+	}
+	s.shop.running = map[string]context.CancelFunc{}
+	if cfg.Demo {
+		s.shop.service = shop.NewDemo()
+	} else if h, ok := cfg.Host.(shop.Transport); ok {
+		s.shop.service = h
 	}
 	s.auth.init()
 	s.images = make(chan struct{}, 2)
@@ -165,6 +178,9 @@ func New(cfg Config) (*Server, error) {
 		if e = s.seed(cfg.Volumes); e != nil {
 			return nil, e
 		}
+	}
+	if s.store.MissingPreference() {
+		s.warn("首选存储池已失效", "已忽略未登记的首选位置，请核对存储池后重新选择。账户和目录权限保持不变。", "storage", nil)
 	}
 	if cfg.WorkersUnavailable {
 		s.WorkerFailure(errToolsOffline)
@@ -182,13 +198,22 @@ func New(cfg Config) (*Server, error) {
 	}
 	s.static = http.FileServerFS(static)
 	s.loadReleases()
+	s.refreshHomes()
 	s.metrics.init(s.demo)
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
+	s.fileQueue.init(ctx)
+	if err := s.openFileJournal(); err != nil {
+		s.fileQueue.journal = ""
+		s.warn("后台文件任务已暂停", "请核对 file-jobs-active.json 的格式、权限与系统可用空间。文件浏览和下载仍可用。", "events", err)
+	}
 	if cfg.testComponent != nil {
 		s.extra = cfg.testComponent(ctx, s)
 	}
 	if cfg.Managed && !cfg.Demo {
+		if err := s.startComponentGate(ctx); err != nil {
+			s.warn("附加组件出口已禁用", "请检查组件服务用户与本机通信目录。", "system", err)
+		}
 		if cfg.SFTP == nil {
 			s.warn("SFTP 组件未就绪", "请检查专用服务身份，管理 SSH 不受影响。", "shares", os.ErrPermission)
 		} else if err := s.startSFTP(ctx, *cfg.SFTP); err != nil {
@@ -207,6 +232,9 @@ func New(cfg Config) (*Server, error) {
 	s.audit.system("web", "管理服务启动", "版本 "+Version, "", true)
 	s.loops.Go(func() { s.media.Watch(ctx) })
 	s.loops.Go(func() { s.monitor(ctx) })
+	if s.shop.service != nil && !s.demo {
+		s.loops.Go(func() { s.shopTimer(ctx) })
+	}
 	s.loops.Go(func() { s.inbox.Run(ctx) })
 	s.loops.Go(func() { s.watchAlerts(ctx) })
 	if cfg.Managed && !cfg.Demo {
@@ -223,6 +251,7 @@ func (s *Server) ConsoleName() string { return s.store.Snapshot().SystemName }
 func (s *Server) Broker() *plugin.Broker { return s.plugins }
 func (s *Server) Close() {
 	s.cancel()
+	s.fileQueue.close()
 	s.loops.Wait()
 	if s.extra != nil {
 		s.extra.close()
@@ -243,6 +272,7 @@ func (s *Server) seed(volumes string) error {
 	}
 	if e = s.store.Update(func(d *model.State) error {
 		d.HomePool = "ocean"
+		d.PoolUsers = map[string][]string{"ocean": {demoUser}, "pearl": {demoUser}}
 		d.Users[demoUser] = model.Account{Role: "admin", Password: pass, Revision: 1}
 		d.Groups = []string{"family", "studio"}
 		d.Rules = []model.Rule{{Path: "/ocean", Subject: "group:family", Allow: model.Read | model.Browse}}
@@ -250,7 +280,7 @@ func (s *Server) seed(volumes string) error {
 	}); e != nil {
 		return e
 	}
-	for _, dir := range []string{"local/data/下载", "local/data/安装镜像", "local/data/报告", "ocean/data/alice", "ocean/data/影像馆", "ocean/data/文档", "ocean/data/音乐", "ocean/data/项目资料"} {
+	for _, dir := range []string{"pearl/data/system", "pearl/data/user/alice", "pearl/data/下载", "pearl/data/安装镜像", "pearl/data/报告", "ocean/data/system", "ocean/data/user/alice", "ocean/data/影像馆", "ocean/data/文档", "ocean/data/音乐", "ocean/data/项目资料"} {
 		if e = os.MkdirAll(filepath.Join(volumes, dir), 0700); e != nil {
 			return e
 		}
@@ -260,13 +290,13 @@ func (s *Server) seed(volumes string) error {
 		return e
 	}
 	for name, b := range map[string][]byte{
-		"ocean/data/影像馆/作死Nas · 夏日.png": wall,
-		"ocean/data/alice/相册清单.txt":     []byte("海岸 · 夏日\n"),
-		"ocean/data/alice/相册清单（副本）.txt": []byte("海岸 · 夏日\n"),
-		"ocean/data/文档/使用说明.txt":        []byte("欢迎来到 作死Nas。\n\n这是本机临时演示。文件操作在独立目录中真实执行。\n演示数据将在程序退出时清理。请勿存入重要资料。\n"),
-		"ocean/data/项目资料/归档计划.md":       []byte("# 归档计划\n\n- 核对文件摘要\n- 验证离线备份\n- 做一次恢复演练\n"),
-		"ocean/data/文档/归档计划（副本）.md":     []byte("# 归档计划\n\n- 核对文件摘要\n- 验证离线备份\n- 做一次恢复演练\n"),
-		"ocean/data/欢迎使用.txt":           []byte("作死Nas\n打开底部程序坞，开始探索你的私有存储。\n"),
+		"ocean/data/影像馆/作死Nas · 夏日.png":      wall,
+		"ocean/data/user/alice/相册清单.txt":     []byte("海岸 · 夏日\n"),
+		"ocean/data/user/alice/相册清单（副本）.txt": []byte("海岸 · 夏日\n"),
+		"ocean/data/文档/使用说明.txt":             []byte("欢迎来到 作死Nas。\n\n这是本机临时演示。文件操作在独立目录中真实执行。\n演示数据将在程序退出时清理。请勿存入重要资料。\n"),
+		"ocean/data/项目资料/归档计划.md":            []byte("# 归档计划\n\n- 核对文件摘要\n- 验证离线备份\n- 做一次恢复演练\n"),
+		"ocean/data/文档/归档计划（副本）.md":          []byte("# 归档计划\n\n- 核对文件摘要\n- 验证离线备份\n- 做一次恢复演练\n"),
+		"ocean/data/欢迎使用.txt":                []byte("作死Nas\n打开底部程序坞，开始探索你的私有存储。\n"),
 	} {
 		if e = os.WriteFile(filepath.Join(volumes, name), b, 0600); e != nil {
 			return e
@@ -464,6 +494,8 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) (any, error) {
 		return nil, os.ErrPermission
 	}
 	switch method + " " + p {
+	case "GET /api/shop", "POST /api/shop", "PUT /api/shop":
+		return s.shopAPI(w, r, a)
 	case "GET /api/login-protection", "POST /api/login-protection":
 		return s.loginProtection(w, r, a)
 	case "GET /api/ping":
@@ -501,7 +533,7 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) (any, error) {
 		if e != nil {
 			return nil, e
 		}
-		result := map[string]any{"home": s.store.Snapshot().Home(a.User), "quota": s.store.Snapshot().Users[a.User].Quota, "volumes": volumes, "host": s.store.Snapshot().DeviceName(), "events": s.audit.list(a.User, a.Admin, 8)}
+		result := map[string]any{"homes": s.files.VisibleHomes(a.User), "home": s.store.Snapshot().Home(a.User), "quota": s.store.Snapshot().Users[a.User].Quota, "volumes": volumes, "host": s.store.Snapshot().DeviceName(), "events": s.audit.list(a.User, a.Admin, 8)}
 		if tag := s.shortcutTag(a); tag != "" {
 			result["shortcutTag"] = tag
 		}
@@ -533,14 +565,21 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) (any, error) {
 			return nil, os.ErrPermission
 		}
 		d := s.store.Snapshot()
-		used, reserved, err := s.files.Usage(r.Context(), target)
+		home := d.Home(target)
+		if pool := r.URL.Query().Get("pool"); pool != "" {
+			if !d.HasHome(pool, target) {
+				return nil, os.ErrNotExist
+			}
+			home = model.HomePath(pool, target)
+		}
+		used, reserved, err := s.files.UsageAt(r.Context(), home)
 		if err != nil {
 			return nil, err
 		}
 		if s.store.Snapshot() != d {
 			return nil, vault.ErrChanged
 		}
-		return map[string]any{"home": d.Home(target), "quota": d.Users[target].Quota, "used": used, "reserved": reserved}, nil
+		return map[string]any{"home": home, "quota": d.Users[target].Quota, "used": used, "reserved": reserved}, nil
 	case "GET /api/logs":
 		switch r.URL.Query().Get("view") {
 		case "", "user":
@@ -555,6 +594,10 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) (any, error) {
 			}
 		}
 		return nil, os.ErrPermission
+	case "GET /api/homes":
+		return s.personalListing(r, a)
+	case "GET /api/file-jobs", "POST /api/file-jobs":
+		return s.fileJobAPI(w, r, a)
 	case "GET /api/activity":
 		return s.recentFiles(a.User), nil
 	case "GET /api/events":
@@ -648,12 +691,18 @@ func (s *Server) hostAPI(w http.ResponseWriter, r *http.Request, a session) (any
 		q := r.URL.Query()
 		req := host.Request{Op: q.Get("op"), Name: q.Get("name")}
 		switch req.Op {
-		case "firewall", "interfaces", "ups":
+		case "firewall", "interfaces", "ups", "swap", "docker":
 			if !s.managed || a.Scope != "" || remoteLease(r) != nil {
 				return nil, os.ErrPermission
 			}
 			return s.host.Do(r.Context(), req)
-		case "inventory", "monitor", "services", "smart", "logs", "vms", "vm-network", "vm-networks":
+		case "inventory", "monitor":
+			reply, err := s.host.Do(r.Context(), req)
+			if err == nil {
+				s.reconcileInventory(&reply)
+			}
+			return reply, err
+		case "services", "smart", "logs", "vms", "vm-network", "vm-networks":
 			return s.host.Do(r.Context(), req)
 		default:
 			return nil, os.ErrPermission
@@ -667,10 +716,17 @@ func (s *Server) hostAPI(w http.ResponseWriter, r *http.Request, a session) (any
 		return nil, e
 	}
 	v := in.Request
-	if v.System != nil || v.Exports != nil {
+	if v.System != nil || v.Exports != nil || v.Docker != nil && v.Op != "docker" {
 		return nil, os.ErrPermission
 	}
 	switch v.Op {
+	case "swap", "docker":
+		if !s.managed || a.Scope != "" || remoteLease(r) != nil || v.Action == "" {
+			return nil, os.ErrPermission
+		}
+		if err := s.alive(a); err != nil {
+			return nil, err
+		}
 	case "ups":
 		if !s.managed || a.Scope != "" || remoteLease(r) != nil || v.Action != "save" || v.UPS == nil {
 			return nil, os.ErrPermission
@@ -694,7 +750,7 @@ func (s *Server) hostAPI(w http.ResponseWriter, r *http.Request, a session) (any
 			v.Local = addr.IP.String()
 		}
 	case "firewall":
-		if !s.managed || a.Scope != "" || remoteLease(r) != nil || v.Action != "save" || v.Firewall == nil {
+		if !s.managed || a.Scope != "" || remoteLease(r) != nil || !(v.Action == "save" && v.Firewall != nil || (v.Action == "keep" || v.Action == "restore") && v.Firewall == nil) {
 			return nil, os.ErrPermission
 		}
 		if err := s.alive(a); err != nil {
@@ -714,11 +770,25 @@ func (s *Server) hostAPI(w http.ResponseWriter, r *http.Request, a session) (any
 	}
 	v.Owner = a.ID
 	target := strings.TrimSpace(v.Name + " " + v.Action)
+	if v.Op == "docker" && v.Docker != nil {
+		d := v.Docker
+		switch {
+		case d.Create != nil:
+			target = v.Action + " " + d.Create.Name
+		case d.Repository != "":
+			target = v.Action + " " + d.Registry + "/" + d.Repository + ":" + d.Tag
+		default:
+			target = v.Action + " " + d.ID
+		}
+	}
 	if v.Op == "ups" {
 		target = fmt.Sprintf("UPS · %s · 自动关机 %t", v.UPS.Mode, v.UPS.Shutdown)
 	}
 	if v.Op == "firewall" {
-		target = fmt.Sprintf("防火墙启用 %t · %s · %d 条规则", v.Firewall.Enabled, v.Firewall.Default, len(v.Firewall.Rules))
+		target = "防火墙 " + v.Action
+		if v.Firewall != nil {
+			target = fmt.Sprintf("防火墙启用 %t · 入站 %s · 出站 %t %s · %d 条规则", v.Firewall.Enabled, v.Firewall.Default, v.Firewall.Output, v.Firewall.OutputDefault, len(v.Firewall.Rules))
+		}
 	}
 	if v.Op == "reclaim" {
 		target = "复用磁盘 " + v.Name + " " + strings.Join(v.Disks, ",") + " " + secure.Digest(v.Token)[:12]
@@ -745,6 +815,9 @@ func (s *Server) hostAPI(w http.ResponseWriter, r *http.Request, a session) (any
 	}
 	if out.Plan != nil {
 		target = out.Plan.Name + " " + strings.Join(v.Disks, ",") + " " + secure.Digest(out.Plan.Token)[:12]
+	}
+	if e == nil && (v.Op == "commit" || v.Op == "mount" || v.Op == "adopt") {
+		s.refreshHomes()
 	}
 	s.audit.result(a.User, ip(r), "主机 · "+v.Op, target, e)
 	return out, e

@@ -89,7 +89,7 @@ func (fs *FS) TrashIf(who, p, tag string) (Trashed, error) {
 		return out, e
 	}
 	defer t.Close()
-	out = Trashed{vol + ":" + id, strings.TrimPrefix(who, "personal:"), p, fi.Size, fi.Dir, time.Now().UTC()}
+	out = Trashed{vol + ":" + id, s.ActingUser(who), p, fi.Size, fi.Dir, time.Now().UTC()}
 	m, e := openAt(t, "info.json", syscall.O_WRONLY|syscall.O_CREAT|syscall.O_EXCL, 0600)
 	if e != nil {
 		return out, e

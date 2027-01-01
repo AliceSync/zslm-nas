@@ -134,8 +134,8 @@ func (f *fixture) checkData(lan *client) {
 	}
 	require(f.apt.Load() == 1 && file(dest) == aptContent, "APT fixture or proxy not used")
 	fmt.Println("OK apt-helper fetched local data using system proxy settings, verified TLS and SHA-256")
-	// The core build has no external application or download queue. Upload
-	// the multipart fixture as an administrator and check its event delivery.
+	// Legacy extension endpoints stay retired. Only the new signed store
+	// is present. The test writes to the lab data pool, never the OS disk.
 	for _, endpoint := range []string{"downloads", "store", "app-data"} {
 		lan.call("/api/"+endpoint, nil, 404)
 	}
@@ -154,15 +154,17 @@ func (f *fixture) checkData(lan *client) {
 	data, err := io.ReadAll(io.LimitReader(r.Body, int64(len(f.sample))+1))
 	must(err)
 	require(r.StatusCode == 200 && string(data) == f.sample, "uploaded file mismatch")
-	fmt.Println("OK inactive extensions, authenticated upload and exact NAS readback")
+	fmt.Println("OK retired endpoints, authenticated upload and exact NAS pool readback")
 }
 
 func main() {
 	require(os.Geteuid() != 0 && len(os.Args) == 2, "run through tools/lab/smoke-cloud.py")
-	serial, err := os.ReadFile("/sys/block/vda/serial")
-	if err != nil {
-		serial, err = os.ReadFile("/sys/block/vda/device/serial")
-	}
+	// Only the fixture's root partition may attest the guest. Never accept a
+	// matching serial on an unrelated data disk.
+	mount, err := exec.Command("/usr/bin/findmnt", "-n", "-o", "SOURCE", "/").Output()
+	dev := map[string]string{"/dev/vda3": "/dev/vda", "/dev/nvme0n1p3": "/dev/nvme0n1"}[strings.TrimSpace(string(mount))]
+	require(err == nil && dev != "", "not the disposable root partition")
+	serial, err := exec.Command("/usr/bin/lsblk", "-dn", "-o", "SERIAL", dev).Output()
 	require(err == nil && strings.TrimSpace(string(serial)) == "ZSLMNAS-QEMU-01", "not the disposable system disk")
 	if os.Args[1] == "prepare" {
 		c, k, e := protocol.SelfSigned(false, "dns.zslmnas.test", fileHost)

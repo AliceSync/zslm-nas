@@ -142,13 +142,13 @@ func TestShareAdministrationAndQuota(t *testing.T) {
 	member := makeBrowser(t, ts)
 	member.csrf = parse(t, member.call(200, "POST", "/api/login", credential{User: "reader", Password: testPW}))["csrf"].(string)
 	member.call(403, "GET", "/api/shares?protocol=webdav", nil)
-	member.call(403, "POST", "/api/shares", map[string]any{"action": "add", "protocol": "webdav", "root": "/local/reader"})
-	member.call(400, "POST", "/api/account", map[string]any{"action": "dav", "root": "/local/reader"})
-	b.dav, _ = addDAV(t, b, "photos", "/local/reader", "write")
+	member.call(403, "POST", "/api/shares", map[string]any{"action": "add", "protocol": "webdav", "root": "/local/user/reader"})
+	member.call(400, "POST", "/api/account", map[string]any{"action": "dav", "root": "/local/user/reader"})
+	b.dav, _ = addDAV(t, b, "photos", "/local/user/reader", "write")
 	b.davLogin = "zs_photos"
 	b.call(201, "PUT", "/dav/photos/file", "12345")
 	b.call(507, "PUT", "/dav/photos/other", "6")
-	member.call(200, "GET", "/api/content?path=/local/reader/file", nil)
+	member.call(200, "GET", "/api/content?path=/local/user/reader/file", nil)
 	b.call(204, "DELETE", "/dav/photos/file", nil)
 	b.call(507, "PUT", "/dav/photos/other", "6")
 }
@@ -198,7 +198,7 @@ func TestGuestDAVDirectLANOnly(t *testing.T) {
 func TestDAVAuditAndAdministratorDelivery(t *testing.T) {
 	s, _, b := coreFixture(t)
 	b.call(200, "POST", "/api/policy", map[string]any{"action": "addUser", "name": "reader", "role": "member", "newPassword": testPW, "revision": s.store.Snapshot().Revision})
-	key, id := addDAV(t, b, "camera", "/local/tester", "write")
+	key, id := addDAV(t, b, "camera", "/local/user/tester", "write")
 	b.davLogin, b.dav = "zs_camera", key
 	const p = "/dav/camera/photo"
 	b.call(201, "PUT", p, "private-image-payload")
@@ -212,7 +212,7 @@ func TestDAVAuditAndAdministratorDelivery(t *testing.T) {
 			t.Fatal("sensitive share detail in file audit")
 		}
 	}
-	for _, x := range []string{"webdav:camera", "WebDAV GET", "WebDAV MOVE", "/local/tester/photo → /local/tester/holiday", "请求条件", "附带属性"} {
+	for _, x := range []string{"webdav:camera", "WebDAV GET", "WebDAV MOVE", "/local/user/tester/photo → /local/user/tester/holiday", "请求条件", "附带属性"} {
 		if !strings.Contains(records, x) {
 			t.Errorf("missing %q from administrator audit", x)
 		}

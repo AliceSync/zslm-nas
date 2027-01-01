@@ -77,7 +77,7 @@ await signedInGuest(async ({js,shot,show,until,click,send,input})=>{
     await click('#popup [data-act=vm]')
     await click('.app-vm [data-act=new]')
     await show('dialog[open] [name=path]')
-    await confirm({name:'nested',path:'/local/install.iso',cpus:2,memory:1536,net:'none',
+    await confirm({name:'nested',path:'/vmdata/install.iso',cpus:2,memory:1536,net:'none',
       disk:16,pool0:'vmdata',format0:'qcow2',bus0:'virtio'})
     await verify(true,'running')
     await click('.app-vm [data-act=console]')

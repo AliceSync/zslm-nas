@@ -12,7 +12,10 @@ import (
 
 	"github.com/AliceSync/zslm-nas/internal/addon"
 	"github.com/AliceSync/zslm-nas/internal/host"
+	"github.com/AliceSync/zslm-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/netcfg"
 	"github.com/AliceSync/zslm-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/shop"
 )
 
 const addOnPath = "/api/addons/autotask"
@@ -28,10 +31,16 @@ type addOnProgress struct {
 	Loaded int64  `json:"loaded,omitempty"`
 }
 type addOnView struct {
-	Releases  []addon.Release `json:"releases"`
-	Status    *addon.Status   `json:"status,omitempty"`
-	Operation *addOnProgress  `json:"operation,omitempty"`
-	Demo      bool            `json:"demo"`
+	Releases  []addon.Release   `json:"releases"`
+	Status    *addon.Status     `json:"status,omitempty"`
+	Operation *addOnProgress    `json:"operation,omitempty"`
+	Demo      bool              `json:"demo"`
+	Revision  uint64            `json:"revision"`
+	Adapter   *shop.Package     `json:"adapter,omitempty"`
+	Homes     []string          `json:"homes,omitempty"`
+	Grant     *model.Instance   `json:"grant,omitempty"`
+	Effective []model.Directory `json:"effective,omitempty"`
+	Usage     *addon.Usage      `json:"usage,omitempty"`
 }
 
 func (a *addOnState) current() *addOnProgress {
@@ -108,16 +117,21 @@ func (s *Server) autoTaskAPI(w http.ResponseWriter, r *http.Request, a session) 
 		}
 		st, e := s.taskControl(ctx, "status", "")
 		view.Status = st
+		if e == nil && remoteLease(r) == nil {
+			s.taskView(&view, a)
+			if st.Running {
+				view.Usage, _ = addon.VolumeUsage(ctx)
+			}
+		}
 		return view, e
 	}
 	if s.demo {
 		return nil, os.ErrPermission
 	}
-	var in struct {
-		Version string `json:"version"`
-		Action  string `json:"action"`
-		Token   string `json:"token"`
+	if a.Scope != "" || remoteLease(r) != nil {
+		return nil, os.ErrPermission
 	}
+	var in componentInput
 	upload := r.Method == "PUT"
 	if upload {
 		if strings.Split(r.Header.Get("Content-Type"), ";")[0] != "application/octet-stream" {
@@ -132,7 +146,22 @@ func (s *Server) autoTaskAPI(w http.ResponseWriter, r *http.Request, a session) 
 	if !secure.Hex(in.Token, 32) {
 		return nil, addon.ErrRequest
 	}
-	name := map[string]string{"install": "安装", "start": "启动", "stop": "停止", "uninstall": "卸载"}[in.Action]
+	switch in.Action {
+	case "grant", "browse", "import", "export", "tasks":
+		if in.Version != "" {
+			return nil, addon.ErrRequest
+		}
+		if !s.autoTask.begin("组件权限与目录操作", 0) {
+			return nil, addon.ErrBusy
+		}
+		defer s.autoTask.end()
+		return s.componentAction(r, a, in)
+	case "purge", "rollback", "snapshot":
+		if !in.Accept {
+			return nil, addon.ErrRequest
+		}
+	}
+	name := map[string]string{"install": "安装", "start": "启动", "stop": "停止", "uninstall": "卸载", "enable": "开启自启", "disable": "关闭自启", "purge": "清除数据", "snapshot": "创建还原点", "rollback": "恢复还原点"}[in.Action]
 	if name == "" || in.Action != "install" && in.Version != "" {
 		return nil, addon.ErrRequest
 	}
@@ -159,6 +188,12 @@ func (s *Server) autoTaskAPI(w http.ResponseWriter, r *http.Request, a session) 
 		view.Status, e = s.installTask(w, r, a, release, in.Token, upload)
 	} else {
 		view.Status, e = s.taskControl(ctx, in.Action, in.Token)
+	}
+	if e == nil && (in.Action == "uninstall" || in.Action == "purge" || in.Action == "rollback") {
+		e = s.releaseGrants(model.TaskService)
+	}
+	if e == nil {
+		s.taskView(&view, a)
 	}
 	s.audit.result(a.User, ip(r), "AutoTask · "+name, release.Version, e)
 	return view, e
@@ -189,11 +224,11 @@ func (s *Server) installTask(w http.ResponseWriter, r *http.Request, a session, 
 		b, e = addon.DecodeArchive(v.Version, http.MaxBytesReader(w, r.Body, v.Bytes+1), s.autoTask.loaded)
 	} else {
 		s.autoTask.phase("下载并核对发行包")
-		profile, err := s.networkProfile(ctx)
+		profile, err := s.watchNetwork(ctx, cancel)
 		if err != nil {
 			return nil, err
 		}
-		b, e = addon.Download(ctx, profile, v.Version, s.autoTask.loaded)
+		b, e = addon.Download(ctx, profile.For(netcfg.Addons), v.Version, s.autoTask.loaded)
 	}
 	if e != nil {
 		return nil, e

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"syscall"
 
 	"github.com/AliceSync/zslm-nas/internal/secure"
@@ -30,9 +31,18 @@ func stamp(info os.FileInfo, uid, gid int) (string, error) {
 
 type Registry string
 
+// Revision is a cheap wake-up hint for asynchronous MD publication. It is
+// never used to authorize access. Reconciliation still verifies every mount.
+func (r Registry) Revision() int64 {
+	if info, err := os.Stat(string(r)); err == nil && info.IsDir() {
+		return info.ModTime().UnixNano()
+	}
+	return 0
+}
+
 func (r Registry) file(vol string) string { return filepath.Join(string(r), "ready-"+vol) }
-func (r Registry) Publish(base, vol string, uid, gid int) error {
-	if !volumeName.MatchString(vol) {
+func (r Registry) Publish(base, vol string, uid, gid int, identity string) error {
+	if !volumeName.MatchString(vol) || !secure.Hex(identity, 32) {
 		return ErrVolume
 	}
 	dir := filepath.Join(base, vol)
@@ -49,30 +59,41 @@ func (r Registry) Publish(base, vol string, uid, gid int) error {
 		return e
 	}
 	file := r.file(vol)
-	if e = secure.Replace(file, []byte(v)); e != nil {
+	if e = secure.Replace(file, []byte(v+identity)); e != nil {
 		return e
 	}
 	return os.Chmod(file, 0644)
 }
 
-func (r Registry) Match(vol string, info os.FileInfo, uid, gid int) bool {
+func (r Registry) identity(vol string, info os.FileInfo, uid, gid int) (string, error) {
 	if !volumeName.MatchString(vol) {
-		return false
+		return "", ErrVolume
 	}
 	expected, e := stamp(info, uid, gid)
 	if e != nil {
-		return false
+		return "", ErrVolume
 	}
 	got, e := os.ReadFile(r.file(vol))
-	return e == nil && string(got) == expected
+	id, ok := strings.CutPrefix(string(got), expected)
+	if e != nil || !ok || !secure.Hex(id, 32) {
+		return "", ErrVolume
+	}
+	return id, nil
 }
 
-func (r Registry) Verify(vol string, data *os.File) error {
+func (r Registry) Match(vol string, info os.FileInfo, uid, gid int, expected string) bool {
+	got, e := r.identity(vol, info, uid, gid)
+	return e == nil && got == expected
+}
+
+// Identity ties the live descriptor to a persistent, agent-issued
+// registration. Device and inode numbers can repeat after reformatting.
+func (r Registry) Identity(vol string, data *os.File) (string, error) {
 	info, e := data.Stat()
-	if e != nil || !r.Match(vol, info, os.Geteuid(), os.Getegid()) {
-		return ErrVolume
+	if e != nil {
+		return "", ErrVolume
 	}
-	return nil
+	return r.identity(vol, info, os.Geteuid(), os.Getegid())
 }
 
 // HasMarker is only used to retract a stale publication. It does not

@@ -3,22 +3,87 @@ package vault
 import (
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"slices"
+	"sort"
+	"strings"
 
 	"github.com/AliceSync/zslm-nas/internal/model"
 )
 
-// Called with the namespace locked. No account or new home mapping becomes
-// visible until every directory is safe and durable. Never adopt pre-existing
-// files as personal data, even if a disk was just imported.
+type madeDir struct {
+	root *os.File
+	name string
+}
+
+// Registered checks whether the agent's inventory corresponds to the
+// published policy. Simulated volumes have no agent-issued identity.
+func (fs *FS) Registered(name, id string) bool {
+	return fs.volumeIdentity == nil || id != "" && fs.store.Snapshot().PoolIDs[name] == id
+}
+
+type publishedPool struct{ name, id string }
+
+// Discover only roots that passed the same descriptor verification as file I/O.
+// No guessed paths, no fallback to system storage on a missing mount.
+func (fs *FS) online() ([]publishedPool, error) {
+	dirs, e := os.ReadDir(fs.base)
+	if e != nil {
+		return nil, e
+	}
+	var result []publishedPool
+	for _, dir := range dirs {
+		name := dir.Name()
+		if !dir.IsDir() || !model.Name(name) {
+			continue
+		}
+		var id string
+		f, err := fs.openChecked("/"+name, true, &id)
+		if err == nil {
+			f.Close()
+			result = append(result, publishedPool{name, id})
+		}
+	}
+	return result, nil
+}
+
+// RefreshHomes is also used for the first publication of an asynchronously
+// assembled array. Do not touch policy.json on an ordinary observation.
+func (fs *FS) RefreshHomes() error {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	d := fs.store.Snapshot()
+	if len(d.Users) == 0 {
+		return nil
+	}
+	pools, e := fs.online()
+	if e != nil {
+		return e
+	}
+	// Independent mounts can become writable at different times. A bad
+	// import must never roll back assignments on another, healthy pool.
+	var failed []error
+	for _, pool := range pools {
+		if users, ok := d.PoolUsers[pool.name]; !ok || d.PoolIDs[pool.name] != pool.id || len(users) < len(d.Users) {
+			if err := fs.provision([]publishedPool{pool}, func(*model.State) error { return nil }, false); err != nil {
+				failed = append(failed, fmt.Errorf("%s: %w", pool.name, err))
+			}
+		}
+	}
+	return errors.Join(failed...)
+}
 func (fs *FS) homePolicy(update func(*model.State) error) error {
-	var root *os.File
-	var created []string
+	return fs.provision(nil, update, true)
+}
+
+var errUnchanged = errors.New("no home changes")
+
+func (fs *FS) provision(pools []publishedPool, update func(*model.State) error, explicit bool) error {
+	var created []madeDir
+	var handles []*os.File
 	defer func() {
-		if root != nil {
-			root.Close()
+		for _, f := range handles {
+			f.Close()
 		}
 	}()
 	err := fs.store.Update(func(d *model.State) error {
@@ -26,54 +91,130 @@ func (fs *FS) homePolicy(update func(*model.State) error) error {
 		if e := update(d); e != nil {
 			return e
 		}
-		if d.HomePool == "" {
+		selected := d.HomePool != prev.HomePool
+		if explicit && !selected && len(prev.Users) == len(d.Users) {
 			return nil
 		}
-		if e := d.Validate(); e != nil {
-			return e
+		if explicit {
+			var e error
+			pools, e = fs.online()
+			if e != nil && !os.IsNotExist(e) {
+				return e
+			}
+			if selected && !slices.ContainsFunc(pools, func(p publishedPool) bool { return p.name == d.HomePool }) {
+				return errors.New("所选存储池未挂载")
+			}
 		}
-		change := d.HomePool != prev.HomePool
-		var list []string
+		if d.PoolUsers == nil {
+			d.PoolUsers = map[string][]string{}
+		}
+		var names []string
 		for name := range d.Users {
-			if _, ok := prev.Users[name]; !ok || change {
-				list = append(list, name)
+			if !model.Name(name) {
+				return os.ErrInvalid
 			}
+			names = append(names, name)
 		}
-		if len(list) == 0 {
-			return nil
-		}
-		slices.Sort(list)
-		pool := "/" + d.HomePool
-		var e error
-		root, e = fs.open(pool, true)
-		if e != nil {
-			return fmt.Errorf("默认存储池 %s 不可用，请检查挂载状态", d.HomePool)
-		}
-		for _, name := range list {
-			dest := d.Home(name)
-			if prev.Pinned(dest) {
-				return fmt.Errorf("个人目录 %s 已有关联授权，请先解除关联", dest)
+		sort.Strings(names)
+		changed := false
+		ensure := func(dir *os.File, name string) (*os.File, error) {
+			e := makeDir(dir, name)
+			if e == nil {
+				created = append(created, madeDir{dir, name})
+			} else if !errors.Is(e, os.ErrExist) {
+				return nil, e
 			}
-			if e = makeDir(root, name); e != nil {
-				// Switching back is safe only for an empty, unlinked, unclaimed
-				// directory on this exact mount. New accounts must get fresh paths.
-				_, known := prev.Users[name]
-				if !errors.Is(e, os.ErrExist) {
-					return e
+			f, e := directory(dir, name)
+			if e != nil {
+				return nil, e
+			}
+			handles = append(handles, f)
+			return f, nil
+		}
+		for _, publication := range pools {
+			pool := publication.name
+			assigned, known := d.PoolUsers[pool]
+			if known && d.PoolIDs[pool] != publication.id {
+				if d.Referenced("/" + pool) {
+					return fmt.Errorf("存储池 %s 的身份已改变，请先核对原有目录授权", pool)
 				}
-				if !known || !emptyHome(root, name) {
-					return fmt.Errorf("个人目录 %s 已存在，请先以管理员身份整理同名文件或目录", dest)
-				}
+				// A host operation may have completed just before a power loss.
+				// Neither old assignments nor dormant instance paths can be reused.
+				forgetPool(d, pool)
+				fs.quotas = nil
+				fs.invalidate("/" + pool)
+				assigned, known = nil, false
+			}
+			if known && len(assigned) == len(names) {
 				continue
 			}
-			created = append(created, name)
-			fs.invalidate(dest)
+			var id string
+			root, err := fs.openChecked("/"+pool, true, &id)
+			if err != nil {
+				return err
+			}
+			handles = append(handles, root)
+			if publication.id != id {
+				return ErrChanged
+			}
+			if _, err = ensure(root, "system"); err != nil {
+				return err
+			}
+			users, err := ensure(root, "user")
+			if err != nil {
+				return err
+			}
+			if !known {
+				changed = true
+				d.PoolUsers[pool] = []string{}
+				if id != "" {
+					if d.PoolIDs == nil {
+						d.PoolIDs = make(map[string]string)
+					}
+					d.PoolIDs[pool] = id
+				}
+			}
+			for _, name := range names {
+				if slices.Contains(assigned, name) {
+					continue
+				}
+				dest := model.HomePath(pool, name)
+				// A newly imported home or orphan is visible for administrator recovery,
+				// but is never automatically assigned to a matching new login.
+				if prev.Referenced(dest) {
+					continue
+				}
+				if e := makeDir(users, name); e != nil {
+					if errors.Is(e, os.ErrExist) {
+						if selected && pool == d.HomePool {
+							return fmt.Errorf("已有同名目录 %s，请先由管理员整理原文件", dest)
+						}
+						continue
+					}
+					return fmt.Errorf("创建个人目录 %s 失败：%w", dest, e)
+				}
+				created = append(created, madeDir{users, name})
+				changed = true
+				d.PoolUsers[pool] = append(d.PoolUsers[pool], name)
+				fs.invalidate(dest)
+			}
+			sort.Strings(d.PoolUsers[pool])
+			if d.HomePool == "" {
+				d.HomePool = pool
+				changed = true
+			}
+		}
+		if !explicit && !changed {
+			return errUnchanged
 		}
 		return nil
 	})
+	if errors.Is(err, errUnchanged) {
+		return nil
+	}
 	if err != nil {
-		for _, name := range created {
-			_ = remove(root, name, true)
+		for i := len(created) - 1; i >= 0; i-- {
+			_ = remove(created[i].root, created[i].name, true)
 		}
 	} else {
 		current := fs.store.Snapshot()
@@ -86,12 +227,18 @@ func (fs *FS) homePolicy(update func(*model.State) error) error {
 	return err
 }
 
-func emptyHome(root *os.File, name string) bool {
-	f, e := directory(root, name)
-	if e != nil {
-		return false
+// VisibleHomes is derived from current permissions, device identities and the
+// account's private view, including for administrators.
+func (fs *FS) VisibleHomes(user string) []Entry {
+	fs.mu.RLock()
+	defer fs.mu.RUnlock()
+	d := fs.store.Snapshot()
+	user = strings.TrimPrefix(user, "personal:")
+	out := []Entry{}
+	for _, home := range d.Homes(user) {
+		if v, e := fs.stat("personal:"+user, home, d); e == nil && v.Dir {
+			out = append(out, v)
+		}
 	}
-	defer f.Close()
-	_, e = f.Readdirnames(1)
-	return e == io.EOF
+	return out
 }

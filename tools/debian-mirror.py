@@ -154,6 +154,7 @@ def main():
     p.add_argument("--seed", type=Path, help="extract a verified Debian root for the QEMU builder")
     p.add_argument("--zfs-lab", action="store_true", help="include Debian contrib and OpenZFS/DKMS for an isolated storage lab only")
     p.add_argument("--infrastructure-lab", action="store_true", help="test UPS monitoring, virtual networking and firewall rules with signed Debian tools")
+    p.add_argument("--containers-lab", action="store_true", help="include Debian Docker, CLI and skopeo for offline container tests")
     p.add_argument("--sharing-lab", action="store_true", help="include the signed Debian SMB, NFS and FTPS daemons and test clients")
     p.add_argument("--installer-tools", type=Path, metavar="NEW_DIR", help="extract signed Python, Pillow and Noto CJK files for an unprivileged Debian 13 build")
     p.add_argument("--browser-lab", action="store_true", help="cache Chromium, driver, fonts, OVMF and ISO tools for UI tests only")
@@ -221,6 +222,8 @@ def main():
         wanted.append("hostapd")
     if args.infrastructure_lab:
         wanted += ["nut-client", "nut-server", "nftables", "ovmf", "dnsmasq-base", "iproute2", "netcat-openbsd", "python3", "openssl"]
+    if args.containers_lab:
+        wanted += ["docker.io", "docker-cli", "skopeo"]
     if args.sharing_lab:
         wanted += ["samba", "samba-common-bin", "smbclient", "nfs-kernel-server", "nfs-common", "vsftpd", "openssl", "python3"]
     if args.zfs_lab:

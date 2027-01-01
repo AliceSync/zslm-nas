@@ -30,7 +30,7 @@ function chart(rows){
 }
 
 export function volumeUsage(v){
- if(demo()&&(v.name==='ocean'||v.name==='local')){
+ if(demo()&&(v.name==='ocean'||v.name==='pearl')){
   const [total,percent]=v.name==='ocean'?[4000787030016,42]:[512110190592,17]
   return {total:bytes(total),used:bytes(total*percent/100),percent}
  }

@@ -5,7 +5,7 @@ export let pins={desktop:[],dock:[]}
 let loading,busy=false,ended=false
 const same=(a,b)=>a.app===b.app&&a.path===b.path
 const has=(place,p)=>pins[place].some(x=>same(x,p))
-const valid=p=>p.app==='trash'||p.app==='autotask'&&admin()||apps().some(a=>a.id===p.app)
+const valid=p=>p.app==='trash'||p.app==='sync'||p.app==='autotask'&&admin()||apps().some(a=>a.id===p.app)
 const appName=p=>p.app==='trash'?'回收站':state.apps.get(p.app)?.title||''
 export const pinTitle=p=>p.path?humanPath(p.path):appName(p)
 export const pinDetails=p=>p.path?appName(p)+' · '+p.path:appName(p)

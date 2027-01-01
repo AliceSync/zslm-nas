@@ -52,7 +52,7 @@ async function press(sel){
    await show(sel)
    try{return await send('element/'+await elementID(sel)+'/click',{})}
    catch(err){
-     if(i!==0||!sel.match(/\[data-op=(refresh|detail)\]$/)||!err.message.startsWith('stale element reference'))throw err
+     if(i!==0||!sel.match(/\[data-op=(refresh|detail)\]$|^\.app-system (aside )?\[data-tab=[a-z]+\]$/)||!err.message.startsWith('stale element reference'))throw err
    }
  }
 }
@@ -171,7 +171,10 @@ async function test(){
  await press('dialog [data-section=dns]')
  await fill(dialog('dns'),'doh')
  await fill(dialog('resolvers'),'https://dns.example.net/dns-query')
- await press(dialog('dohProxy'))
+ await press('dialog [data-section=routes]')
+ await fill(dialog('routeService'),'doh')
+ await fill(dialog('dohMode'),'custom')
+ await fill(dialog('dohAddress'),'https://proxy.example.net:9443')
  await press('dialog [data-section=hosts]')
  await fill(dialog('hosts'),'dns.example.net 192.0.2.10\nproxy.example.net 192.0.2.11')
  await submitNAS()
@@ -182,6 +185,7 @@ async function test(){
  await has('.app-system','dns.example.net')
  await press('.app-system [data-tab=dns]')
  await has('.app-system','dns.example.net')
+ await has('.app-system','proxy.example.net:9443')
  await wait(async()=>!await visible('.toast'),'notice')
  await shot('network')
  console.log('PASS  DNS mappings, DoH via proxy and trial confirmation in isolated host adapter')
@@ -254,6 +258,11 @@ async function test(){
  await has('#bar','远程访问')
  await press('#dock [data-do=launch]')
  assert(!await visible('#popup [data-act=remote]'))
+ await press('#popup [data-act=docker]')
+ await has('.app-docker','请在已接管的 NAS 本地管理入口使用 Docker')
+ assert(!await visible('.app-docker [data-act=pull]'))
+ await press('.app-docker [data-act=closeWin]')
+ await press('#dock [data-do=launch]')
  await press('#popup [data-act=system]')
  await press('.app-system aside [data-tab=remote]')
  await has('.app-system','请从本地管理地址修改远程访问设置')
@@ -262,14 +271,18 @@ async function test(){
  assert(!await visible('.app-system [data-tab=protection]'))
  await press('.app-system [data-tab=firewall]')
  await has('.app-system','本地管理地址')
- assert(!await visible('.app-system [data-act=firewall-edit]'))
+ assert(!await visible('.app-system [data-act=fw-settings]'))
  await press('.app-system aside [data-tab=addons]')
- await has('.app-system','当前平台还没有已核对的版本')
+ await has('.component-list','AutoTask')
+ assert(!await visible('.component-list [data-component=docker]'))
+ await press('[data-component=autotask] [data-key=overview]')
+ await press('.app-system [data-key=versions]')
+ await has('.app-system','此平台没有已审核的版本')
  assert(!await visible('.app-system [data-act=addon-install]'))
  await press('#dock [data-do=launch]')
  assert(!await visible('#popup [data-act=autotask]'))
  await press('#popup [data-act=adminfiles]')
- await press('.app-adminfiles aside [data-path="/local"]')
+ await press('.app-adminfiles aside [data-path="/ocean"]')
  await press('.app-adminfiles [data-act=folder-access]')
  await has('.folder-access','本级权限')
  await press('.folder-access [data-access=preview]')

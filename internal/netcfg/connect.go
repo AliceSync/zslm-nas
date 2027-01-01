@@ -27,7 +27,7 @@ func (p Profile) connect(ctx context.Context, target string) (net.Conn, error) {
 		return nil, ErrDNS
 	}
 	for _, a := range addresses {
-		if !ValidIP(a) || a.Unmap().String() == StubIP && proxy.Port() == "871" {
+		if !ValidIP(a) || a.Unmap().String() == StubIP && (proxy.Port() == "871" || proxy.Port() == "872") {
 			continue
 		}
 		raw, e := dialer.DialContext(ctx, "tcp", net.JoinHostPort(a.Unmap().String(), proxy.Port()))

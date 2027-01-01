@@ -54,6 +54,7 @@ type app struct {
 	picked       disk
 	offset       int
 	typed        string
+	allocation   string
 	agree        bool
 	allowMembers bool
 	stage        int
@@ -63,6 +64,10 @@ func (a *app) show(p page, focus string) {
 	a.page, a.focus, a.offset, a.message = p, focus, 0, ""
 	a.agree = false
 	a.typed = ""
+	a.allocation = ""
+	if p == confirm && a.picked.canSplit(32) {
+		a.allocation = "32"
+	}
 	a.password = ""
 }
 
@@ -190,6 +195,12 @@ func (a *app) acceptMember() {
 func (a *app) start() {
 	d, n, typed := a.picked, a.profile, a.typed
 	if a.preview || !a.agree || d.Name == "" || !d.available(a.allowMembers && d.memberConfirmed) || typed != d.Name || a.page != confirm {
+		return
+	}
+	var e error
+	d, e = d.allocation(a.allocation)
+	if e != nil {
+		a.message = e.Error()
 		return
 	}
 	a.show(writing, "")

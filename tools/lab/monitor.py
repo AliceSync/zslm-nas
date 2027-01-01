@@ -62,6 +62,7 @@ def main():
     cmds.add_parser("powerdown", help="request orderly ACPI shutdown")
     cmds.add_parser("shot").add_argument("name", help="new .png inside the VM directory")
     cmds.add_parser("key").add_argument("keys", nargs="+", help="QEMU key names e.g. ret tab shift-tab")
+    cmds.add_parser("unplug", help="disconnect the installer after disk verification").add_argument("kind", choices=("cd", "usb"))
     finish = cmds.add_parser("finish", help="test the installer's final button and verify the guest exit")
     finish.add_argument("choice", choices=("reboot", "off"))
     click = cmds.add_parser("click", help="click in 1024 × 768 installer coordinates")
@@ -73,6 +74,17 @@ def main():
         print(qmp("query-status")["status"])
     elif args.command == "powerdown":
         qmp("system_powerdown")
+    elif args.command == "unplug":
+        if args.kind == "usb":
+            qmp("device_del", id="installstick")
+        else:
+            qmp("eject", id="installcd")
+        for _ in range(30):
+            time.sleep(0.1)
+            if not any(v.get("device") == "media" and v.get("inserted") for v in qmp("query-block")):
+                break
+        else:
+            raise SystemExit("installation medium still connected")
     elif args.command == "shot":
         if not re.fullmatch(r"[\w-]+\.png", args.name) or os.path.lexists(args.name):
             raise SystemExit("use a new PNG name without a directory")

@@ -48,10 +48,10 @@ export async function policy(w,params={}){
     </tbody></table></div>`+
     hint('“我的文件”从个人目录打开。管理员通过“文件管理”访问全部存储。'+(state.me.managed?' 新管理员首次登录后可用同名 SSH 账户和 sudo。系统与服务保留名称不可用。':''))
   }else if(tab==='homes'){
-   body=title('个人目录与配额','默认池 · '+humanPath('/'+data.homePool),action('更改默认池','homePool','disk','compact'))+
-   hint('新用户自动获得同名目录。更改个人目录的访问权限，请直接在该目录上添加用户或组规则。')+
+   body=title('个人目录与配额',data.homePool?'首选池 · '+humanPath('/'+data.homePool):'尚未创建存储池',data.homePool?action('更改首选池','homePool','disk','compact'):'')+
+   hint('每个池为账号建立 user/登录 ID，配额按池独立计算。导入的同名目录须由管理员先整理。')+
    `<div class="table-wrap adapt"><table><thead><tr><th>用户</th><th>目录</th><th>容量上限</th><th></th></tr></thead><tbody>${users.map((u,i)=>`<tr data-i="${i}">
-   <td>${esc(u.name)}</td><td data-label="目录" class="selectable mono">${esc(u.home)}</td><td data-label="容量上限">${u.quota?bytes(u.quota):'不限额'}</td>
+   <td>${esc(u.name)}</td><td data-label="目录" class="selectable mono">${(u.homes||[]).map(esc).join('<br>')||'尚无个人目录'}</td><td data-label="容量上限">${u.quota?bytes(u.quota):'不限额'}</td>
    <td class="actions"><div class="toolbar">${action('用量与配额','quota','disk','compact')}${tool('shield','目录权限','homeRule')}${tool('folder','打开目录','openHome')}</div></td></tr>`).join('')}</tbody></table></div>`
   }else if(tab==='groups'){
    body=title('用户组','编辑用户时可以将其加入多个组。',action('新建组','addGroup','plus','primary'))+
@@ -134,8 +134,8 @@ export async function policy(w,params={}){
   if(act==='homePool'){
    const pools=(await api('files?view=admin&path=/')).items
    const choices=Object.fromEntries(pools.map(v=>[v.name,humanPath(v.path)+' · '+bytes(v.free)+' 可用']))
-   const ok=await dialog('更改默认存储池',select('个人目录位置','name',choices,data.homePool)+hint('会为所有账户创建新目录。旧文件保留在原处，不会复制。原目录将失去默认授权，管理员可从文件管理中转移文件。已有同名文件或非空目录会中止操作。','warning'),{
-    ok:'创建并切换',submit:x=>save('homePool',{name:x.name})})
+   const ok=await dialog('更改默认存储池',select('个人目录位置','name',choices,data.homePool)+hint('首选池仅决定默认写入位置。其他存储池的文件、配额和访问权限保持不变。','warning'),{
+    ok:'切换',submit:x=>save('homePool',{name:x.name})})
    if(ok){
     await sync(true)
     state.me.home=data.users.find(u=>u.name===state.me.user)?.home
@@ -146,12 +146,19 @@ export async function policy(w,params={}){
   }
   const i=Number(b.closest('[data-i]')?.dataset.i)
   const u=data.users[i],g=data.groups[i],r=data.rules[i]
-  if(act==='homeRule')return rule(u.home)
-  if(act==='openHome')return openApp('adminfiles',{path:u.home})
+  if(act==='homeRule'||act==='openHome'){
+   if(!u.home)return notice('请先创建存储池或整理同名目录',true)
+   const home=u.homes.length>1?(await dialog('选择个人目录',select('存储位置','path',Object.fromEntries(u.homes.map(p=>[p,p])),u.home),{ok:'继续',submit:x=>x.path})):u.home
+   if(home)return act==='homeRule'?rule(home):openApp('adminfiles',{path:home})
+   return
+  }
   if(act==='quota'){
-   const q=await api('quota?user='+pathURL(u.name)).catch(()=>null)
-   const text=q?'已用 '+bytes(q.used)+'，上传预留 '+bytes(q.reserved):'用量暂时不可用，请检查存储池。'
-   const result=await dialog('用量与配额 · '+u.name,`<div class="stack-info"><b class="selectable">${esc(u.home)}</b><p>${esc(text)}</p></div>`+
+   let report=''
+   for(const home of u.homes||[]){
+    const q=await api('quota?user='+pathURL(u.name)+'&pool='+pathURL(home.split('/')[1])).catch(()=>null)
+    report+=`<div class="stack-info"><b class="selectable">${esc(home)}</b><p>${q?'已用 '+bytes(q.used)+'，上传预留 '+bytes(q.reserved):'暂时不可用'}</p></div>`
+   }
+   const result=await dialog('用量与配额 · '+u.name,report+
    quotaFields(u.quota)+hint('新限额低于已用空间时会停止新增写入，现有数据会保留。'),{
     ok:'保存配额',submit:x=>save('quota',{name:u.name,quota:readQuota(x)})})
    if(result){draw();await sync(true);notice('配额已更新')}

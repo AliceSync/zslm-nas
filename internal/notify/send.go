@@ -41,7 +41,7 @@ func (s Sender) name() string {
 	}
 	return "作死Nas"
 }
-func (s Sender) connect(ctx context.Context, addr string, lan bool) (net.Conn, error) {
+func (s Sender) connect(ctx context.Context, service, addr string, lan bool) (net.Conn, error) {
 	if s.dial != nil {
 		return s.dial(ctx, addr, lan)
 	}
@@ -49,7 +49,7 @@ func (s Sender) connect(ctx context.Context, addr string, lan bool) (net.Conn, e
 	if err != nil {
 		return nil, err
 	}
-	return p.DialService(ctx, addr, lan)
+	return p.For(service).DialService(ctx, addr, lan)
 }
 
 // Deliver accepts trusted system-generated text only. Neither service replies
@@ -117,7 +117,7 @@ func (s Sender) push(ctx context.Context, c Channel, title, body string) error {
 		DisableKeepAlives: true, DisableCompression: true, ResponseHeaderTimeout: 12 * time.Second, MaxResponseHeaderBytes: 16 << 10,
 		TLSHandshakeTimeout: 10 * time.Second, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: s.roots},
 		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-			return s.connect(ctx, address, c.LAN)
+			return s.connect(ctx, netcfg.Push, address, c.LAN)
 		},
 	}
 	defer tr.CloseIdleConnections()
@@ -184,7 +184,7 @@ func (a *loginAuth) Next(_ []byte, more bool) ([]byte, error) {
 	return nil, ErrMail
 }
 func (s Sender) mail(ctx context.Context, m Mail, title, body string) error {
-	raw, err := s.connect(ctx, net.JoinHostPort(m.Host, strconv.Itoa(m.Port)), m.LAN)
+	raw, err := s.connect(ctx, netcfg.Mail, net.JoinHostPort(m.Host, strconv.Itoa(m.Port)), m.LAN)
 	if err != nil {
 		return err
 	}

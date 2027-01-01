@@ -55,41 +55,41 @@ def portal(g, require):
     policy("addUser",name=person.user,role="member",groups=["family"],newPassword=person.password,quota=10)
     logged = person.api("login",dict(user=person.user,password=person.password))
     person.csrf = logged["csrf"]
-    require(logged["role"]=="member" and logged["home"]=="/local/reader" and logged["systemName"]=="海风小站","member setup")
-    person.api("files?view=personal&path=/local/reader/one",b"12345")
-    person.api("content?view=admin&path=/local/reader/one",expected=403)
+    require(logged["role"]=="member" and logged["home"]=="/scratch/user/reader" and logged["systemName"]=="海风小站","member setup")
+    person.api("files?view=personal&path=/scratch/user/reader/one",b"12345")
+    person.api("content?view=admin&path=/scratch/user/reader/one",expected=403)
     person.api("shares?protocol=webdav",expected=403)
     person.api("media",expected=403)
     person.api("logs?view=system",expected=403)
-    g.api("content?view=personal&path=/local/reader/one",expected=403)
-    require(g.api("content?view=admin&path=/local/reader/one",raw=True)==b"12345","management view")
-    person.api("content?path=/local/demo/sample.txt",expected=403)
-    policy("rule", rule=dict(subject="group:family",path="/local/demo",allow=3))
-    require(person.api("content?path=/local/demo/sample.txt",raw=True)==b"hello-network","group read")
-    person.api("files?path=/local/demo/denied",b"no",403)
+    g.api("content?view=personal&path=/scratch/user/reader/one",expected=403)
+    require(g.api("content?view=admin&path=/scratch/user/reader/one",raw=True)==b"12345","management view")
+    person.api("content?path=/scratch/demo/sample.txt",expected=403)
+    policy("rule", rule=dict(subject="group:family",path="/scratch/demo",allow=3))
+    require(person.api("content?path=/scratch/demo/sample.txt",raw=True)==b"hello-network","group read")
+    person.api("files?path=/scratch/demo/denied",b"no",403)
     print("OK personal and administrator views, named directory, group allow and deny")
 
     def dav(action, **kw):
         return g.api("shares",dict(action=action,protocol="webdav",revision=profiles(),**kw))
 
-    first = dav("add",name="exchange",root="/local/reader",mode="write",days=1)
-    guest = dav("add",name="visitor",root="/local/demo",mode="read",clients=[CLIENT],guest=True)
+    first = dav("add",name="exchange",root="/scratch/user/reader",mode="write",days=1)
+    guest = dav("add",name="visitor",root="/scratch/demo",mode="read",clients=[CLIENT],guest=True)
     cfg = dict(first,pin=g.pin)
     require("client ok" in probe(g,"webdav",cfg),"WebDAV client")
     require(person.api("quota")["used"]==10,"wrong home quota")
-    g.api("files?view=admin&path=/local/reader/extra",b"1",507)
+    g.api("files?view=admin&path=/scratch/user/reader/extra",b"1",507)
     policy("quota",name="reader",quota=15)
-    person.api("files?path=/local/reader/extra",b"1")
+    person.api("files?path=/scratch/user/reader/extra",b"1")
     require(person.api("quota")["used"]==11,"quota after change")
     dav("delete",id=first["id"])
     dav("delete",id=guest["id"])
     require("client ok" in probe(g,"revoked",cfg),"credential revocation")
     print("OK HTTPS/WebDAV dedicated credentials, trusted visitor, quota enforcement and immediate revocation")
 
-    g.api("files?path=/local/demo/allowed.mp4",b"dlna-sample-range")
-    g.api("files?path=/local/demo/restricted.mp4",b"private")
-    policy("rule",rule=dict(subject="group:family",path="/local/demo/restricted.mp4",deny=2))
-    settings = g.api("media",dict(share=dict(user="reader",host=HOST,clients=[CLIENT],root="/local/demo"),revision=profiles()))
+    g.api("files?path=/scratch/demo/allowed.mp4",b"dlna-sample-range")
+    g.api("files?path=/scratch/demo/restricted.mp4",b"private")
+    policy("rule",rule=dict(subject="group:family",path="/scratch/demo/restricted.mp4",deny=2))
+    settings = g.api("media",dict(share=dict(user="reader",host=HOST,clients=[CLIENT],root="/scratch/demo"),revision=profiles()))
     require(settings.get("running"),settings.get("warning","DLNA offline"))
     require("client ok" in probe(g,"dlna",{}),"DLNA client")
     g.api("media", dict(share=None,revision=profiles()))
@@ -103,11 +103,11 @@ def test(g, archive, manifest, require, wait_for):
     print("OK signed Debian file services and clients, stock listeners stayed closed")
     g.sudo(NETWORK)
     g.login()
-    paths = {"library": ("/local/demo",b"hello-network"),"public": ("/local/share",b"visitor"),"other": ("/local/hidden",b"private-host")}
+    paths = {"library": ("/scratch/demo",b"hello-network"),"public": ("/scratch/share",b"visitor"),"other": ("/scratch/hidden",b"private-host")}
     for path, data in paths.values():
         g.api("files", dict(action="mkdir", path=path))
         g.api("files?path="+path+"/sample.txt", data)
-    g.api("files?path=/local/private.txt", b"not-exported")
+    g.api("files?path=/scratch/private.txt", b"not-exported")
     def status(proto):
         return g.api("shares?protocol="+proto)
 
@@ -173,7 +173,7 @@ def test(g, archive, manifest, require, wait_for):
     # Removal with three live protocols must close listeners and release
     # every private bind. Only run after proving this is our generated VM.
     for p in active:
-        started = change(p,"add",name="cleanup",root="/local/demo",host=HOST,mode="read",guest=True,clients=[CLIENT])
+        started = change(p,"add",name="cleanup",root="/scratch/demo",host=HOST,mode="read",guest=True,clients=[CLIENT])
         require(started["engine"]["running"],"uninstall setup "+p)
     g.sudo(r"""
 test "$(lsblk -dn -o SERIAL /dev/nvme0n1)" = ZSLMNAS-QEMU-01
@@ -183,7 +183,7 @@ dpkg --remove zslm-nas
 test ! -e /run/zslm-nas-exports
 if grep -q ' /run/zslm-nas-exports/' /proc/self/mountinfo; then exit 1; fi
 test -z "$(ss -H -ltn 'sport = :445 or sport = :21 or sport = :2049')"
-test "$(cat /srv/zslm-nas/local/data/demo/sample.txt)" = hello-network
+test "$(cat /srv/zslm-nas/scratch/data/demo/sample.txt)" = hello-network
 """)
     print("PASS  package removal closed listeners and unbound shares without removing files")
 

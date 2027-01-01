@@ -44,5 +44,8 @@ mountroot() {
     echo 'ZSLM NAS: checking system image ...' >/dev/console
     (cd "$dir/media/live" && sha256sum -c "$dir/system.sha256") || zslmnas_fail 'image verification failed'
     mount -t squashfs -o loop,ro "$dir/media/live/system.squashfs" "$rootmnt" || zslmnas_fail 'cannot mount verified system'
-    [ -x "$dir/start" ] && [ -x "$dir/installer" ] && [ -x "$rootmnt/bin/sh" ] || zslmnas_fail 'incomplete system'
+    # The prompt allows unplugging the medium once the target is checked.
+    # Keep PID 1 and its final sync, reboot and poweroff independent of SquashFS.
+    cp "$rootmnt/usr/bin/busybox" "$dir/busybox" || zslmnas_fail 'cannot stage shutdown tools'
+    [ -x "$dir/busybox" ] && [ -x "$dir/start" ] && [ -x "$dir/installer" ] && [ -x "$rootmnt/bin/sh" ] || zslmnas_fail 'incomplete system'
 }

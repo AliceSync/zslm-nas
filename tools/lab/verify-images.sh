@@ -35,7 +35,7 @@ cmp LICENSE "$repo/LICENSE"
 [[ $(cat VERSION) == "$v" && -s DEBIAN-SOURCES ]]
 grep -Fxq $'zslm-nas\t'"$v" DEBIAN-PACKAGES
 for dep in grub-pc-bin grub-efi-amd64-bin openssh-server mdadm libvirt-daemon-driver-qemu \
-           ovmf passt dnsmasq-base nftables; do
+           ovmf passt dnsmasq-base nftables util-linux libarchive-tools; do
     awk -F '\t' -v p="$dep" '($1==p || $1==p":amd64") && $2!="" {found=1} END {exit !found}' DEBIAN-PACKAGES ||
         { echo "missing required image component $dep" >&2; exit 1; }
 done
@@ -78,16 +78,16 @@ grep -Fq "squashfs-root$console -> /usr/lib/zslm-nas/getty.conf" root.list
 from_disk "stat $console" >getty
 grep -Fq 'Fast link dest: "/usr/lib/zslm-nas/getty.conf"' getty
 for path in usr/bin/zslm-nas usr/share/doc/zslm-nas/{README.Debian,DEBIAN-PACKAGES,DEBIAN-SOURCES} \
-            usr/lib/systemd/system/zslm-nas{,-net,-agent,-link,-display,-autotask,-sftp,-smb,-nfs,-ftp,-ups,-hostkeys,-maintain@,-plugin@}.service \
+            usr/lib/systemd/system/zslm-nas{,-net,-agent,-link,-display,-autotask,-pull,-sftp,-smb,-nfs,-ftp,-ups,-hostkeys,-maintain@,-plugin@}.service \
             usr/lib/systemd/system/zslm-nas-maintain.timer \
             usr/lib/systemd/system/libvirt-guests.service.d/90-zslm-nas.conf \
             etc/systemd/system/{zfs-import-cache,zfs-import-scan,zfs-mount,zfs-mount@,zfs-share}.service.d/90-zslm-nas.conf \
-            usr/lib/zslm-nas/{getty,sftp}.conf etc/apt/sources.list.d/zslm-nas.sources etc/ssh/sshd_config etc/fstab "$kernel" "$initrd"; do
+            usr/lib/zslm-nas/{getty.conf,sftp.conf,component-dns} etc/apt/sources.list.d/zslm-nas.sources etc/ssh/sshd_config etc/fstab "$kernel" "$initrd"; do
     unsquashfs -cat system.squashfs "$path" >copy
     test -s copy
     from_disk "cat /$path" | cmp - copy
     case "$path" in
-        usr/bin/*|usr/share/doc/zslm-nas/README.Debian|usr/lib/zslm-nas/getty.conf|usr/lib/zslm-nas/sftp.conf|usr/lib/systemd/system/*) tar -xOf package.tar "./$path" | cmp - copy ;;
+        usr/bin/*|usr/share/doc/zslm-nas/README.Debian|usr/lib/zslm-nas/getty.conf|usr/lib/zslm-nas/sftp.conf|usr/lib/zslm-nas/component-dns|usr/lib/systemd/system/*) tar -xOf package.tar "./$path" | cmp - copy ;;
         usr/share/doc/*) cmp "${path##*/}" copy ;;
         etc/ssh/sshd_config) grep -Fxq 'PermitRootLogin no' copy; grep -Fxq 'PrintMotd no' copy ;;
         etc/systemd/*) printf '[Unit]\nConditionPathExists=!/etc/zslm-nas/appliance\n' | cmp - copy ;;
@@ -112,11 +112,12 @@ from_disk "cat /etc/machine-id" >id
 test ! -s id
 unsquashfs -cat system.squashfs etc/machine-id | cmp - id
 from_disk 'ls -p /etc/ssh' >identity
+from_disk 'ls -p /etc/zslm-nas' >>identity
 from_disk 'ls -p /var/lib/zslm-nas' >>identity
 from_disk 'ls -p /var/lib/zslm-nas-link' >>identity
 from_disk 'ls -p /var/lib/zslm-nas-agent' >>identity
 for file in identity root.list; do
-    if grep -E '/(autotask|private\.ext4|ssh_host_[^ /]+|policy\.json(\.initialized)?|bootstrap\.key|cert\.pem|key\.pem|device\.key|connection\.box|remote\.json|netprofile\.json|network-trial\.json|ups\.json|firewall\.json|entrance\.json)(/|$)' "$file"; then
+    if grep -E '/(data-partition|paging\.(swap|json)|docker\.json|array-[^ /]+\.json|autotask|private\.ext4|ssh_host_[^ /]+|policy\.json(\.initialized)?|bootstrap\.key|cert\.pem|key\.pem|device\.key|connection\.box|remote\.json|netprofile\.json|network-trial\.json|ups\.json|firewall\.json|entrance\.json)(/|$)' "$file"; then
         echo 'unexpected machine identity or enrollment state' >&2
         exit 1
     fi

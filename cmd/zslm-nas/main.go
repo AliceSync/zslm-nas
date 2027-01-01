@@ -20,6 +20,7 @@ import (
 	"github.com/AliceSync/zslm-nas/cloud/link"
 	"github.com/AliceSync/zslm-nas/internal/addon"
 	"github.com/AliceSync/zslm-nas/internal/appliance"
+	"github.com/AliceSync/zslm-nas/internal/docker"
 	"github.com/AliceSync/zslm-nas/internal/host"
 	"github.com/AliceSync/zslm-nas/internal/local"
 	"github.com/AliceSync/zslm-nas/internal/netcfg"
@@ -58,7 +59,7 @@ func run(args []string) error {
 		return sftp.Session(ctx, webID)
 	}
 	usage := func() error {
-		return errors.New("用法: zslm-nas demo [-listen 127.0.0.1:9080] | serve | agent | display | link | net-service | autotask | network-reset | worker ID | maintain {daily|manual} | version")
+		return errors.New("用法: zslm-nas demo [-listen 127.0.0.1:9080] | serve | agent | display | link | net-service | autotask | network-reset | firewall-restore | worker ID | maintain {daily|manual} | version")
 	}
 	if len(args) == 0 {
 		return usage()
@@ -75,6 +76,12 @@ func run(args []string) error {
 			return usage()
 		}
 		return appliance.New().Maintain(ctx, args[1])
+	case "docker-copy":
+		uid, _, e := ids(docker.Account)
+		if e != nil || uid != os.Geteuid() {
+			return os.ErrPermission
+		}
+		return docker.CopyWorker(ctx)
 	case "autotask":
 		uid, _, e := ids(addon.Account)
 		webID, _, we := ids("zslm-nas")
@@ -90,6 +97,13 @@ func run(args []string) error {
 		return netcfg.ServeLocal(ctx)
 	case "exports-clean":
 		return host.ReleaseExportRoots(ctx)
+	case "firewall-restore":
+		uid, _, e := ids("zslm-nas")
+		if e != nil || uid == 0 || os.Geteuid() != uid {
+			return errors.New("请在本机使用 sudo -u zslm-nas /usr/bin/zslm-nas firewall-restore")
+		}
+		_, e = host.NewClient(host.Socket).Do(ctx, host.Request{Op: "firewall", Action: "recover"})
+		return e
 	case "network-reset":
 		return appliance.New().ResetNetwork()
 	case "link":
@@ -209,7 +223,8 @@ func frontend(ctx context.Context, demo bool, args []string) error {
 		}
 		cfg.Dir = state
 		cfg.Volumes = "/srv/zslm-nas"
-		cfg.CheckVolume = local.Registry(local.RuntimeDir).Verify
+		cfg.VolumeIdentity = local.Registry(local.RuntimeDir).Identity
+		cfg.VolumeRevision = local.Registry(local.RuntimeDir).Revision
 		cfg.Host = host.NewClient(host.Socket)
 		peers(&cfg, uid, ids)
 	}

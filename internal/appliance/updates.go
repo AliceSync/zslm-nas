@@ -145,16 +145,13 @@ func (m *Engine) apt(ctx context.Context, args ...string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if proxy := cfg.NetworkProfile().EnvironmentProxy(); proxy != "" {
-		addr := proxy + "/"
-		if cfg.Network.APTDirect {
-			addr = "DIRECT"
-		}
+	network := cfg.NetworkProfile()
+	if addr := network.APTTransport(""); addr != "" {
 		// Keep credentials inside the local proxy adapter. Explicit transport
 		// options apply equally to index, preview, download and install.
 		for _, proto := range []string{"https", "http"} {
 			key := "Acquire::" + proto + "::Proxy"
-			fixed = append(fixed, "-o", key+"="+addr, "-o", key+"::deb.debian.org="+addr, "-o", key+"::security.debian.org="+addr)
+			fixed = append(fixed, "-o", key+"="+addr, "-o", key+"::deb.debian.org="+network.APTTransport("deb.debian.org"), "-o", key+"::security.debian.org="+network.APTTransport("security.debian.org"))
 		}
 	}
 	if p, _ := ctx.Value(progressKey{}).(*aptProgress); p != nil && m.stoppingJob(p.job.ID) {
@@ -351,12 +348,15 @@ func (m *Engine) runUpdate(ctx context.Context, job *Report, cfg Settings) error
 	p := &aptProgress{engine: m, job: job, group: m.maintenanceGroup()}
 	ctx = context.WithValue(ctx, progressKey{}, p)
 	job.Route = "系统默认"
-	if cfg.Proxy != "" {
+	switch p := cfg.NetworkProfile(); {
+	case p.APTBroker():
+		job.Route = "APT 专用代理"
+	case p.APTTransport("") == "DIRECT":
+		job.Route = "APT 指定直连"
+	case p.Proxy != "":
 		job.Route = "系统代理"
-		if cfg.Network.APTDirect {
-			job.Route = "APT 指定直连"
-		}
 	}
+
 	if e := m.phase(job, "index", "核对 Debian 签名并刷新索引"); e != nil {
 		return e
 	}
@@ -382,6 +382,14 @@ func (m *Engine) runUpdate(ctx context.Context, job *Report, cfg Settings) error
 				job.Plan = nil
 				return nil
 			}
+			unpacked, err := m.unpackedSize(ctx, changes)
+			if err != nil {
+				return err
+			}
+			job.Plan.InstalledBytes = unpacked
+			if err = m.checkRoom(0, unpacked, !job.Plan.Selection.Upgrade); err != nil {
+				return err
+			}
 			job.Plan.reviewed(changes, time.Now().UTC())
 			return nil
 		}
@@ -406,6 +414,7 @@ func (m *Engine) runUpdate(ctx context.Context, job *Report, cfg Settings) error
 		}
 		tasks = append(tasks, append([]string{"install"}, cfg.Drivers...))
 	}
+	var allocation *os.File
 	for _, action := range tasks {
 		list, e := m.plan(ctx, action)
 		if e != nil {
@@ -420,6 +429,13 @@ func (m *Engine) runUpdate(ctx context.Context, job *Report, cfg Settings) error
 		if err := m.checkStorageUpgrade(list); err != nil {
 			return err
 		}
+		if allocation == nil {
+			allocation, e = LockAllocation(m.Dir)
+			if e != nil {
+				return e
+			}
+			defer allocation.Close()
+		}
 		job.Packages = len(list)
 		job.Bytes, job.Total = 0, 0
 		if e = m.phase(job, "resolve", fmt.Sprintf("核对 %d 个软件包的归档大小", len(list))); e != nil {
@@ -432,6 +448,16 @@ func (m *Engine) runUpdate(ctx context.Context, job *Report, cfg Settings) error
 		p.archives = plannedArchives(raw)
 		p.lastSample = time.Now()
 		p.lastBytes, job.Total = p.archives.count(m.path("/var/cache/apt/archives"))
+		// A daily upgrade may be followed by a separate optional driver
+		// installation. Only the upgrade itself may consume its reserve.
+		optional := !slices.Equal(action, upgrade) && !(job.Kind == "package-apply" && job.Plan.Selection.Upgrade)
+		unpacked, err := m.unpackedSize(ctx, list)
+		if err != nil {
+			return err
+		}
+		if err = m.checkRoom(int64(job.Total)-int64(p.lastBytes), unpacked, optional); err != nil {
+			return err
+		}
 		if e = m.phase(job, "download", fmt.Sprintf("下载并校验安装文件 · %d 个软件包", len(list))); e != nil {
 			return e
 		}
@@ -449,6 +475,9 @@ func (m *Engine) runUpdate(ctx context.Context, job *Report, cfg Settings) error
 			return errChangedPlan
 		}
 		if e = m.checkStorageUpgrade(current); e != nil {
+			return e
+		}
+		if e = m.checkRoom(0, unpacked, optional); e != nil {
 			return e
 		}
 		if e = m.phase(job, "install", fmt.Sprintf("正在解包和配置 · %d 个软件包", len(list))); e != nil {

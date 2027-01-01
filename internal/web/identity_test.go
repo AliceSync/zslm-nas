@@ -62,7 +62,7 @@ func TestEnrollmentRecoveryAndRevocation(t *testing.T) {
 	if len(s.store.Snapshot().Users["tester"].Recovery) != 7 {
 		t.Fatal("recovery code not consumed")
 	}
-	tok, id := addDAV(t, b, "photo", "/local/tester", "read")
+	tok, id := addDAV(t, b, "photo", "/local/user/tester", "read")
 	b.davLogin = "zs_photo"
 	b.dav = tok
 	b.call(207, "PROPFIND", "/dav/photo/", nil, "Depth", "0")

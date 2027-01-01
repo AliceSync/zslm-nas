@@ -44,6 +44,16 @@ if [[ -n $sftp ]]; then
     [[ $sftp =~ ^[1-9][0-9]{3,4}$ && $sftp != "$port" && $sftp != "${ssh:-}" && $sftp != "$http" && $sftp != "$alt" ]] && ((sftp>=1024 && sftp<=65535)) || fail 'invalid SFTP test port'
     net+=",hostfwd=tcp:127.0.0.1:$sftp-:2022"
 fi
+# Only the isolated guestcheck firewall case changes the guest's HTTP
+# listener. This extra loopback forward stays opt-in, including on reboot.
+case "${ZSLMNAS_VM_TRIAL_HTTP:-0}" in
+    0) ;;
+    1)
+        [[ $net != *127.0.0.1:26680-* ]] || fail 'duplicate trial port'
+        net+=",hostfwd=tcp:127.0.0.1:26680-:17080"
+        ;;
+    *) fail 'ZSLMNAS_VM_TRIAL_HTTP must be 0 or 1';;
+esac
 share=/usr/share
 vga=VGA
 args=()
@@ -85,6 +95,11 @@ case "$mode" in
         bus=${ZSLMNAS_VM_BUS:-virtio}
         count=${ZSLMNAS_VM_DATA:-0}
         data_bus=${ZSLMNAS_VM_DATA_BUS:-virtio}
+        os_gib=${ZSLMNAS_VM_OS_GIB:-24}
+        [[ $os_gib =~ ^[1-9][0-9]{1,2}$ ]] && ((os_gib>=16 && os_gib<=128)) || fail 'ZSLMNAS_VM_OS_GIB must be 16..128'
+        if [[ -n ${ZSLMNAS_VM_OS_GIB:-} && ( $mode == raw || ${ZSLMNAS_VM_MD_FIXTURE:-0} != 0 ) ]]; then
+            fail 'new ISO disks only'
+        fi
         [[ $data_bus == virtio || $data_bus == sata && $count =~ ^[0-4]$ ]] || fail 'choose virtio or up to 4 SATA data drives'
         gib=${ZSLMNAS_VM_DATA_GIB:-20}
         [[ $gib =~ ^([2-9]|1[0-9]|20)$ ]] || fail 'ZSLMNAS_VM_DATA_GIB must be 2..20'
@@ -103,13 +118,13 @@ case "$mode" in
             if [[ ${ZSLMNAS_VM_MD_FIXTURE:-0} =~ ^(1|partition)$ ]]; then
                 python3 -I "$lab/md_fixture.py"
             else
-                truncate -s 24G disk.img
+                truncate -s "${os_gib}G" disk.img
             fi
             args+=(-drive "if=none,file=$media,format=raw,readonly=on,id=media")
             if [[ $mode == usb ]]; then
-                args+=(-device usb-storage,drive=media,removable=on,bootindex=1)
+                args+=(-device usb-storage,id=installstick,drive=media,removable=on,bootindex=1)
             else
-                args+=(-device ide-cd,drive=media,bus=ide.1,bootindex=1)
+                args+=(-device ide-cd,id=installcd,drive=media,bus=ide.1,bootindex=1)
             fi
         fi
         if [[ $firmware == uefi ]]; then cp -- "$ovmf/OVMF_VARS_4M.fd" vars.fd; fi

@@ -1,8 +1,8 @@
 # 作死Nas
 
-作死Nas（`zslm-nas`）是非盈利组织[作死联萌](https://zslm.org/)基于 Debian 13 amd64 构建的开源 NAS 系统。通过浏览器管理存储池、个人目录、共享服务和虚拟机。核心 Go 服务仅使用标准库，桌面资源随程序分发。
+作死Nas（`zslm-nas`）是非盈利组织[作死联萌](https://zslm.org/)基于 Debian 13 amd64 构建的开源 NAS 系统。通过浏览器管理存储、个人文件、共享、Docker、应用和虚拟机。核心 Go 服务仅使用标准库，桌面资源随程序分发。
 
-[下载安装](https://github.com/AliceSync/zslm-nas/releases) · [安装指南](docs/INSTALL.md) · [用户手册](docs/USER-GUIDE.md) · [自建中继](cloud/README.md) · [AutoTask](docs/AUTOTASK.md) · [网络与防火墙](docs/NETWORK.md) · [本地构建](docs/BUILD.md) · [QEMU 测试](docs/QEMU.md) · [手动发行](docs/RELEASE.md) · [实测范围](docs/VALIDATION.md)
+[下载安装](https://github.com/AliceSync/zslm-nas/releases) · [安装指南](docs/INSTALL.md) · [用户手册](docs/USER-GUIDE.md) · [自建中继](cloud/README.md) · [Docker](docs/DOCKER.md) · [应用商店](docs/APPLICATIONS.md) · [AutoTask](docs/AUTOTASK.md) · [网络与防火墙](docs/NETWORK.md) · [本地构建](docs/BUILD.md) · [QEMU 测试](docs/QEMU.md) · [手动发行](docs/RELEASE.md) · [实测范围](docs/VALIDATION.md)
 
 ![作死Nas 桌面与程序坞](docs/images/desktop.png)
 
@@ -21,7 +21,7 @@
 
 管理员在网页、TTY、SSH 和 Web SSH 使用相同用户名，例如 `ssh alice@主机地址`。注册时检查系统保留名、账户和组。网页、SSH 和 sudo 默认共用至少 8 个字符的密码，支持独立系统密码。普通用户没有主机登录权限。禁止远程 root 登录。
 
-目前处于开发阶段。请先在隔离环境试用，核对[实测范围](docs/VALIDATION.md)和[安全策略](SECURITY.md)。
+当前为 0.9.0 开发版。请先在隔离环境试用，核对[实测范围](docs/VALIDATION.md)和[安全策略](SECURITY.md)。
 
 ## 只想先看看桌面
 
@@ -51,14 +51,14 @@ go build -mod=readonly -trimpath -buildvcs=false -o zslm-nas ./cmd/zslm-nas
 | --- | --- |
 | ![NAS 绑定、地址与证书](docs/images/cloud-remote.png) | ![公开入口仅需访问 ID](docs/images/cloud-portal.png) |
 
-「系统设置 → 网络」支持 HTTP、HTTPS、SOCKS5、手动 DNS、DoH 和域名映射。网络变更须在 120 秒内确认。详见[联网与恢复](docs/NETWORK.md)和[设备接入与换证](docs/CLOUD.md)。
+「系统设置 → 网络」支持 HTTP、HTTPS、SOCKS5、手动 DNS、DoH 和域名映射。在「服务分流」中为更新、Docker、商店和中继等分别选择全局代理、直连或专用代理。网络变更须在 120 秒内确认。详见[联网与恢复](docs/NETWORK.md)和[设备接入与换证](docs/CLOUD.md)。
 
 <details>
 <summary>查看系统网络设置</summary>
 
-| 网卡与地址 | 系统代理与域名解析 |
+| 网卡与地址 | 服务分流 |
 | --- | --- |
-| ![网卡设置](docs/images/network.png) | ![代理、DoH 与引导 IP 设置](docs/images/cloud-network.png) |
+| ![网卡设置](docs/images/network.png) | ![按内置服务配置代理](docs/images/routes.png) |
 
 </details>
 
@@ -68,21 +68,34 @@ go build -mod=readonly -trimpath -buildvcs=false -o zslm-nas ./cmd/zslm-nas
 
 | 入口 | 主要功能 |
 | --- | --- |
-| [存储管理](docs/USER-GUIDE.md#存储管理) | 整盘 ext4、MD RAID 0/1/4/5/6/10、可选 ZFS 单盘、Mirror、Stripe、RAIDZ1/2/3。按盘数比较容量与容错，支持[安全卸载、旧池接管与离线复用](docs/USER-GUIDE.md#卸载接管和重新建池) |
+| [存储管理](docs/USER-GUIDE.md#存储管理) | 整盘或系统盘预留分区 ext4、MD RAID 0/1/4/5/6/10、可选 ZFS 单盘、Mirror、Stripe、RAIDZ1/2/3。按盘数比较容量与容错，支持[安全卸载、旧池接管与离线复用](docs/USER-GUIDE.md#卸载接管和重新建池) |
 | 磁盘维护 | SMART 计划与自检、MD 一致性检查、ZFS Scrub、降级保护。休眠计时限符合条件的直连 ATA 机械数据盘 |
 | [我的文件 / 文件管理](docs/USER-GUIDE.md#文件管理和回收站) | 个人与全局回收站分别显示。管理目录所有者、继承、用户与组，按账户预览[有效权限](docs/USER-GUIDE.md#编辑目录权限) |
-| [同步状态](docs/USER-GUIDE.md#文件管理和回收站) | 上传可转入后台、保留分块暂停或取消并丢弃。查看最近文件活动 |
-| [用户管理](docs/USER-GUIDE.md#将两个家庭成员的目录隔开) | 默认池自动建立个人目录，按目录计量配额。用户与组分别授权浏览、读取、新建、修改、删除，拒绝优先 |
+| [同步状态](docs/USER-GUIDE.md#文件管理和回收站) | 右上角查看进度，在「我的文件」管理队列。上传支持后台、保留分块暂停和取消 |
+| [用户管理](docs/USER-GUIDE.md#将两个家庭成员的目录隔开) | 每个池自动建立个人目录，分池计量配额。用户与组分别授权浏览、读取、新建、修改、删除，拒绝优先 |
 | [共享协议](docs/SHARING.md) | 独立 WebDAV 支持读写和仅投递。SMB 3、NFSv4、显式 FTPS 与 DLNA 当前只读。SFTP 可用设备公钥读取和新建 |
-| [存储工具](docs/USER-GUIDE.md#存储工具) | 索引、重复检测和完整性校验只处理个人目录中有权查看的文件。按账户保存扫描计划、报告和基线 |
-| [附加组件](docs/AUTOTASK.md) | 管理员手动选定已核对的 AutoTask 版本，在线或离线安装，直接在桌面管理任务和订阅 |
+| [存储工具](docs/USER-GUIDE.md#存储工具) | 自动识别各池个人目录和明确归属本人的目录，只处理可浏览且可读取的内容。按账户保存索引、重复报告和完整性基线 |
+| [文件任务](docs/USER-GUIDE.md#压缩解压和校验) | 目录统计、哈希比对、ZIP、TAR.GZ 和 7z 压缩、预览和选择性解压 |
+| [应用商店](docs/APPLICATIONS.md) | 签名目录与 GNAPP/2 包，按用户控制目录和网络，支持备份、更新与回退 |
+| [Docker](docs/DOCKER.md) | 公共与自定义 HTTPS 仓库、独立代理、镜像任务、容器状态、资源限制、卷、端口和日志 |
+| [附加组件](docs/AUTOTASK.md) | 手动选择已核对的 AutoTask 版本，在线或离线安装，独立管理私有数据、目录与网络 |
 | [系统设置](docs/SYSTEM.md) | Debian 更新、软件包预览、驱动与固件、真实进度与停止、管理入口、多标签 Web SSH 及 GitHub 版本检查 |
-| [网络与安全](docs/NETWORK.md) | 多网卡、代理、DNS、DoH、域名映射和登录防护。入站防火墙默认关闭，启用后跟随 HTTP 和 HTTPS 管理端口变化 |
+| [网络与安全](docs/NETWORK.md) | 多网卡、代理、DNS、DoH、域名映射和登录防护。双向防火墙默认关闭，启用后跟随 HTTP 和 HTTPS 管理端口变化 |
 | [电源与 UPS](docs/SYSTEM.md#ups-不间断电源) | 重启后自动等待上线，支持 USB HID 或网络 NUT 监测及可选掉电关机 |
 | 系统服务 / [日志中心](docs/USER-GUIDE.md#日志中心) | 按白名单启停服务。查看用户活动、系统事件、维护记录和服务日志，失败通知直达对应任务 |
 | [虚拟机](docs/USER-GUIDE.md#通过网页安装虚拟机) | QEMU / KVM、BIOS 或 UEFI、独立 VNC 窗口、逐盘选择目录与驱动、[虚拟网络和端口映射](docs/USER-GUIDE.md#让虚拟机联网) |
 
-通用应用中心与下载中心暂停开放。AutoTask 使用独立适配器，默认不安装。
+### 存储与应用
+
+图形安装可将整盘交给系统，也可为数据留出独立分区。全新安装没有默认存储池。首次登录在「存储管理」创建或导入池。每池的 `system/` 用于应用，`user/<登录 ID>/` 用于个人数据。「我的文件」显示本人在各池的目录，可按池筛选或开多个窗口跨池复制。
+
+| 压缩与解压 | Docker |
+| --- | --- |
+| ![文件后台任务](docs/images/file-jobs.png) | ![受管容器和端口](docs/images/docker.png) |
+| 应用商店 | 附加组件 |
+| ![签名包与按用户授权](docs/images/shop.png) | ![内置组件目录](docs/images/addon-catalog.png) |
+
+商店初始不信任任何发行者。可使用[离线示例](docs/APPLICATIONS.md#在本地体验)验证签名与授权，再配置自己的在线目录。下载中心继续停用。[后续规划](docs/DEFERRED.md)单独记录。
 
 ## 桌面、账户和通知
 
@@ -116,7 +129,7 @@ go build -mod=readonly -trimpath -buildvcs=false -o zslm-nas ./cmd/zslm-nas
 | 同步状态 | 个人存储工具 |
 | --- | --- |
 | ![后台上传、取消和已完成的任务](docs/images/transfers.png) | ![仅检查个人目录中本人有权读取的文件](docs/images/storage-tools.png) |
-| 入站防火墙 | UPS 掉电保护 |
+| 双向防火墙 | UPS 掉电保护 |
 | ![强制放行与自定义规则](docs/images/firewall.png) | ![不间断电源](docs/images/ups.png) |
 
 </details>
@@ -141,6 +154,7 @@ go build -mod=readonly -trimpath -buildvcs=false -o zslm-nas ./cmd/zslm-nas
 | --- | --- |
 | ![选择系统盘](docs/images/install-disk.png) | ![成员盘保护](docs/images/install-member.png) |
 
+![确认系统容量并预留数据空间](docs/images/install-confirm.png)
 ![选择立即重启或关机](docs/images/install-finish.png)
 ![本机登录提示、管理地址和测试机证书指纹](docs/images/console-login.png)
 ![首次设置管理员](docs/images/first-run.png)
@@ -155,7 +169,11 @@ go build -mod=readonly -trimpath -buildvcs=false -o zslm-nas ./cmd/zslm-nas
 <summary>Web SSH、系统更新与虚拟机</summary>
 
 ![个人系统账户的 Web SSH](docs/images/web-ssh.png)
-![系统设置与主机状态](docs/images/system.png)
+
+| 更新概览 | 虚拟内存 |
+| --- | --- |
+| ![更新与维护](docs/images/updates.png) | ![分配与管理交换文件](docs/images/memory.png) |
+
 ![通过系统代理安装 OpenZFS 时的真实进度与编译详情](docs/images/progress.png)
 
 图中的 96.2% 是软件包安装进度，DKMS 仍在编译。日志中提前启动服务的提示与最终模块状态见[进度与停止](docs/SYSTEM.md#进度与停止)。
@@ -172,7 +190,7 @@ go build -mod=readonly -trimpath -buildvcs=false -o zslm-nas ./cmd/zslm-nas
 | `cloud/` | 独立中继服务端、管理与公开页面、隧道协议、NAS 连接客户端、安装和发行脚本 |
 | `cmd/` | 主服务、图形安装器及离线开发工具 |
 | `internal/` | 主机代理、网页桌面、存储、身份、共享、进程隔离和系统维护 |
-| `gnapp/`、`examples/` | 暂停的应用原型、SDK 和离线示例 |
+| `gnapp/`、`examples/` | GNAPP/2 包标准、签名目录、消息协议和示例 |
 | `installer/`、`packaging/` | ISO 引导、字体构建、Debian 维护脚本和 systemd 单元 |
 | `scripts/` | 测试、编译、打包、制镜、QEMU 启动和静态站构建入口 |
 | `tools/`、`tests/` | 受信软件源、隔离构建机、虚拟机检查、浏览器与发行测试 |

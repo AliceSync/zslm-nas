@@ -26,7 +26,7 @@ const (
 	fileHost    = "fixture.zslmnas.example.com"
 	virtualIP   = "93.184.216.34"
 	aptContent  = "ZSLM NAS isolated APT data\n"
-	samplePath  = "/local/relay-sample.bin"
+	samplePath  = "/spare/relay-sample.bin"
 )
 
 type fixture struct {

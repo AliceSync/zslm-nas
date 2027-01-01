@@ -30,7 +30,7 @@ def require(condition, message):
         raise SystemExit(message)
 
 
-def verify_installed(disk, certificate):
+def verify_installed(disk, certificate, system_gib):
     """Read only the powered-off lab disk, without mounting it or reading private keys."""
     require(disk.is_file() and not disk.is_symlink() and disk.stat().st_nlink == 1
             and disk.stat().st_size == 24 * 2**30, "unexpected installed disk")
@@ -38,7 +38,7 @@ def verify_installed(disk, certificate):
     table = json.loads(subprocess.check_output(["sfdisk", "--json", "disk.img"], cwd=disk.parent,
                                                 env=env, timeout=30))["partitiontable"]
     parts = table["partitions"]
-    require(table["label"] == "gpt" and table["sectorsize"] == 512 and len(parts) == 3
+    require(table["label"] == "gpt" and table["sectorsize"] == 512 and len(parts) == (4 if system_gib else 3)
             and parts[2]["type"].upper() == "0FC63DAF-8483-4772-8E79-3D69D8477DE4",
             "unexpected installed GPT")
     image = "disk.img?offset="+str(int(parts[2]["start"])*512)
@@ -50,9 +50,26 @@ def verify_installed(disk, certificate):
                 "cannot inspect installed file metadata: "+cmd)
         return result.stdout
 
+    if system_gib:
+        require(parts[2]["size"] * 512 == system_gib * 2**30 and parts[3]["size"] * 512 >= 2**30
+                and parts[3]["name"] == "ZSLMNAS_DATA" and
+                parts[3]["uuid"].lower() == inspect("cat /etc/zslm-nas/data-partition").strip(),
+                "reserved data partition identity or geometry mismatch")
+        require(parts[3]["type"].upper() == parts[2]["type"].upper()
+                and parts[2]["start"] + parts[2]["size"] == parts[3]["start"]
+                and parts[3]["start"] + parts[3]["size"] <= table["lastlba"] + 1
+                and len({p["uuid"] for p in parts}) == len(parts), "unexpected data partition boundaries")
+        # Probe only the data partition in this disposable, powered-off file.
+        # Detect filesystems, RAID or swap without writing to the guest disk.
+        probe = subprocess.run(["blkid", "-p", "-O", str(parts[3]["start"] * 512),
+                                "-S", str(parts[3]["size"] * 512), "disk.img"],
+                               env=env, cwd=disk.parent, capture_output=True, timeout=30)
+        require(probe.returncode == 2 and not probe.stdout and not probe.stderr,
+                "reserved data partition is not blank or could not be checked")
+        print(f"OK {system_gib} GiB system partition and blank data partition, verified PARTUUID")
     users = {}
     expected = {"zslm-nas", "zslm-nas-net", "zslm-nas-link", "zslm-nas-sftp", "zslm-nas-sftp-key",
-                "zslm-nas-autotask", "gn-index", "gn-dedup", "gn-verify"}
+                "zslm-nas-autotask", "zslm-nas-pull", "gn-index", "gn-dedup", "gn-verify"}
     for line in inspect("cat /etc/passwd").splitlines():
         name, _, uid, gid, *_ = line.split(":")
         require(name != "zslm-nas-fetch", "unexpected retired service identity")
@@ -70,7 +87,7 @@ def verify_installed(disk, certificate):
                 and (int(ids[1]), int(ids[2])) == owner and "system.posix_acl_" not in raw,
                 "unexpected ownership, permissions or ACL: "+path)
 
-    private("/srv/zslm-nas/local/data", users["zslm-nas"])
+    require("local" not in inspect("ls -p /srv/zslm-nas"), "unexpected implicit system pool")
     private("/var/lib/zslm-nas", users["zslm-nas"])
     private("/var/lib/zslm-nas-link", users["zslm-nas-link"])
     private("/var/lib/zslm-nas-agent", (0, 0))
@@ -98,6 +115,7 @@ def main():
     member.add_argument("--member", action="store_const", const="1", help="create a synthetic inactive whole-disk MD member")
     member.add_argument("--partition-member", dest="member", action="store_const", const="partition",
                         help="create a synthetic inactive MD member on partition 2")
+    p.add_argument("--system-gib", type=int, choices=range(16, 23), help="leave a blank partition on the 24 GiB test disk")
     p.add_argument("--finish", choices=("reboot", "off"), default="reboot")
     p.add_argument("--reference", type=Path, help="trusted installer --preview directory from the same build")
     p.add_argument("--screenshots", type=Path, help="new output directory for evidence")
@@ -128,7 +146,8 @@ def main():
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
-        env = dict(os.environ, ZSLMNAS_VM_PORT=str(port), ZSLMNAS_VM_SSH="", ZSLMNAS_VM_DISPLAY="none",
+        env = dict(os.environ, PATH=os.environ["PATH"]+":/usr/sbin:/sbin",
+                   ZSLMNAS_VM_PORT=str(port), ZSLMNAS_VM_SSH="", ZSLMNAS_VM_DISPLAY="none",
                    ZSLMNAS_VM_DATA="0", ZSLMNAS_VM_BUS=args.bus, ZSLMNAS_VM_MD_FIXTURE=args.member or "0",
                    ZSLMNAS_VM_FIRMWARE="uefi" if args.uefi_usb or args.uefi_cd else "bios")
 
@@ -193,7 +212,7 @@ def main():
                 if args.member:
                     offset = ["-O", "1048576"] if args.member == "partition" else []
                     kind = subprocess.check_output(["blkid", "-p", *offset, "-s", "TYPE", "-o", "value", "disk.img"],
-                                                   text=True, timeout=15, cwd=vm)
+                                                   text=True, timeout=15, cwd=vm, env=env)
                     require(kind.strip() == "linux_raid_member", "expected an untouched inactive member")
                 else:
                     require(target.stat().st_blocks == 0, "expected a blank disk")
@@ -217,9 +236,12 @@ def main():
                 monitor("key", "tab", "ret")
             expect("confirm", 45)
             pristine()
+            if args.system_gib:
+                monitor("key", "shift-tab", *str(args.system_gib), "ret")
             monitor("key", *DISKS[args.bus], "ret", "spc", "ret")
             expect("finish", 900)
             require(target.stat().st_blocks > 0, "system disk unchanged")
+            monitor("unplug", "usb" if args.uefi_usb else "cd")
             monitor("finish", args.finish)
             print("OK QMP verified installer", args.finish, flush=True)
         with launch("boot") as proc:
@@ -250,7 +272,7 @@ def main():
                 break
             else:
                 raise SystemExit("no HTTPS on first boot")
-        verify_installed(target, pem)
+        verify_installed(target, pem, args.system_gib)
 
 
 if __name__ == "__main__":

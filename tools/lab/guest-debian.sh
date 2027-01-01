@@ -131,13 +131,17 @@ done
 ! systemctl is-enabled --quiet zslm-nas-autotask.service || exit 1
 ! systemctl is-active --quiet zslm-nas-autotask.service || exit 1
 test -f /usr/lib/systemd/system/zslm-nas-autotask.service
+test -f /usr/lib/systemd/system/zslm-nas-pull.service
+! systemctl is-active --quiet zslm-nas-pull.service || exit 1
+test -x /usr/bin/bsdtar
+test -f /usr/lib/zslm-nas/component-dns
 test ! -e /var/lib/zslm-nas-agent/autotask/autotask
 test ! -e /var/lib/zslm-nas-agent/autotask/private.ext4
 test ! -e /usr/lib/systemd/system/zslm-nas-fetch.service
 test ! -e /usr/lib/systemd/system/zslm-nas-app@.service
 test -x /usr/bin/zslm-nas
 test -f /usr/lib/zslm-nas/sftp.conf
-test "$(for account in zslm-nas zslm-nas-sftp zslm-nas-sftp-key zslm-nas-autotask; do id -u "$account"; done | sort -un | wc -l)" -eq 4
+test "$(for account in zslm-nas zslm-nas-sftp zslm-nas-sftp-key zslm-nas-autotask zslm-nas-pull; do id -u "$account"; done | sort -un | wc -l)" -eq 5
 test -s /usr/share/doc/zslm-nas/DEBIAN-PACKAGES
 (cd /var/backups/zslm-nas-before-install; sha256sum --strict -c /root/lab/apt-before /root/lab/ssh-before)
 test ! -e /etc/apt/sources.list

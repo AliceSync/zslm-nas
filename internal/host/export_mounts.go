@@ -158,7 +158,9 @@ func (m *Machine) ftpsKey(base, box string) error {
 func (m *Machine) bindExport(g model.Share, dest string) error {
 	d, e := vault.OpenShareDir(m.volumes, g.Root, func(vol string, f *os.File) error {
 		st, err := f.Stat()
-		if err != nil || !m.registry.Match(vol, st, m.uid, m.gid) {
+		var v Volume
+		if err != nil || !volumeName.MatchString(vol) || secure.Load(m.recordFile(vol), &v) != nil ||
+			v.Name != vol || v.Stage != "ready" || !m.registry.Match(vol, st, m.uid, m.gid, v.RegistrationID()) {
 			return local.ErrVolume
 		}
 		return nil

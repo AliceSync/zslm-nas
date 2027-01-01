@@ -52,6 +52,7 @@ type FS struct {
 	watches            map[*TreeWatch]struct{}
 	purging            map[string]bool
 	checkVolume        func(string, *os.File) error
+	volumeIdentity     func(string, *os.File) (string, error)
 }
 
 // ChangeID is a volatile content-directory cache invalidation counter.
@@ -62,9 +63,9 @@ func New(base string, s *model.Store) *FS {
 }
 
 // NewManaged requires validation of each opened volume descriptor.
-func NewManaged(base string, s *model.Store, check func(string, *os.File) error) *FS {
+func NewManaged(base string, s *model.Store, verify func(string, *os.File) (string, error)) *FS {
 	fs := New(base, s)
-	fs.checkVolume = check
+	fs.volumeIdentity = verify
 	return fs
 }
 
@@ -116,6 +117,12 @@ func OpenShareDir(base, p string, check func(string, *os.File) error) (*os.File,
 }
 
 func (fs *FS) open(p string, dir bool) (*os.File, error) {
+	return fs.openChecked(p, dir, nil)
+}
+
+// Only provisioning can inspect an unbound root. All file operations require
+// the policy and the agent to identify the same registration, on every open.
+func (fs *FS) openChecked(p string, dir bool, provisioning *string) (*os.File, error) {
 	if !model.Clean(p) || p == "/" {
 		return nil, ErrPath
 	}
@@ -135,6 +142,17 @@ func (fs *FS) open(p string, dir bool) (*os.File, error) {
 	}
 	root := os.NewFile(uintptr(fd), vol)
 	defer root.Close()
+	if fs.volumeIdentity != nil {
+		id, err := fs.volumeIdentity(vol, root)
+		if err != nil || !secure.Hex(id, 32) {
+			return nil, errors.Join(os.ErrNotExist, err)
+		}
+		if provisioning != nil && dir && sub == "." {
+			*provisioning = id
+		} else if fs.store.Snapshot().PoolIDs[vol] != id {
+			return nil, os.ErrNotExist
+		}
+	}
 	if fs.checkVolume != nil {
 		if e = fs.checkVolume(vol, root); e != nil {
 			return nil, errors.Join(os.ErrNotExist, e)
@@ -239,7 +257,7 @@ func (fs *FS) DirectoryPolicy(who, p, etag string, revision uint64, update func(
 func validTarget(p string) bool { return model.Clean(p) && path.Dir(p) != "/" }
 
 func canCreate(s *model.State, who, p string) bool {
-	return validTarget(p) && s.Can(who, path.Dir(p), model.Browse|model.Create) && s.Can(who, p, model.Create)
+	return validTarget(p) && !s.ManagedPath(p) && s.Can(who, path.Dir(p), model.Browse|model.Create) && s.Can(who, p, model.Create)
 }
 
 func (fs *FS) Mkdir(who, p string) error { return fs.MkdirAuthorized(who, p, nil) }

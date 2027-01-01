@@ -44,15 +44,7 @@ func (p *poolStream) uses(name string) bool {
 	return name != "" && slices.ContainsFunc(p.paths, func(f string) bool { return model.Under("/"+name, f) })
 }
 func (c *volumeIO) enter(w http.ResponseWriter, r *http.Request, paths ...string) (*http.Request, func(), error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	p := &poolStream{paths: paths, done: make(chan struct{})}
-	if p.uses(c.blocked) {
-		return nil, nil, errors.New("此存储池正在卸载")
-	}
-	ctx, cancel := context.WithCancel(r.Context())
-	p.cancel = cancel
-	p.interrupt = func() {
+	ctx, leave, err := c.track(r.Context(), func() {
 		ctrl := http.NewResponseController(w)
 		switch r.Method {
 		case "GET":
@@ -60,14 +52,29 @@ func (c *volumeIO) enter(w http.ResponseWriter, r *http.Request, paths ...string
 		case "PUT":
 			_ = ctrl.SetReadDeadline(time.Now())
 		}
+	}, paths...)
+	if err != nil {
+		return nil, nil, err
 	}
+	return r.WithContext(ctx), leave, nil
+}
+
+func (c *volumeIO) track(parent context.Context, interrupt func(), paths ...string) (context.Context, func(), error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p := &poolStream{paths: paths, done: make(chan struct{}), interrupt: interrupt}
+	if p.uses(c.blocked) {
+		return nil, nil, errors.New("此存储池正在卸载")
+	}
+	ctx, cancel := context.WithCancel(parent)
+	p.cancel = cancel
 	if c.live == nil {
 		c.live = make(map[*poolStream]bool)
 	}
 	c.admitted++
 	p.admission = c.admitted
 	c.live[p] = true
-	return r.WithContext(ctx), func() {
+	return ctx, func() {
 		cancel()
 		c.mu.Lock()
 		delete(c.live, p)
@@ -98,7 +105,9 @@ func (c *volumeIO) stop(ctx context.Context, active []*poolStream) error {
 	for _, p := range active {
 		if c.live[p] {
 			p.cancel()
-			p.interrupt()
+			if p.interrupt != nil {
+				p.interrupt()
+			}
 		}
 	}
 	c.mu.Unlock()

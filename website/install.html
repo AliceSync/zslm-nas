@@ -99,9 +99,14 @@
               <figure><img src="assets/install-network.png" alt="有线或 Wi-Fi 网卡选择" width="1024" height="768" loading="lazy"></figure>
             </div>
           </li>
-          <li><h3>确认系统盘</h3><p>核对型号、容量、序列号和设备名。旧阵列和存储池的成员盘默认受保护。只有放弃旧数据时，才打开「允许选择存储池成员盘」并再次确认。输入设备名并勾选备份确认，选择「清空并安装」。此操作会清除目标盘所有分区。</p>
+          <li><h3>确认系统盘</h3><p>核对型号、容量、序列号和设备名。旧阵列和存储池的成员盘默认受保护。只有放弃旧数据时，才打开「允许选择存储池成员盘」并再次确认。<b>安装会清除目标盘所有分区。</b></p>
             <figure><img src="assets/install-disk.png" alt="图形安装器中的磁盘选择" width="1024" height="768" loading="lazy"></figure>
             <details><summary>查看旧池成员盘的额外确认</summary><p>即使只清理一个成员，也可能导致整个池的数据丢失。保留数据时请返回并换用独立系统盘。</p><figure><img src="assets/install-member.png" alt="核对成员盘身份并选择返回或确认" width="1024" height="768" loading="lazy"></figure></details>
+          </li>
+          <li><h3>设置系统容量</h3>
+            <p>单盘建议至少 64 GiB，系统分区建议 32 GiB 或更多。自定义时输入至少 16 GiB 的整数，另需约 304 MiB 引导空间和至少 1 GiB 数据空间。安装器显示可用于建池的剩余容量。留空将整盘用于系统。</p>
+            <figure><img src="assets/install-confirm.png" alt="系统盘容量、预留数据区与设备名确认" width="1280" height="800" loading="lazy"></figure>
+            <p>输入设备名，勾选备份确认，选择「清空并安装」。等待写入和检查结束。</p>
           </li>
           <li><h3>移除安装介质</h3><p>检查完成后移除 U 盘，选择「立即重启」或「关机」。从系统盘启动，然后<a href="#setup">创建管理员</a>。</p>
             <details><summary>查看完成页</summary><figure><img src="assets/install-finish.png" alt="安装检查通过，可选择立即重启或关机" width="1024" height="768" loading="lazy"></figure></details>
@@ -135,14 +140,14 @@ cat START.txt</code></pre></div>
             <figure><img src="assets/first-run.png" alt="首次设置管理员和可选 SSH 公钥的网页" loading="lazy"></figure>
           </li>
           <li><h3>开始使用</h3><p>在「个人设置」配置自己的 SMTP 发信服务器并验证收件邮箱。启用邮箱验证码或 TOTP 二步验证，离线保存恢复码。在「系统设置 → 关于系统」设置名称。用头像菜单中的「系统操作」关机，再接回数据盘。</p></li>
-          <li><h3>准备存储池</h3><p>在「存储管理 → 物理磁盘」核对序列号。新建仅选已备份的空盘。重装后若要保留原作死Nas 数据，进入「存储池 → 扫描已有池」，核对身份后接管。<b>销毁会丢失原文件。</b></p></li>
-          <li><h3>分配目录与权限</h3><p>在「用户管理 → 个人目录」选默认池。添加普通用户后，每人都有同名目录，可设置配额。管理员在「系统设置 → 共享协议」单独授权设备。请核对<a href="https://github.com/@REPO@/blob/HEAD/docs/SHARING.md">协议权限与连接示例</a>。</p></li>
+          <li><h3>准备存储池</h3><p>首次登录没有存储池。在「存储管理」手动建池，可用安装时预留的数据区或已备份的独立空盘。预留区仅支持单分区 ext4。重装后若要保留原作死Nas 数据，进入「存储池 → 扫描已有池」，核对身份后接管。<b>销毁会丢失原文件。</b></p></li>
+          <li><h3>分配目录与权限</h3><p>每个池都有应用目录 <code>system/</code> 和个人目录 <code>user/登录ID/</code>。在「用户管理」添加用户、设置配额。打开「我的文件」按池切换。管理员在「系统设置 → 共享协议」单独授权设备。请核对<a href="https://github.com/@REPO@/blob/HEAD/docs/SHARING.md">协议权限与连接示例</a>。</p></li>
         </ol>
       </section>
       <section id="network">
         <h2>联网与远程访问</h2>
-        <p>需要代理或自定义 DNS 时，打开「系统设置 → 网络」。支持 HTTP、HTTPS、SOCKS5、手动 DNS、DoH 和域名映射。网卡和代理设置分开试用，每次请在 120 秒内确认，否则自动还原。</p>
-        <p>在「系统设置 → 安全」查看登录防护和入站防火墙。防火墙默认关闭，启用后管理网页和 SSH 仍优先放行。<a href="https://github.com/@REPO@/blob/HEAD/docs/NETWORK.md">查看网络与防火墙设置</a>。</p>
+        <p>需要代理或自定义 DNS 时，打开「系统设置 → 网络」。支持 HTTP、HTTPS、SOCKS5、手动 DNS、DoH 和域名映射。在「服务分流」可为更新、Docker 等选择专用代理或直连。网卡和代理设置分开试用，每次请在 120 秒内确认，否则自动还原。</p>
+        <p>在「系统设置 → 安全」查看登录防护和双向防火墙。防火墙默认关闭，启用后管理网页和 SSH 仍优先放行。<a href="https://github.com/@REPO@/blob/HEAD/docs/NETWORK.md">查看网络与防火墙设置</a>。</p>
         <p>如需外网访问，请先完成本地初始化，再按<a href="cloud.html">自建中继指南</a>绑定 NAS。勿直接将管理端口映射到公网。</p>
       </section>
       <section id="trouble">

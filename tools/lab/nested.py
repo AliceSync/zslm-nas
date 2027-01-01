@@ -31,7 +31,7 @@ def test(g, wd, digest, require, wait_for):
     print("OK empty lab host, KVM", bool(host["features"].get("kvm")))
     pool = g.create("vmdata", "single", ["vda"])
     with (wd/"install.iso").open("rb") as src:
-        g.api("files?path=/local/install.iso", src)
+        g.api("files?path=/vmdata/install.iso", src)
     print("OK uploaded verified ISO to private NAS")
     g.browser_view("nested", cwd=wd, digest=digest, fsid=pool["fsid"])
     v, = g.api("host?op=vms")["vms"]
@@ -141,5 +141,13 @@ journalctl --sync
     require(net["ports"] == 0, "guest network port left behind")
     if net["active"]:
         g.host("vm-network", name="default", action="stop", token=net["token"])
+    # The uploaded installer is independent of the guest and its private
+    # disks. Pool removal must be refused both before and after trashing it.
+    iso = "/vmdata/install.iso"
+    require(g.api("stat?path="+iso)["size"] == (wd/"install.iso").stat().st_size,
+            "guest deletion removed the original installer")
+    g.host("delete-plan", 400, name="vmdata")
+    g.release_file(iso)
     g.remove("vmdata")
+    print("PASS  original ISO retained, pool protected until trash purge")
     print("PASS  Web VNC ISO installation, hard disk boot, console, ACPI and guest removal")

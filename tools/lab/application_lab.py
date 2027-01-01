@@ -12,7 +12,7 @@ def test(g, require, wait_for):
     created = policy("addUser", name=member.user, role="member", newPassword=member.password)
     home = next(u["home"] for u in created["users"] if u["name"] == member.user)
     admin = next(u["home"] for u in created["users"] if u["name"] == g.user)
-    require(home == "/local/labreader" and admin == "/local/"+g.user, "unexpected default home")
+    require(home == "/scratch/user/labreader" and admin == "/scratch/user/"+g.user, "unexpected default home")
     data = home+"/src"
     for path in (data, data+"/skip", data+"/denied"):
         g.api("files", dict(action="mkdir", path=path))
@@ -32,7 +32,7 @@ def test(g, require, wait_for):
         member.csrf = info["csrf"]
 
     login()
-    g.api("access?user=plugin:index&path=/local", expected=404)
+    g.api("access?user=plugin:index&path=/scratch", expected=404)
     g.api("application-directories?user="+member.user+"&path="+home, expected=404)
 
     def status(who, tool):

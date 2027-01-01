@@ -29,7 +29,7 @@ func (p Profile) EnvironmentProxy() string {
 	}
 	return p.Proxy
 }
-func (p Profile) Active() bool { return p.Broker() || p.DNS != "" }
+func (p Profile) Active() bool { return p.Broker() || p.DNS != "" || p.APTBroker() }
 
 type broker struct {
 	profile Profile
@@ -76,9 +76,13 @@ func (b broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// This loopback-only adapter is limited to public HTTPS. It never forwards
 	// caller-supplied headers or chooses an alternate upstream on failure.
+	upstreamProxy := b.profile.Proxy
+	if b.profile.bypass(h) && !b.profile.Required {
+		upstreamProxy = ""
+	}
 	var upstream net.Conn
 	for _, ip := range ips {
-		upstream, e = b.profile.DialVerified(ctx, net.JoinHostPort(ip.Unmap().String(), "443"), b.profile.Proxy)
+		upstream, e = b.profile.DialVerified(ctx, net.JoinHostPort(ip.Unmap().String(), "443"), upstreamProxy)
 		if e == nil {
 			break
 		}
@@ -141,7 +145,7 @@ func ServeLocal(parent context.Context) error {
 	}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	results := make(chan error, 2)
+	results := make(chan error, 3)
 	if p.DNS != "" {
 		stub, e := NewStub(p)
 		if e != nil {
@@ -168,6 +172,24 @@ func ServeLocal(parent context.Context) error {
 		s := &http.Server{Handler: broker{p, make(chan struct{}, 32)}, MaxHeaderBytes: 16384, ReadHeaderTimeout: 6 * time.Second, IdleTimeout: 10 * time.Second}
 		defer s.Close()
 		go func() { results <- s.Serve(l) }()
+	}
+	if p.APTBroker() {
+		l, err := net.Listen("tcp4", APTAddress)
+		if err != nil {
+			return err
+		}
+		defer l.Close()
+		service := broker{p.For(APT), make(chan struct{}, 16)}
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Host != "deb.debian.org:443" && r.Host != "security.debian.org:443" {
+				http.Error(w, "forbidden", 403)
+				return
+			}
+			service.ServeHTTP(w, r)
+		})
+		server := &http.Server{Handler: handler, MaxHeaderBytes: 16384, ReadHeaderTimeout: 6 * time.Second, IdleTimeout: 10 * time.Second}
+		defer server.Close()
+		go func() { results <- server.Serve(l) }()
 	}
 	if err := notifyReady(); err != nil {
 		return err
@@ -196,7 +218,9 @@ type Checks struct {
 // transaction. The target is fixed to a managed Debian source.
 func (p Profile) ProbeUpdates(ctx context.Context) Checks {
 	const host = "deb.debian.org"
-	status := Checks{Source: p.DNS, Proxy: p.Proxy != "" && !p.APTDirect}
+	custom := p.APTBroker()
+	p = p.For(APT)
+	status := Checks{Source: p.DNS, Proxy: p.Proxy != "" && !p.bypass(host)}
 	if status.Source == "" {
 		status.Source = "system"
 	}
@@ -219,7 +243,7 @@ func (p Profile) ProbeUpdates(ctx context.Context) Checks {
 	for _, a := range ips {
 		target := net.JoinHostPort(a.Unmap().String(), "443")
 		if status.Proxy {
-			if p.Broker() {
+			if custom || p.Broker() {
 				c, e = p.DialVerified(ctx, target, p.Proxy)
 			} else {
 				c, e = p.connect(ctx, "deb.debian.org:443")
@@ -251,11 +275,11 @@ func (p Profile) ValidateLocal() error {
 		return nil
 	}
 	u, e := url.Parse(p.Proxy)
-	if e != nil || u.Host == BrokerAddress || u.Hostname() == "localhost" && u.Port() == "871" {
+	if e != nil || u.Host == BrokerAddress || u.Host == APTAddress || u.Hostname() == "localhost" && (u.Port() == "871" || u.Port() == "872") {
 		return errors.New("系统代理不能指向本机转接端口")
 	}
 	for _, v := range p.Hosts[strings.ToLower(u.Hostname())] {
-		if v == StubIP && u.Port() == "871" {
+		if v == StubIP && (u.Port() == "871" || u.Port() == "872") {
 			return errors.New("代理映射不能指向本机转接端口")
 		}
 	}

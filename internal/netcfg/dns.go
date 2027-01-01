@@ -200,7 +200,8 @@ func (p Profile) doh(ctx context.Context, u *url.URL, q []byte) ([]byte, error) 
 	}
 	tr := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return p.Dial(ctx, addr, p.DoHProxy, false)
+			resolver := p.For(DoH)
+			return resolver.Dial(ctx, addr, resolver.Proxy != "", false)
 		},
 		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: p.trust}, DisableCompression: true,
 		MaxResponseHeaderBytes: 16384, DisableKeepAlives: true,
@@ -313,4 +314,25 @@ func (p Profile) lookupWire(ctx context.Context, network, host string) ([]netip.
 		return nil, ErrDNS
 	}
 	return append(v4, v6...), nil
+}
+
+// LocalAnswer answers an A/AAAA request using only the supplied resolver.
+// The untrusted wire message is never forwarded to another server.
+func LocalAnswer(q []byte, lookup func(string) ([]string, error)) []byte {
+	name, typ, end, ok := question(q)
+	if !ok || q[2]&128 != 0 || len(q) > 4096 || order.Uint32(q[6:]) != 0 || end > 280 || !Name(name) {
+		return nil
+	}
+	if typ != dnsA && typ != dnsAAAA {
+		return shortReply(q, end, 4)
+	}
+	ips, e := lookup(name)
+	if e != nil {
+		return shortReply(q, end, 2)
+	}
+	out := staticReply(q, end, typ, ips[:min(8, len(ips))])
+	if len(out) > 512 {
+		return shortReply(q, end, 2)
+	}
+	return out
 }

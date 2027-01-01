@@ -69,12 +69,12 @@ function prepare() {
 }
 
 function blank() {
-  assert.equal(readFileSync(vm+'/storage','utf8'), entry?'virtio 0\n':withVM?'nvme 0\n':'nvme 2\n')
-  if (entry || withVM) return
-  for (const n of [1,2]) {
+  assert.equal(readFileSync(vm+'/storage','utf8'), entry?'virtio 0\n':withVM?'nvme 1\n':'nvme 2\n')
+  if (entry) return
+  for (const n of withVM?[1]:[1,2]) {
     const st = lstatSync(vm+'/data'+n+'.img')
     assert(st.isFile() && st.size === dataBytes && st.nlink === 1 && st.blocks === 0,
-      'expected two empty private virtual disks')
+      'expected empty private virtual disks')
   }
 }
 
@@ -266,7 +266,7 @@ async function nestedVM({js,send,shot,click,show,until,session}) {
   await webSSH({js,click,until,shot,show,session})
   const cd = makeTestCD()
   const sha = createHash('sha256').update(cd).digest('hex')
-  const code = await js(`return fetch('/api/files?path=%2Flocal%2Flab.iso',{
+  const code = await js(`return fetch('/api/files?path=%2Fscratch%2Flab.iso',{
       method:'PUT',headers:{'X-ZSLM-NAS':'1','X-CSRF-Token':arguments[1],'Content-Type':'application/octet-stream'},
       body:Uint8Array.from(atob(arguments[0]),x=>x.charCodeAt(0))
     }).then(r=>r.status)`,cd.toString('base64'),session.csrf)
@@ -288,7 +288,7 @@ async function nestedVM({js,send,shot,click,show,until,session}) {
     const error = await js('return document.querySelector("dialog[open] .form-error")?.innerText')
     if (error) throw Error(error)
   }
-  await fill({name:'labguest',path:'/local/lab.iso',cpus:1,memory:512,disk:4,format0:'raw',net:'none'})
+  await fill({name:'labguest',path:'/scratch/lab.iso',cpus:1,memory:512,disk:4,format0:'raw',net:'none'})
   await completed()
   await show('.app-vm [data-act=console]')
   const running = (await inventory()).vms
@@ -420,6 +420,28 @@ async function verify(reboot) {
       await checkPorts({js,send,show,click,until})
       await click('#dock [data-do=launch]')
       await click('#popup [data-act=storage]')
+      const initial=await inventory()
+      assert(!initial.volumes?.length)
+      const available=initial.disks.filter(d=>!d.blocked)
+      assert.equal(available.length,1)
+      assert(available[0].serial==='ZSLMNAS-DATA-1' && available[0].name==='vda' && available[0].size===dataBytes)
+      assert(initial.disks.some(d=>d.serial==='ZSLMNAS-QEMU-01' && d.blocked && d.mounts.includes('/')))
+      await click('.app-storage [data-act=create]')
+      await click('dialog[open] input[value=vda]')
+      await js('document.querySelector("dialog[open] input[name=name]").value="scratch"')
+      await click('dialog[open] button[type=submit]')
+      await show('dialog[open] [name=confirm]')
+      const phrase = await js('return document.querySelector("dialog[open] .mono").innerText')
+      assert.match(phrase,/^ERASE scratch [0-9A-F]{6}$/)
+      assert.deepEqual(await certificate(port),identity)
+      assert.equal(monitor('status'),'running')
+      blank()
+      await js(`const f=document.querySelector("dialog[open] form")
+        f.elements.confirm.value=arguments[0]
+        f.elements.password.value=arguments[1]
+        f.elements.accept.checked=true
+        f.requestSubmit()`,phrase,web)
+      await show('.app-storage [data-pool=scratch]')
       await click('.app-storage [data-act=prepareZFS]')
       await show('dialog[open] [name=names]')
       assert.equal(await js('return document.querySelector("dialog[open] [name=names]").value'),
@@ -540,7 +562,7 @@ async function boot(reboot) {
   await new Promise(resolve => listener.close(resolve))
   const env = {...process.env,ZSLMNAS_VM_PORT:String(port),ZSLMNAS_VM_DISPLAY:'none',
     ZSLMNAS_VM_ALT:withVM?String(alternate):'',ZSLMNAS_VM_HTTP:'',
-    ZSLMNAS_VM_BUS:entry?'virtio':'nvme',ZSLMNAS_VM_DATA:entry||withVM?'0':'2',
+    ZSLMNAS_VM_BUS:entry?'virtio':'nvme',ZSLMNAS_VM_DATA:entry?'0':withVM?'1':'2',
     ZSLMNAS_VM_DATA_BUS:'virtio',ZSLMNAS_VM_DATA_GIB:dataSize,ZSLMNAS_VM_REBOOT:entry?'1':'0',
     ZSLMNAS_VM_FIRMWARE:entry?'bios':'uefi',ZSLMNAS_VM_SSH:'',ZSLMNAS_VM_SFTP:''}
   child = spawn(root+'scripts/qemu.sh',reboot?['boot',vm]:['raw',vm,image],

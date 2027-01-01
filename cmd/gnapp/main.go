@@ -94,6 +94,9 @@ func loadManifest(data []byte) (gnapp.Manifest, error) {
 }
 
 func run(args []string) error {
+	if len(args) > 0 && args[0] == "v2" {
+		return runV2(args[1:])
+	}
 	usage := errors.New("gnapp keygen -out publisher.key | pack -key publisher.key -manifest app.json -program service -out app.gnapp | inspect app.gnapp | verify -fingerprint SHA256 -sha256 SHA256 app.gnapp")
 	if len(args) < 2 {
 		return usage

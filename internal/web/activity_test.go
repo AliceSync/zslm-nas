@@ -30,8 +30,8 @@ func TestFileActivityIsPersonal(t *testing.T) {
 func TestFileActivityRechecksRestrictedChild(t *testing.T) {
 	s, _, admin := coreFixture(t)
 	admin.call(200, "POST", "/api/policy", map[string]any{"action": "addUser", "name": "reader", "role": "member", "newPassword": testPW, "revision": s.store.Snapshot().Revision})
-	const restricted = "/local/reader/private"
-	s.audit.record("reader", "source", "文件 · move", "/local/reader/a → "+restricted, true)
+	const restricted = "/local/user/reader/private"
+	s.audit.record("reader", "source", "文件 · move", "/local/user/reader/a → "+restricted, true)
 	if rows := s.recentFiles("reader"); len(rows) != 1 || !strings.Contains(rows[0].Target, restricted) {
 		t.Fatal(rows)
 	}
@@ -41,7 +41,7 @@ func TestFileActivityRechecksRestrictedChild(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if !s.store.Snapshot().Can("reader", "/local/reader", model.Browse) {
+	if !s.store.Snapshot().Can("reader", "/local/user/reader", model.Browse) {
 		t.Fatal("parent must remain visible")
 	}
 	if rows := s.recentFiles("reader"); len(rows) != 1 || rows[0].Target != "目录权限已变更" {

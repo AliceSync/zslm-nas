@@ -64,9 +64,9 @@ func defaults(admin bool) layout {
 }
 func allowedApp(id string, admin bool) bool {
 	switch id {
-	case "dashboard", "files", "sync", "events", "settings", "plugins", "trash":
+	case "dashboard", "files", "sync", "events", "settings", "plugins", "trash", "shop":
 		return true
-	case "adminfiles", "storage", "system", "vm", "terminal", "services", "policy", "autotask":
+	case "adminfiles", "storage", "system", "docker", "vm", "terminal", "services", "policy", "autotask":
 		return admin
 	}
 	return false

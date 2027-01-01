@@ -6,7 +6,7 @@ from urllib.parse import quote
 
 def test(g, require):
     group = "labfamily"
-    root = "/local/共享资料"
+    root = "/scratch/共享资料"
     folder = root+"/相册"
     hidden = root+"/不继承"
     path = folder+"/海岸.txt"

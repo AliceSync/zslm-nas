@@ -29,7 +29,11 @@ func (s *Server) warn(title, detail, app string, e error) {
 	}
 	s.offline.alerts = append(s.offline.alerts, alert{Level: "orange", Title: title, Detail: detail, App: app})
 	s.audit.system(app, title, detail, "", false)
-	log.Printf("%s: %v", title, e)
+	if e == nil {
+		log.Println(title, detail)
+	} else {
+		log.Printf("%s: %v", title, e)
+	}
 }
 
 func (s *Server) componentAlerts() []alert {

@@ -49,6 +49,7 @@ type Report struct {
 type Status struct {
 	Token    string    `json:"token"`
 	ID       string    `json:"id"`
+	Homes    []string  `json:"homes"`
 	Home     string    `json:"home,omitempty"`
 	Interval int       `json:"interval"`
 	Last     *Report   `json:"last,omitempty"`
@@ -179,7 +180,7 @@ func (b *Broker) Status(user string) []Status {
 		g := s.Tool(user, id)
 		st := b.slot(g)
 		b.expireQueue(g, st, time.Now())
-		row := Status{Token: st.token(g), ID: id, Home: g.Source, Interval: g.Interval, Status: "idle", Error: st.err, Next: st.next, Blocked: st.blocked}
+		row := Status{Token: st.token(g), ID: id, Home: s.Home(user), Homes: g.Roots(), Interval: g.Interval, Status: "idle", Error: st.err, Next: st.next, Blocked: st.blocked}
 		if err := s.CheckTool(g); err != nil {
 			row.Error = err.Error()
 			row.Status = "unavailable"
@@ -311,8 +312,10 @@ func (b *Broker) Configure(ctx context.Context, user, id, action, token string, 
 			if err := snap.CheckTool(g); err != nil {
 				return err
 			}
-			if v, e := b.fs.Stat("personal:"+user, g.Source); e != nil || !v.Dir {
-				return errors.New("个人目录尚未就绪，请检查默认存储池")
+			for _, root := range g.Roots() {
+				if v, e := b.fs.Stat("personal:"+user, root); e != nil || !v.Dir {
+					return errors.New("扫描目录尚未就绪，请检查存储池挂载状态")
+				}
 			}
 		}
 	case "clear":
@@ -611,25 +614,36 @@ func (b *Broker) assign(w http.ResponseWriter, r *http.Request, id string) {
 	var size int64
 	var files []vault.Entry
 	g := job.grant
-	err := b.fs.Walk(ctx, g.Principal(), g.Source, MaxEntries, func(item vault.Entry) error {
-		if !b.valid(id, job) {
-			return os.ErrPermission
-		}
-		if item.Dir {
+	var err error
+	left := MaxEntries
+	for _, root := range g.Roots() {
+		err = b.fs.Walk(ctx, g.Principal(), root, MaxEntries, func(item vault.Entry) error {
+			if left == 0 {
+				return vault.ErrLimit
+			}
+			left--
+			if !b.valid(id, job) {
+				return os.ErrPermission
+			}
+			if item.Dir {
+				return nil
+			}
+			if id != "index" && (item.Size < 0 || item.Size > maxBytes-size) {
+				return errors.New("单次内容扫描最多 64 GiB")
+			}
+			size += item.Size
+			files = append(files, item)
 			return nil
+		})
+		if err != nil {
+			break
 		}
-		if id != "index" && (item.Size < 0 || item.Size > maxBytes-size) {
-			return errors.New("单次内容扫描最多 64 GiB")
-		}
-		size += item.Size
-		files = append(files, item)
-		return nil
-	})
+	}
 	if err != nil {
 		if errors.Is(err, vault.ErrLimit) {
-			err = errors.New("个人目录超过单次 5000 项的扫描上限")
+			err = errors.New("自有目录超过单次 5000 项的扫描上限")
 		} else if !strings.Contains(err.Error(), "64 GiB") {
-			err = errors.New("扫描中断，请核对个人目录状态与权限")
+			err = errors.New("扫描中断，请核对自有目录的挂载状态与权限")
 		}
 		b.fail(job, err)
 		http.Error(w, "failed", 409)

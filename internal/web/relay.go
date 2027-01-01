@@ -149,7 +149,7 @@ func (g *gateway) handle(ctx context.Context, c net.Conn) bool {
 			if e != nil {
 				return false
 			}
-			p = status.Settings.NetworkProfile()
+			p = status.Settings.NetworkProfile().For(netcfg.Relay)
 		}
 		link.Reply(c, true, &p)
 		return false

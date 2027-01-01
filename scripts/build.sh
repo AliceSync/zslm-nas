@@ -46,6 +46,8 @@ for dir in broker dev proc sys run tmp etc usr; do
     install -dm755 "$jail/$dir"
 done
 install -dm755 "$jail/usr/bin"
+printf '%s\n' 'nameserver 127.0.0.1' >"$root/usr/lib/zslm-nas/component-dns"
+chmod 644 "$root/usr/lib/zslm-nas/component-dns"
 # A hard link keeps the jailed executable identical to the packaged binary.
 ln "$root/usr/bin/zslm-nas" "$jail/usr/bin/zslm-nas"
 install -dm755 "$root/DEBIAN"

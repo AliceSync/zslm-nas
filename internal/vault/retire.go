@@ -3,9 +3,26 @@ package vault
 import (
 	"errors"
 	"os"
+	"slices"
+	"strings"
 
 	"github.com/AliceSync/zslm-nas/internal/model"
 )
+
+// Active grants have already been checked by Referenced. Drop dormant
+// directory references as well, so enabling an old application cannot grant
+// it access to a replacement pool.
+func forgetPool(d *model.State, name string) {
+	delete(d.PoolUsers, name)
+	delete(d.PoolIDs, name)
+	if d.HomePool == name {
+		d.HomePool = ""
+	}
+	for id, g := range d.Instances {
+		g.Directories = slices.DeleteFunc(g.Directories, func(v model.Directory) bool { return model.Under("/"+name, v.Path) })
+		d.Instances[id] = g
+	}
+}
 
 // Keep the policy snapshot and the namespace stable through the host's
 // final identity check. Open descriptors still prevent an ordinary unmount.
@@ -37,11 +54,11 @@ func (fs *FS) volumeAction(name string, destroying, change bool, fn func() error
 		return errors.New("请先撤销此池的网络目录共享")
 	}
 	for watch := range fs.watches {
-		if watch.scanner != "" && model.Under(path, watch.source) {
+		if watch.scanner != "" && slices.ContainsFunc(strings.Split(watch.source, "\n"), func(root string) bool { return model.Under(path, root) }) {
 			return errors.New("存储工具正在扫描此池，请先停止任务")
 		}
 	}
-	if destroying && snapshot.Pinned(path) {
+	if destroying && snapshot.Referenced(path) {
 		return ErrPolicy
 	}
 	if len(fs.purging) != 0 {
@@ -49,6 +66,14 @@ func (fs *FS) volumeAction(name string, destroying, change bool, fn func() error
 	}
 	if err := fn(); err != nil || !change {
 		return err
+	}
+	if destroying && snapshot.PoolUsers != nil {
+		if err := fs.store.Update(func(d *model.State) error {
+			forgetPool(d, name)
+			return nil
+		}); err != nil {
+			return err
+		}
 	}
 	fs.quotas = nil
 	fs.invalidate(path)

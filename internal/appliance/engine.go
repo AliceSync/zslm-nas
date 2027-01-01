@@ -91,25 +91,26 @@ type Request struct {
 	Driver    string    `json:"driver,omitempty"`
 }
 type Status struct {
-	History         []Report   `json:"history,omitempty"`
-	Clock           string     `json:"clock,omitempty"`
-	TrialID         string     `json:"trialId,omitempty"`
-	TrialUntil      int64      `json:"trialUntil,omitempty"`
-	HasPassword     bool       `json:"hasPassword,omitempty"`
-	Inventory       *Inventory `json:"inventory,omitempty"`
-	Enrolled        bool       `json:"enrolled"`
-	Managed         bool       `json:"managed"`
-	SSH             string     `json:"ssh"`
-	Activated       bool       `json:"activated"`
-	PublicKey       string     `json:"publicKey,omitempty"`
-	HostFingerprint string     `json:"hostFingerprint,omitempty"`
-	Settings        Settings   `json:"settings"`
-	Report          Report     `json:"report"`
-	Drivers         []Driver   `json:"drivers"`
-	Reboot          bool       `json:"reboot"`
-	TrustedSources  bool       `json:"trustedSources"`
-	RootLocked      bool       `json:"rootLocked"`
-	Timer           string     `json:"timer"`
+	History         []Report        `json:"history,omitempty"`
+	Clock           string          `json:"clock,omitempty"`
+	TrialID         string          `json:"trialId,omitempty"`
+	TrialUntil      int64           `json:"trialUntil,omitempty"`
+	RoutePasswords  map[string]bool `json:"routePasswords,omitempty"`
+	HasPassword     bool            `json:"hasPassword,omitempty"`
+	Inventory       *Inventory      `json:"inventory,omitempty"`
+	Enrolled        bool            `json:"enrolled"`
+	Managed         bool            `json:"managed"`
+	SSH             string          `json:"ssh"`
+	Activated       bool            `json:"activated"`
+	PublicKey       string          `json:"publicKey,omitempty"`
+	HostFingerprint string          `json:"hostFingerprint,omitempty"`
+	Settings        Settings        `json:"settings"`
+	Report          Report          `json:"report"`
+	Drivers         []Driver        `json:"drivers"`
+	Reboot          bool            `json:"reboot"`
+	TrustedSources  bool            `json:"trustedSources"`
+	RootLocked      bool            `json:"rootLocked"`
+	Timer           string          `json:"timer"`
 }
 type Engine struct {
 	Dir  string

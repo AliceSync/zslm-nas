@@ -33,13 +33,14 @@ func fixture(t *testing.T) *lab {
 	err = store.Update(func(s *model.State) error {
 		pw := secure.Password{Sum: secure.Random(32), Salt: secure.Random(16), Iterations: 600000}
 		s.HomePool = "main"
+		s.PoolUsers = map[string][]string{"main": {"alice", "bob"}}
 		s.Users["alice"] = model.Account{Role: "admin", Revision: 1, Password: pw}
 		s.Users["bob"] = model.Account{Role: "member", Revision: 1, Password: pw, Groups: []string{"team"}}
 		s.Groups = []string{"team"}
 		s.Rules = []model.Rule{
-			{Subject: "user:alice", Path: "/main/alice/blocked", Deny: model.Read},
-			{Subject: "group:team", Path: "/main/bob/private", Deny: model.Browse},
-			{Subject: "user:bob", Path: "/main/alice", Allow: model.All},
+			{Subject: "user:alice", Path: "/main/user/alice/blocked", Deny: model.Read},
+			{Subject: "group:team", Path: "/main/user/bob/private", Deny: model.Browse},
+			{Subject: "user:bob", Path: "/main/user/alice", Allow: model.All},
 		}
 		return nil
 	})
@@ -47,7 +48,7 @@ func fixture(t *testing.T) *lab {
 		t.Fatal(err)
 	}
 	fs := vault.New(dir, store)
-	for _, p := range []string{"main/data/alice", "main/data/bob/private", "main/data/public", "other/data"} {
+	for _, p := range []string{"main/data/user/alice", "main/data/user/bob/private", "main/data/public", "other/data"} {
 		if e := os.MkdirAll(filepath.Join(dir, p), 0700); e != nil {
 			t.Fatal(e)
 		}
@@ -67,7 +68,7 @@ func fixture(t *testing.T) *lab {
 	c := local.Client(sock)
 	t.Cleanup(c.CloseIdleConnections)
 	l := &lab{t, b, c, fs, store}
-	for _, p := range []string{"main/alice/a", "main/alice/b", "main/alice/blocked", "main/bob/bobfile", "main/bob/private/secret", "main/public/all", "other/private"} {
+	for _, p := range []string{"main/user/alice/a", "main/user/alice/b", "main/user/alice/blocked", "main/user/bob/bobfile", "main/user/bob/private/secret", "main/public/all", "other/private"} {
 		l.write("/"+p, "identical")
 	}
 	return l
@@ -134,7 +135,7 @@ func TestWorkerIsolation(t *testing.T) {
 		l.change("bob", id, "run", 0)
 		l.once(id)
 		rep := l.report("alice", id)
-		if rep.Count != 2 || rep.Bytes != 18 || rep.Items[0].Path != "/main/alice/a" || rep.Items[1].Path != "/main/alice/b" {
+		if rep.Count != 2 || rep.Bytes != 18 || rep.Items[0].Path != "/main/user/alice/a" || rep.Items[1].Path != "/main/user/alice/b" {
 			t.Fatal("hidden or foreign content", rep)
 		}
 		if id == "index" && rep.Items[0].Hash != "" || id == "dedup" && rep.Alerts != 1 || id == "verify" && rep.Alerts != 0 {
@@ -145,7 +146,7 @@ func TestWorkerIsolation(t *testing.T) {
 		}
 		l.once(id)
 		bob := l.report("bob", id)
-		if bob.Count != 1 || bob.Items[0].Path != "/main/bob/bobfile" || bob.Scan == rep.Scan {
+		if bob.Count != 1 || bob.Items[0].Path != "/main/user/bob/bobfile" || bob.Scan == rep.Scan {
 			t.Fatal("wrong scope", bob)
 		}
 		if l.status("alice", id).Last.Items != nil {
@@ -189,7 +190,7 @@ func TestWorkerOrderAndStopBoundaries(t *testing.T) {
 	if _, e := (worker{"dedup", l.c}).hash(ctx, job, 0); e == nil {
 		t.Fatal("worker accepted a foreign token")
 	}
-	l.write("/main/alice/blocked", "hidden change")
+	l.write("/main/user/alice/blocked", "hidden change")
 	if _, err := w.hash(ctx, job, 0); err != nil {
 		t.Fatal("hidden write cancelled scan", err)
 	}
@@ -224,9 +225,9 @@ func TestPerUserReferenceAndRecovery(t *testing.T) {
 	if first.ComparedTo == nil || !first.ComparedTo.Equal(first.Time) || first.Alerts != 0 || first.Accepted {
 		t.Fatal(first)
 	}
-	l.write("/main/alice/b", "replacement")
-	l.write("/main/alice/new", "")
-	basePath := filepath.Join(filepath.Dir(l.b.dir), "main/data/alice/a")
+	l.write("/main/user/alice/b", "replacement")
+	l.write("/main/user/alice/new", "")
+	basePath := filepath.Join(filepath.Dir(l.b.dir), "main/data/user/alice/a")
 	if err := os.Remove(basePath); err != nil {
 		t.Fatal(err)
 	}
@@ -311,7 +312,7 @@ func TestRevocationAndRegrant(t *testing.T) {
 	j := l.take("verify")
 	l.change("bob", "index", "run", 0)
 	if err := l.store.Update(func(s *model.State) error {
-		s.Rules = append(s.Rules, model.Rule{Subject: "group:team", Path: "/main/bob/bobfile", Deny: model.Read})
+		s.Rules = append(s.Rules, model.Rule{Subject: "group:team", Path: "/main/user/bob/bobfile", Deny: model.Read})
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -381,7 +382,7 @@ func TestScheduleStopStaleAndFailure(t *testing.T) {
 	}
 	l.change("alice", "verify", "run", 0)
 	job = l.take("verify")
-	l.write("/main/alice/a", "edited")
+	l.write("/main/user/alice/a", "edited")
 	if _, e := (worker{"verify", l.c}).hash(ctx, job, 0); e == nil {
 		t.Fatal("outdated read")
 	}
@@ -415,8 +416,8 @@ func TestQueueExpiryAndUnreadResults(t *testing.T) {
 	if l.status("alice", "verify").Last != nil {
 		t.Fatal("created a false baseline")
 	}
-	l.write("/main/alice/0", "")
-	l.write("/main/alice/c", "")
+	l.write("/main/user/alice/0", "")
+	l.write("/main/user/alice/c", "")
 	l.change("alice", "dedup", "run", 0)
 	l.once("dedup")
 	if rep := l.report("alice", "dedup"); rep.Alerts != 1 || rep.Count != 4 || rep.Items[0].Note != "空文件" {

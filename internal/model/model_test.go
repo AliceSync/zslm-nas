@@ -153,3 +153,30 @@ func TestRejectUnknownRoleOnOpen(t *testing.T) {
 		t.Fatal("invalid policy rewritten")
 	}
 }
+
+func TestMissingPreferenceDoesNotReopenSetup(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "policy.json")
+	s, e := Open(file)
+	if e != nil {
+		t.Fatal(e)
+	}
+	e = s.Update(func(d *State) error {
+		d.Users["alice"] = Account{Role: "admin", Revision: 1, Password: secure.Password{Sum: secure.Random(32), Salt: secure.Random(16), Iterations: 600000}}
+		return nil
+	})
+	if e != nil {
+		t.Fatal(e)
+	}
+	old := *s.Snapshot()
+	old.HomePool = "absent"
+	if e = secure.Save(file, old); e != nil {
+		t.Fatal(e)
+	}
+	s, e = Open(file)
+	if e != nil || !s.MissingPreference() || s.Snapshot().HomePool != "" || len(s.Snapshot().Homes("alice")) != 0 || s.Snapshot().Users["alice"].Role != "admin" {
+		t.Fatal("login depends on unavailable storage", e)
+	}
+	if e = s.Update(func(d *State) error { d.HomePool = "absent"; return nil }); e == nil {
+		t.Fatal("accepted an unregistered preference on save")
+	}
+}

@@ -95,7 +95,10 @@ func selectDisks(req Request, disks []Disk) ([]Disk, int64, error) {
 		if !slices.Contains(req.Disks, d.Name) {
 			continue
 		}
-		if !driveName.MatchString(d.Name) || d.Blocked != "" || d.Serial == "" && d.WWN == "" || len(d.Mounts) > 0 || d.FSType != "" || !deviceNumber.MatchString(d.Device) || !digits.MatchString(d.Sequence) || d.Size < 1<<30 || d.Size > 1<<58 || d.Sector != 512 && d.Sector != 4096 {
+		if d.DataPartition != "" && req.Level != "single" {
+			return nil, 0, errors.New("系统盘预留分区仅允许独立 ext4 存储池")
+		}
+		if !dataDevice(d) || d.Blocked != "" || d.Serial == "" && d.WWN == "" || len(d.Mounts) > 0 || d.FSType != "" || !deviceNumber.MatchString(d.Device) || !digits.MatchString(d.Sequence) || d.Size < 1<<30 || d.Size > 1<<58 || d.Sector != 512 && d.Sector != 4096 {
 			return nil, 0, fmt.Errorf("拒绝使用设备 %s，状态或标识不符合要求", d.Name)
 		}
 		for _, other := range selected {

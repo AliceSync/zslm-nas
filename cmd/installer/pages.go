@@ -224,12 +224,37 @@ func (a *app) memberPage() {
 func (a *app) confirmPage() {
 	d := a.picked
 	a.heading("确认安装", "请核对设备名、容量和序列号。写入开始后无法撤销。")
-	a.box(348, 209, 630, 134, 17, white)
-	a.text(370, 226, 20, ink, a.fit(20, d.title(), 590, false))
-	a.text(370, 266, 17, soft, a.fit(17, d.info(), 590, false))
-	a.text(370, 302, 17, blue, a.fit(17, a.profile.label(), 590, false))
-	a.box(348, 363, 630, 64, 14, warm)
-	a.text(369, 384, 17, danger, "此磁盘上的所有分区、文件和原有操作系统都将被清除。")
+	a.box(348, 198, 630, 105, 17, white)
+	a.text(370, 208, 20, ink, a.fit(20, d.title(), 590, false))
+	a.text(370, 241, 17, soft, a.fit(17, d.info(), 590, false))
+	a.text(370, 271, 17, blue, a.fit(17, a.profile.label(), 590, false))
+	if limit := d.maxSystemGiB(); limit == 0 {
+		a.text(348, 327, 17, ink, "此磁盘仅可整盘用于系统")
+		a.text(348, 360, 17, soft, "系统分区至少 16 GiB，未预留数据区")
+	} else {
+		a.field("systemSize", "系统分区 GiB", "留空用整盘", 348, 317, 206, &a.allocation, 8, false)
+		hint := fmt.Sprintf("可选 16 至 %d GiB，留空使用整盘", limit)
+		if limit == minSystemGiB {
+			hint = "可选 16 GiB，留空使用整盘"
+		}
+		if limit >= 32 {
+			hint = "推荐 32 GiB，留空使用整盘"
+		}
+		description, color := "整盘用于系统，未预留数据区", blue
+		if choice, e := d.allocation(a.allocation); e != nil {
+			color = danger
+			description = fmt.Sprintf("请输入 16 至 %d 之间的整数", limit)
+			if limit == minSystemGiB {
+				description = "请输入 16 或清空输入框"
+			}
+		} else if choice.systemGiB > 0 {
+			description = fmt.Sprintf("预留 %.1f GiB，安装后手动建池", float64(d.Size-(choice.systemGiB<<30)-bootReserve)/(1<<30))
+		}
+		a.text(575, 327, 17, soft, hint)
+		a.text(575, 360, 17, color, description)
+	}
+	a.box(348, 404, 630, 40, 12, warm)
+	a.text(369, 413, 17, danger, "此磁盘上的所有分区、文件和原有操作系统都将被清除。")
 	a.field("typed", "输入设备名 "+d.Name+" 确认清空", "区分大小写", 348, 452, 630, &a.typed, 32, false)
 	fg, line := ink, stroke
 	if a.focus == "agree" {
@@ -255,7 +280,7 @@ func (a *app) confirmPage() {
 		}
 	})
 	var next func()
-	if a.typed == d.Name && a.agree {
+	if _, err := d.allocation(a.allocation); err == nil && a.typed == d.Name && a.agree {
 		next = a.start
 	}
 	a.footer(func() { a.picked.memberConfirmed = false; a.show(storage, "next") }, "清空并安装", next)

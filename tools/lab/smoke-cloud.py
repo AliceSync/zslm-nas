@@ -178,7 +178,8 @@ def main():
         vm = wd/"vm"
         port, sshport = ports()
         env = dict(os.environ, ZSLMNAS_VM_DISPLAY="none", ZSLMNAS_VM_PORT=str(port),
-                   ZSLMNAS_VM_SSH=str(sshport), ZSLMNAS_VM_DATA="0", ZSLMNAS_VM_BUS="virtio",
+                   ZSLMNAS_VM_SSH=str(sshport), ZSLMNAS_VM_DATA="1", ZSLMNAS_VM_BUS="virtio",
+                   ZSLMNAS_VM_DATA_GIB="2", ZSLMNAS_VM_DATA_BUS="virtio",
                    ZSLMNAS_VM_FIRMWARE="bios")
         child = subprocess.Popen([ROOT/"scripts/qemu.sh", "raw", vm, wd/"disk.img"], env=env,
                                  stdin=subprocess.DEVNULL)
@@ -187,7 +188,7 @@ def main():
             require(child.poll() is None, "guest terminated")
             print("Started private Debian VM with restricted user networking")
             check_vm(SimpleNamespace(vm=vm, fingerprint=pin, port=port, ssh_port=sshport),
-                     lambda ssh, user: verify(wd, pin, ssh, user))
+                     lambda ssh, user: verify(wd, pin, ssh, user), relay_pool=True)
             subprocess.run([sys.executable, "-I", LAB/"monitor.py", vm, "powerdown"], check=True)
             require(child.wait(150) == 0, "guest shutdown failed")
             print("PASS  fresh image, SSH, relay, required proxy, DoH, remote auth and recovery")

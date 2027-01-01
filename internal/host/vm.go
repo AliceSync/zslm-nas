@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/AliceSync/zslm-nas/internal/appliance"
 	"github.com/AliceSync/zslm-nas/internal/model"
 	"github.com/AliceSync/zslm-nas/internal/secure"
 )
@@ -206,6 +207,11 @@ func (m *Machine) Install(ctx context.Context, input VM, iso io.Reader) error {
 	if e != nil {
 		return e
 	}
+	allocation, e := appliance.LockAllocation(m.db)
+	if e != nil {
+		return e
+	}
+	defer allocation.Close()
 	if e = imageCapacity(m.images, v.ISOSize, true); e != nil {
 		return e
 	}
@@ -284,6 +290,13 @@ func (m *Machine) changeHardware(ctx context.Context, v VM, r Request) error {
 	gid, e := m.imageRoot(false)
 	if e != nil {
 		return e
+	}
+	if slices.ContainsFunc(next.Disks, func(d VMDisk) bool { return d.Pool == "local" && slices.Contains(added, d.Slot) }) {
+		allocation, err := appliance.LockAllocation(m.db)
+		if err != nil {
+			return err
+		}
+		defer allocation.Close()
 	}
 	plan := new(imagePlan)
 	defer plan.rollback()

@@ -86,7 +86,7 @@ def test(g, archive, require, wait_for):
                 "install failed")
 
     def control(op):
-        return g.api(BASE, dict(action=op, token=state()["token"]))["status"]
+        return g.api(BASE, dict(action=op, token=state()["token"], accept=True))["status"]
 
     def call(method, path, data=None, tag="", expected=200):
         reply = g.api(BASE+"/request", dict(method=method, path="/api/"+path,
@@ -129,7 +129,13 @@ test -f "$root/state/private/vault.key"
 test "$(stat -c %s:%a:%u /var/lib/zslm-nas-agent/autotask/private.ext4)" = "1073741824:600:0"
 test "$(stat -c %a:%u /var/lib/zslm-nas-agent/autotask/autotask)" = "555:0"
 grep -q '^NoNewPrivs:[[:space:]]*1$' "/proc/$pid/status"
-grep -q '^CapEff:[[:space:]]*0000000000000000$' "/proc/$pid/status"
+test "$(readlink /proc/$pid/ns/net)" != "$(readlink /proc/1/ns/net)"
+test -S "$root/broker/out.sock"
+child=$(cat "/proc/$pid/task/$pid/children" /proc/$pid/task/*/children | tr ' ' '\n' | sort -u | sed '/^$/d')
+test "$(readlink /proc/$child/exe)" != ""
+test "$(stat -c %u /proc/$child)" = "$uid"
+grep -q '^CapEff:[[:space:]]*0000000000000000$' "/proc/$child/status"
+grep -q '^CapAmb:[[:space:]]*0000000000000000$' "/proc/$child/status"
 grep -Eq ' /state rw,nosuid,nodev,noexec.* - ext4 ' "/proc/$pid/mountinfo"
 messages=$(journalctl -q -b -u "$unit" --no-pager)
 test -n "$messages"
@@ -137,7 +143,8 @@ if printf '%s' "$messages" | grep -Eq '(#login=|Bearer |[A-Z2-7]{52})'; then exi
 """)
     first = call("GET", "state")
     require(first["body"]["version"] == VERSION and not any(first["body"]["capabilities"][k]
-            for k in ("private", "exec", "localProxy")), "unsafe provider privileges")
+            for k in ("private", "exec", "utls")) and first["body"]["capabilities"]["localProxy"],
+            "expected only isolated local proxy support")
     call("GET", "state", tag=first["etag"], expected=304)
     task = call("POST", "tasks", dict(name="每日存档提醒", enabled=False,
                 trigger=dict(type="daily", clock="21:00", zone="Asia/Shanghai"),
@@ -155,7 +162,10 @@ if printf '%s' "$messages" | grep -Eq '(#login=|Bearer |[A-Z2-7]{52})'; then exi
     call("GET", "tasks/"+task_id)
     require(call("GET", "runs/"+child_id)["body"]["status"] == "success", "lost run history across boot")
     stopped = control("stop")
-    require(stopped["installed"] and not stopped["running"] and not stopped["enabled"], "stop")
+    require(stopped["installed"] and not stopped["running"] and stopped["enabled"], "stop changed autostart")
+    require(not control("disable")["enabled"], "could not disable autostart")
+    require(control("snapshot").get("checkpoint")==VERSION, "missing rollback point")
+    require(control("rollback")["version"]==VERSION, "rollback")
     g.api(BASE+"/request", dict(method="GET", path="/api/state"), 503)
     g.api(FRAME, expected=503)
     require(control("start")["running"], "failed to restart")

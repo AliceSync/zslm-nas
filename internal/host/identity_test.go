@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 )
 
 func TestPhysicalMembersSurviveReorderOnly(t *testing.T) {
@@ -92,5 +93,29 @@ func TestRetirementRequiresObservedReadiness(t *testing.T) {
 	a.UUID = newID()
 	if _, e := retirementArray(t.Context(), v, next); e == nil {
 		t.Fatal("accepted wrong UUID")
+	}
+}
+
+func TestRegistrationSurvivesRebootButNotReadoption(t *testing.T) {
+	v := Volume{Name: "atlas", Level: "raid1", UUID: "raid-id", FSID: "file-system", Created: time.Now()}
+	id := v.RegistrationID()
+	v.Created = v.Created.UTC()
+	v.Mounted = true
+	v.Stage = "ready"
+	v.Disks = []Disk{{Name: "sdf", Sequence: "17"}}
+	if v.RegistrationID() != id {
+		t.Fatal("transient metadata changed a registration")
+	}
+	for _, change := range []func(*Volume){
+		func(v *Volume) { v.UUID += "2" },
+		func(v *Volume) { v.FSID += "2" },
+		func(v *Volume) { v.Created = v.Created.Add(time.Nanosecond) },
+		func(v *Volume) { v.Name += "2" },
+	} {
+		other := v
+		change(&other)
+		if other.RegistrationID() == id {
+			t.Fatal("a replacement registration matched its predecessor")
+		}
 	}
 }

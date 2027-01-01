@@ -140,6 +140,7 @@ func (s *Server) monitor(ctx context.Context) {
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 	i := 0
+	var observed int64
 	for {
 		select {
 		case <-ctx.Done():
@@ -150,6 +151,20 @@ func (s *Server) monitor(ctx context.Context) {
 			if i%5 == 0 {
 				s.sweep()
 			}
+			next := observed
+			if s.volumeRevision != nil {
+				next = s.volumeRevision()
+			}
+			if next != observed || i%15 == 0 {
+				observed = next
+				s.refreshHomes()
+			}
 		}
+	}
+}
+
+func (s *Server) refreshHomes() {
+	if err := s.files.RefreshHomes(); err != nil {
+		s.audit.system("storage", "初始化个人目录", err.Error(), "", false)
 	}
 }

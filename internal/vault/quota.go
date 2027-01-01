@@ -157,7 +157,9 @@ func (fs *FS) measureHome(ctx context.Context, home string) (int64, error) {
 
 func (fs *FS) Usage(ctx context.Context, user string) (int64, int64, error) {
 	d := fs.store.Snapshot()
-	home := d.Home(user)
+	return fs.UsageAt(ctx, d.Home(user))
+}
+func (fs *FS) UsageAt(ctx context.Context, home string) (int64, int64, error) {
 	if home == "" {
 		return 0, 0, os.ErrNotExist
 	}

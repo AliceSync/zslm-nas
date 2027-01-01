@@ -120,7 +120,7 @@ systemctl start zslm-nas""")
     for warning in ("通知历史已转为临时记录",):
         require(warning in status, "missing outage warning "+warning)
     guest.api("downloads", expected=404)
-    guest.api("files?path=/local")
+    guest.api("files?path=/")
     guest.api("notifications")
     guest.sudo("""cd /var/lib/zslm-nas
 for f in queue.json app-jobs.json notifications/history.json; do

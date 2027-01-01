@@ -44,6 +44,8 @@ const shapes = {
   log:'M4 3h16v18H4zM8 8h8M8 12h8m-8 4h5',
   logout:'M10 4H4v16h6m-1-8h12l-5-5m5 5-5 5',
   vm:'M3 3h18v14H3zM8 21h8m-4-4v4M9 10l3-3 3 3-3 3-3-3Z',
+  shop:'M4 8h16l1 13H3L4 8zM8 10V6a4 4 0 0 1 8 0v4m-7 4 2 2 4-4',
+  docker:'M3 5h8v6H3zM13 5h8v6h-8zM3 13h8v6H3zM13 13h8v6h-8z',
   autotask:'M21.5 11A9.5 9.5 0 1 0 19 18M21.5 5v6h-6M9 8l6 4-6 4Z',
   plugins:'M12 2l9 5v10l-9 5-9-5V7l9-5ZM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5',
   services:'M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10M7 4h4v4H7zM13 10h4v4h-4zM7 16h4v4H7z',
@@ -83,6 +85,8 @@ const tiles = {
   'gn-gn-notes':['#ffe39c','#ed9c52',`<path d="M15 10h34v35l-9 9H15Z" fill="#fff9ed"/><path d="M22 21h20M22 29h20M22 37h12" stroke="#e39b52" stroke-width="3.5" stroke-linecap="round"/><path d="M40 54V44h9" fill="#ffe0a2"/>`],
   'gn-gn-tasks':['#78e4cd','#1899a8',`<rect x="14" y="12" width="36" height="42" rx="5" fill="white"/><rect x="24" y="8" width="16" height="8" rx="4" fill="#b2f8e3"/><path d="M21 31l8 8 14-15" fill="none" stroke="#22b099" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>`],
   'gn-gn-shelf':['#afb9ff','#7659dc',`<path d="M11 49h42M16 16v28m10-32v32m11-26 10 24" stroke="white" stroke-width="6" stroke-linecap="round"/>`],
+  shop:['#ffb976','#ec4b79',`<path d="M13 24a3 3 0 0 1 3-3h32a3 3 0 0 1 3 3l2 23a5 5 0 0 1-5 5H16a5 5 0 0 1-5-5Z" fill="#fff6ed"/><path d="M23 25v-5a9 9 0 0 1 18 0v5" stroke="#fff" stroke-width="4.5" fill="none" stroke-linecap="round"/><path d="M32 27l3.4 6.9 7.6 1-5.5 5.4 1.3 7.5-6.8-3.6-6.8 3.6 1.3-7.5-5.5-5.4 7.6-1Z" fill="#f37465"/>`],
+  docker:['#66d9ff','#1660cf',`<g fill="#f0fcff" stroke="#e6fcff" stroke-width="2" stroke-linejoin="round"><path d="M10 19h18v11H10zm26 0h18v11H36zM10 36h18v11H10zm26 0h18v11H36z"/><path stroke="#297dd7" stroke-width="2.4" d="M16 21v7m6-7v7m20-7v7m6-7v7M16 38v7m6-7v7m20-7v7m6-7v7"/></g>`],
   autotask:['#46deb8','#157c9c',`<path d="M52 29a20 20 0 1 0-5 16m5-28v12H40" stroke="#fff" stroke-width="4.3" fill="none" stroke-linecap="round" stroke-linejoin="round"/><path d="m27 22 15 10-15 10Z" fill="#fff" stroke="#fff" stroke-linejoin="round" stroke-width="2"/>`],
   plugins:['#c19aff','#7350e2',`<g stroke-linejoin="round" stroke-width="2">
   <path d="M32 9 51 19 32 29 13 19Z" fill="#fff" stroke="#fff"/><path d="M12 24 29 33v20L12 43Z" fill="#eadfff" stroke="#eadfff"/>

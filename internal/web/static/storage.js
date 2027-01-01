@@ -39,8 +39,8 @@ function layoutOptions(form,pick,layouts){
   $('[data-count]',form).textContent=`已选 ${n} / ${pick.length} 块`
   const same=selected.every(d=>d.size===first.size&&d.sector===first.sector)
   const unique=selected.every((d,i)=>selected.slice(i+1).every(x=>(!d.serial||x.serial!==d.serial)&&(!d.wwn||x.wwn!==d.wwn)))
-  const options=same&&unique&&n<=16?layouts[n]||[]:[]
-  const reason=!n?'先勾选成员磁盘，系统将列出可使用的存储类型。':n>16?'最多可选择 16 块磁盘。':!same?'所选磁盘的容量和逻辑扇区必须一致。':!unique?'存在重复的序列号或 WWN，请核对设备。':'当前磁盘数没有可用布局。请调整数量或检查组件是否就绪。'
+  const options=same&&unique&&n<=16?(layouts[n]||[]).filter(v=>!selected.some(d=>d.dataPartition)||v.level==='single'):[]
+  const reason=!n?'先勾选成员磁盘，系统将列出可使用的存储类型。':n>16?'最多可选择 16 块磁盘。':!same?'所选磁盘的容量和逻辑扇区必须一致。':!unique?'存在重复的序列号或 WWN，请核对设备。':'当前磁盘数没有可用布局。预留数据分区须单独使用，其他磁盘请检查数量与组件。'
   choices.innerHTML=options.map(({level,data})=>{
    const loss=advice[level][0]||`任意 ${n-1} 盘`,ratio=Math.round(data/n*100)
    return `<label class="layout-card"><input type="radio" required name="level" value="${esc(level)}">
@@ -223,29 +223,29 @@ function poolMembers(rows,{disks=[],health}){
 function poolCard(v,inventory={}){
  const {array:a,rows,summary,warning,canMount}=memberInfo(v,inventory?.arrays,inventory?.members)
  const vol=paths().find(x=>x.name===v.name)
- const usage=vol?volumeUsage(vol):null,local=v.name==='local',zfs=!!zfsLevels[v.level],single=v.level==='single'
+ const usage=vol?volumeUsage(vol):null,zfs=!!zfsLevels[v.level],single=v.level==='single'
  const syncing=a?.sync&&a.sync!=='idle'&&a.sync!=='frozen'
  const initializing=v.stage==='syncing'&&syncing&&!warning&&a.disks?.length===v.disks?.length&&
   (a.degraded===0||v.level==='5'&&a.degraded===1)&&['resync','recover'].includes(a.sync)
- const issue=v.protection||v.identityIssue||!local&&warning
- const health=local?'已连接':v.protection?'写入保护':initializing?'初次同步':a?.degraded>0?'降级':issue?'身份待核验':v.stage==='offline'?'已卸载':!v.mounted?'离线':a?.degraded<0?'状态未知':syncing?'同步中':'已挂载'
- const status=local?'/local · 系统数据目录':levelName(v.level)+(a?' · ext4 · '+a.device:v.poolState?' · '+v.poolState:'')
+ const issue=v.protection||v.identityIssue||warning
+ const health=v.protection?'写入保护':initializing?'初次同步':a?.degraded>0?'降级':issue?'身份待核验':v.stage==='offline'?'已卸载':!v.mounted?'离线':a?.degraded<0?'状态未知':syncing?'同步中':'已挂载'
+ const status=levelName(v.level)+(a?' · ext4 · '+a.device:v.poolState?' · '+v.poolState:'')
  const attrs='data-volume="'+esc(v.name)+'"'
  const ids=single?[]:[[zfs?'存储池 GUID':'MD UUID',v.uuid||'待确认']]
  const details=[...ids,[zfs?'文件系统 GUID':'ext4 UUID',v.fsid||'待确认'],['状态',v.poolState||a?.state||v.stage],...rows.map((r,i)=>['原盘 '+(i+1),r.identity+' · '+r.state]),...a?[['MD 当前成员',a.disks?.join(' · ')||'暂未组装']]:[],['创建时间',date(v.created)]]
- return `<article class="card pool-view ${local?'system-dir':''}" data-pool="${esc(v.name)}">
+ return `<article class="card pool-view" data-pool="${esc(v.name)}">
  <div class="stack">
- <div class="line">${tile(local?'files':'storage',39)}<div class="stack-info grow"><strong>${local?'本地存储':esc(v.name)}</strong><small>${esc(status)}</small></div>${pill(health,v.stage==='offline'?'gray':initializing?'blue':!v.mounted||issue||a?.degraded>0?'red':local||health==='已挂载'?'green':'orange')}</div>
- ${issue?hint(issue,'danger'):initializing?hint('同步完成后将自动核验成员和文件系统，再开放文件访问。'):v.stage==='offline'?hint('已保留数据和登记信息，重启后仍保持卸载。'):usage?`<div><div class="space-between"><small>已用 ${usage.used} / ${usage.total}</small><b>${usage.percent}%</b></div><div class="meter ${local?'violet':''}"><i style="width:${usage.percent}%"></i></div></div>`:hint('状态 '+v.stage+'。存储池和文件系统身份核验通过后才能挂载。','warning')}
- <div class="space-between"><small>${local?'独立于托管存储池':esc(summary)}</small>${v.mounted&&vol&&!v.protection?action('打开','folder','folder','compact',attrs)+(!local&&!syncing?action('卸载','unmount','disk','compact',attrs):''):action(v.protection?'核验并恢复':'挂载','mount','disk','compact',attrs+(canMount?'':' disabled'))}</div>
- ${!local&&!(v.active||v.mounted)&&!syncing?action('格式化与复用','reclaim','disk','compact danger',attrs):''}
- ${!local&&v.active&&!v.mounted&&!syncing?action('卸载写保护挂载','unmount','disk','compact',attrs):''}
+ <div class="line">${tile('storage',39)}<div class="stack-info grow"><strong>${esc(v.name)}</strong><small>${esc(status)}</small></div>${pill(health,v.stage==='offline'?'gray':initializing?'blue':!v.mounted||issue||a?.degraded>0?'red':health==='已挂载'?'green':'orange')}</div>
+ ${issue?hint(issue,'danger'):initializing?hint('同步完成后将自动核验成员和文件系统，再开放文件访问。'):v.stage==='offline'?hint('已保留数据和登记信息，重启后仍保持卸载。'):usage?`<div><div class="space-between"><small>已用 ${usage.used} / ${usage.total}</small><b>${usage.percent}%</b></div><div class="meter"><i style="width:${usage.percent}%"></i></div></div>`:hint('状态 '+v.stage+'。存储池和文件系统身份核验通过后才能挂载。','warning')}
+ <div class="space-between"><small>${esc(summary)}</small>${v.mounted&&vol&&!v.protection?action('打开','folder','folder','compact',attrs)+(!syncing?action('卸载','unmount','disk','compact',attrs):''):action(v.protection?'核验并恢复':'挂载','mount','disk','compact',attrs+(canMount?'':' disabled'))}</div>
+ ${!(v.active||v.mounted)&&!syncing?action('格式化与复用','reclaim','disk','compact danger',attrs):''}
+ ${v.active&&!v.mounted&&!syncing?action('卸载写保护挂载','unmount','disk','compact',attrs):''}
  ${!initializing&&a?.degraded>0?hint('有 '+a.degraded+' 个成员异常。请优先检查独立备份与原始成员序列号。','danger'):''}
  ${syncing?syncProgress(a):''}
- </div>${local?'':poolMembers(rows,inventory)}
- ${local?'':`<details><summary>卷身份与状态</summary>${keyValues(details)}
+ </div>${poolMembers(rows,inventory)}
+ <details><summary>卷身份与状态</summary>${keyValues(details)}
  ${(v.mounted||v.active)&&!syncing?action('强制卸载','forceDetach','disk','compact danger',attrs):''}
- ${v.mounted&&!issue&&!syncing&&canMount?action('删除空存储池','removePool','trash','compact danger',attrs)+action('销毁存储池及文件','destroyPool','trash','compact danger',attrs):''}</details>`}
+ ${v.mounted&&!issue&&!syncing&&canMount?action('删除空存储池','removePool','trash','compact danger',attrs)+action('销毁存储池及文件','destroyPool','trash','compact danger',attrs):''}</details>
  </article>`
 }
 
@@ -284,6 +284,7 @@ function standbyPage({disks=[],diskControls:cs={}}){
  return title('硬盘空闲计时','按磁盘身份保存，开机后重新应用。')+
   hint('限直连 ATA 机械数据盘。频繁启停会增加磨损，建议从 30 分钟开始。定时采样默认跳过休眠磁盘，文件访问、索引和阵列任务仍可能唤醒。')+
   disks.map((d,i)=>{
+   if(d.dataPartition)return ''
    const c=cs[d.name],p=c?.policy
    const status=p?p.minutes?`空闲 ${p.minutes} 分钟`:'已关闭':'未配置'
    return diskLine(d,i,`<small>${esc(c?.blocked||c?.status||'由设备固件控制')}</small>`,
@@ -308,6 +309,7 @@ function scanPage({disks=[],diskControls:cs={},health:h},desc,controls){
  return title('SMART 健康采样',desc,controls)+(h?.problem?hint(h.problem,'warning'):'')+
   missing.map(r=>hint('故障盘未检测到 · '+(r.serial||r.wwn||r.name)+' · '+date(r.at)+'。请核对备份及设备连接。','danger')).join('')+
   disks.map((d,i)=>{
+   if(d.dataPartition)return ''
    const r=reading(h,d),c=cs[d.name]
    return diskLine(d,i,`<small>${esc(r?.detail||'尚无记录')} · ${date(r?.at)}</small>`,readingBadge(r)+
     `<div class="toolbar">${action('详情','diskInfo','info','compact')}${c?.token?action('自检','diskTest','activity','compact',h?.running?'disabled':''):''}</div>`)
@@ -367,18 +369,23 @@ export async function storage(w,params={}){
   const free=disks.filter(d=>!d.blocked).length
   const pools=volumes.map(v=>poolCard(v,inventory)).join('')
   const other=arrays.filter(a=>!a.uuid||!volumes.some(v=>v.uuid===a.uuid)).map(a=>`<article class="card stack"><div class="space-between"><h3>${esc(a.device)} · ${esc(a.level)}</h3>${badge('非托管','gray')}</div><p>${esc(a.state)} · ${bytes(a.size)} · ${esc(a.disks?.join(' + '))}</p><small>阵列仍占用成员盘。请先扫描并接管，挂载即可访问数据。</small>${action('检查已有阵列','discover','disk','compact')}</article>`).join('')
-  const sys=paths().find(v=>v.name==='local')
+  const sys=inventory.systemSpace,physical=disks.filter(d=>!d.dataPartition).length
+  const systemCard=sys?`<article class="card stack"><div class="space-between wrap"><h3>系统分区</h3><small>系统和应用专用</small></div>
+   ${pair([['已用 / 总量',bytes(sys.used)+' / '+bytes(sys.total)],['可用',bytes(sys.free)],['维护预留',bytes(sys.reserved)]])}
+   <progress max="${sys.total||1}" value="${sys.used}" aria-label="系统分区使用量"></progress>
+   <small>文件系统保留 ${bytes(Math.max(0,sys.total-sys.used-sys.free))}，已从可用空间扣除。扣除维护预留后可分配 ${bytes(sys.available)}。</small>
+   ${sys.available<268435456?hint('可分配空间不足 256 MiB，不能新建虚拟内存。安装软件前须核对剩余空间。','warning'):''}</article>`:''
   const schedule=h?.policy?.interval?'每 '+h.policy.interval+' 小时采样':'定时扫描已停用'
   const desc=h?.running?'正在读取 SMART 数据…':f.smart?schedule+' · 最近检查 '+date(h?.checked):'未安装 smartmontools'
   const controls=f.smart&&h?action('扫描计划','scanPlan','settings','compact',h.running?'disabled':'')+action('立即扫描','scan','activity','compact',h.running?'disabled':''):''
   let content=''
-  if(tab==='pools')content=title('存储池',`${volumes.length} 个托管池 · ${disks.length} 块物理磁盘 · ${free} 块候选盘`,action('扫描已有池','discover','activity','compact')+action('新建存储池','create','plus','primary',f.raid||f.single||f.zfs?'':'disabled'))+
+  if(tab==='pools')content=title('存储池',`${volumes.length} 个托管池 · ${physical} 块物理磁盘 · ${free} 个候选设备`,action('扫描已有池','discover','activity','compact')+action('新建存储池','create','plus','primary',f.raid||f.single||f.zfs?'':'disabled'))+
    warningDemo('模拟磁盘，可用 sdc 和 sdd 体验镜像存储池。')+
-   `<div class="stack">${pools}${other}${sys?poolCard({...sys,mounted:true}):''}</div>`+zfsSetup(f)
-  if(tab==='disks')content=title('物理磁盘',`${disks.length} 块整盘 · ${free} 块可预检`,action('健康与扫描','tab','activity','compact','data-tab="health"'))+`${disks.length?`<div class="table-wrap adapt"><table><thead><tr><th>设备</th><th>容量</th><th>健康 / 温度</th><th>使用状态</th><th></th></tr></thead><tbody>${disks.map((v,i)=>`<tr data-i="${i}"><td><div class="line">${icon('disk',22)}<div class="stack-info"><strong>${esc(v.name)}${v.model?" · "+esc(v.model):""}</strong><small>${esc(v.serial||v.wwn||'无稳定标识')}</small></div></div></td>
-    <td data-label="容量">${bytes(v.size)}</td><td data-label="健康">${readingBadge(reading(h,v))}</td><td data-label="使用状态">${v.blocked?badge(v.blocked,'gray'):badge(v.reusable?'已释放 · 可复用':'可检查','green')}</td>
-    <td class="actions"><div class="toolbar">${action('详情','diskInfo','info','compact')}${v.resettable?action('复用','resetDisk','disk','compact'):''}${f.smart?tool('activity','SMART 完整报告（可能唤醒设备）','smart'):''}</div></td></tr>`).join('')}</tbody></table></div>`:empty('未找到整盘','disk')}
-   <small>容量按 1024 进位。仅使用身份可核实的空白整盘或由本机释放并通过复检的磁盘。${f.raid?'':'未就绪的 RAID 需检查 mdadm 及 ext4 工具。'}</small>`
+   `<div class="stack">${pools||empty('尚未创建存储池。请选择数据盘或预留分区，也可以扫描已有池。','storage')}${other}${systemCard}</div>`+zfsSetup(f)
+  if(tab==='disks')content=title('物理磁盘',`${physical} 块整盘 · ${free} 个设备可预检`,action('健康与扫描','tab','activity','compact','data-tab="health"'))+`${disks.length?`<div class="table-wrap adapt"><table><thead><tr><th>设备</th><th>容量</th><th>健康 / 温度</th><th>使用状态</th><th></th></tr></thead><tbody>${disks.map((v,i)=>`<tr data-i="${i}"><td><div class="line">${icon('disk',22)}<div class="stack-info"><strong>${esc(v.name)}${v.model?" · "+esc(v.model):""}</strong><small>${esc(v.serial||v.wwn||'无稳定标识')}</small></div></div></td>
+    <td data-label="容量">${bytes(v.size)}</td><td data-label="健康">${v.dataPartition?badge('随系统盘','gray'):readingBadge(reading(h,v))}</td><td data-label="使用状态">${v.blocked?badge(v.blocked,'gray'):badge(v.reusable?'已释放 · 可复用':'可检查','green')}</td>
+    <td class="actions"><div class="toolbar">${action('详情','diskInfo','info','compact')}${v.resettable?action('复用','resetDisk','disk','compact'):''}${f.smart&&!v.dataPartition?tool('activity','SMART 完整报告（可能唤醒设备）','smart'):''}</div></td></tr>`).join('')}</tbody></table></div>`:empty('未找到整盘','disk')}
+   <small>容量按 1024 进位。预留数据分区仅可创建独立 ext4 池。系统分区始终不可选。${f.raid?'':'未就绪的 RAID 需检查 mdadm 及 ext4 工具。'}</small>`
   if(tab==='health')content=scanPage(inventory,desc,controls)
   if(tab==='maintenance')content=maintenancePage(inventory)
   if(tab==='standby')content=standbyPage(inventory)
@@ -425,6 +432,7 @@ export async function storage(w,params={}){
   if(act==='diskTest')return diskTest(d,inventory.diskControls[d.name])
   if(act==='standby')return setStandby(d,inventory.diskControls[d.name],load)
   if(act==='diskInfo'){
+   if(d.dataPartition)return view('预留数据分区 · '+d.name,hint('这是系统盘上的独立数据分区，只支持单盘 ext4 存储池。磁盘健康和温度请在对应整盘中查看。系统分区不会被纳入存储池。')+keyValues([['来源',d.model],['分区标识',d.dataPartition],['容量',bytes(d.size)],['逻辑扇区',d.sector+' 字节'],['挂载点',d.mounts?.join(' · ')||'无'],['文件系统',d.fstype||'未识别'],['使用状态',d.blocked||'可预检']]))
    const h=inventory.health,history=h?.previous?.filter(r=>sameDisk(d,r))||[]
    return view('磁盘详情 · '+d.name,readingDetails(reading(h,d))+
     `<details><summary>历史记录 · ${history.length}</summary>${history.map(r=>`<p>${date(r.at)}　${readingBadge(r)}　${esc(r.detail)}</p>`).join('')}</details>`+

@@ -10,6 +10,7 @@ import (
 
 	"github.com/AliceSync/zslm-nas/internal/addon"
 	"github.com/AliceSync/zslm-nas/internal/appliance"
+	"github.com/AliceSync/zslm-nas/internal/docker"
 	"github.com/AliceSync/zslm-nas/internal/model"
 	"github.com/AliceSync/zslm-nas/internal/ups"
 )
@@ -27,6 +28,8 @@ type ExportStatus struct {
 	Fingerprint string `json:"fingerprint,omitempty"`
 }
 type Request struct {
+	Docker   *docker.Request    `json:"docker,omitempty"`
+	SizeMiB  int                `json:"sizeMiB,omitempty"`
 	UPS      *ups.Policy        `json:"ups,omitempty"`
 	Local    string             `json:"local,omitempty"`
 	Link     *LinkConfig        `json:"link,omitempty"`
@@ -51,6 +54,9 @@ type Request struct {
 }
 
 type Reply struct {
+	Docker       *docker.Status            `json:"docker,omitempty"`
+	Swap         *SwapStatus               `json:"swap,omitempty"`
+	Space        *appliance.SystemSpace    `json:"systemSpace,omitempty"`
 	AutoTask     *addon.Status             `json:"autotask,omitempty"`
 	UPS          *UPSStatus                `json:"ups,omitempty"`
 	Interfaces   *Interfaces               `json:"interfaces,omitempty"`
@@ -77,24 +83,25 @@ type Reply struct {
 }
 
 type Disk struct {
-	Resettable  bool `json:"resettable,omitempty"`
-	reclaimKind string
-	candidate   string   // derived from lsblk in the agent only
-	Reusable    bool     `json:"reusable,omitempty"`
-	ATA         bool     `json:"ata,omitempty"`
-	Rotational  bool     `json:"rotational,omitempty"`
-	Name        string   `json:"name"`
-	Model       string   `json:"model"`
-	Size        int64    `json:"size"`
-	Sector      int      `json:"sector"`
-	Serial      string   `json:"serial"`
-	WWN         string   `json:"wwn"`
-	Bus         string   `json:"bus"`
-	Mounts      []string `json:"mounts,omitempty"`
-	FSType      string   `json:"fstype,omitempty"`
-	Device      string   `json:"device"`
-	Sequence    string   `json:"sequence"`
-	Blocked     string   `json:"blocked,omitempty"`
+	DataPartition string `json:"dataPartition,omitempty"`
+	Resettable    bool   `json:"resettable,omitempty"`
+	reclaimKind   string
+	candidate     string   // derived from lsblk in the agent only
+	Reusable      bool     `json:"reusable,omitempty"`
+	ATA           bool     `json:"ata,omitempty"`
+	Rotational    bool     `json:"rotational,omitempty"`
+	Name          string   `json:"name"`
+	Model         string   `json:"model"`
+	Size          int64    `json:"size"`
+	Sector        int      `json:"sector"`
+	Serial        string   `json:"serial"`
+	WWN           string   `json:"wwn"`
+	Bus           string   `json:"bus"`
+	Mounts        []string `json:"mounts,omitempty"`
+	FSType        string   `json:"fstype,omitempty"`
+	Device        string   `json:"device"`
+	Sequence      string   `json:"sequence"`
+	Blocked       string   `json:"blocked,omitempty"`
 }
 
 type Array struct {

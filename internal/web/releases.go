@@ -254,7 +254,7 @@ func (s *Server) checkReleases(ctx context.Context, automatic bool) releaseView 
 		if err != nil {
 			err = errors.New("无法读取系统代理和 DNS 配置")
 		} else {
-			version, err = r.fetch(run, profile)
+			version, err = r.fetch(run, profile.For(netcfg.Release))
 		}
 	}
 	if err != nil {

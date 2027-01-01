@@ -22,6 +22,12 @@ go version
 
 系统构建只包含附加组件适配器和隔离单元。AutoTask 标准版由管理员选定后单独安装。复核候选版本时使用[离线验证脚本](AUTOTASK.md#复核发行版本)，无需在常规构建中访问该仓库。
 
+## 可选组件与离线测试
+
+- Go 主程序、商店工具和示例只用 Go 标准库及本仓库模块。7z 运行时采用 Debian 13 的 `libarchive-tools`，不下载单独的压缩工具。未安装 `/usr/bin/bsdtar` 的开发机不能在演示模式运行 7z。
+- Docker 使用可选 Debian 包，见 [Docker](DOCKER.md)。构建 ISO 不拉取任何容器镜像。AutoTask 需要按指定版本另行安装。示例应用目录按[打包指南](APPLICATIONS.md)单独生成，私钥不可进入仓库。
+- 本地验证见[分区与文件任务专项验收](QEMU.md#分区与文件任务专项验收)。开发版保持 0.9.0，复测时以源码提交和实际产物摘要区分。
+
 ## 独立构建中继
 
 ```sh
@@ -97,8 +103,8 @@ ZSLMNAS_DEBIAN_MIRROR="file://$cache" ./scripts/dist.sh full dist/offline
 为[串行验收](QEMU.md#串行验收)准备独立缓存时，可以一次选择需要的实验组件。普通制镜只需 `--builder`。下方第一条命令联网，第二条仅核对缓存。
 
 ```sh
-python3 -I tools/debian-mirror.py "$cache" --builder --wifi-lab --sharing-lab --zfs-lab --infrastructure-lab --browser-lab
-python3 -I tools/debian-mirror.py "$cache" --verify-only --builder --wifi-lab --sharing-lab --zfs-lab --infrastructure-lab --browser-lab
+python3 -I tools/debian-mirror.py "$cache" --builder --wifi-lab --sharing-lab --zfs-lab --infrastructure-lab --containers-lab --browser-lab
+python3 -I tools/debian-mirror.py "$cache" --verify-only --builder --wifi-lab --sharing-lab --zfs-lab --infrastructure-lab --containers-lab --browser-lab
 ```
 
 ### 独立安装器工具

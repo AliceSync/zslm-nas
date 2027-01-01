@@ -212,6 +212,7 @@ func (s *Server) identity(r *http.Request, a session) map[string]any {
 		u := s.store.Snapshot().Users[a.User]
 		data["user"] = a.User
 		data["home"] = s.store.Snapshot().Home(a.User)
+		data["homes"] = s.files.VisibleHomes(a.User)
 		data["quota"] = u.Quota
 		if r.TLS != nil {
 			data["transport"] = tls.VersionName(r.TLS.Version) + " · " + r.TLS.CurveID.String() + " · " + r.Proto
@@ -310,7 +311,7 @@ func (s *Server) setup(r *http.Request, in credential) error {
 		return e
 	}
 	return s.files.Policy(nil, false, func(d *model.State) error {
-		d.HomePool = "local"
+
 		if len(d.Users) > 0 {
 			return model.ErrClaimed
 		}

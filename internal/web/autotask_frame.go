@@ -47,7 +47,7 @@ func taskAppJS(src string) string {
 		"本机脚本与指令可选用代理环境变量，实际效果取决于程序是否支持。", "系统代理密码不会传给本实例。",
 		"退出登录", "关闭面板",
 		"'监听地址',location.host", "'接入方式','作死Nas · 隔离通道'",
-		"在「实例设置」或任务编辑器右上角调整。权限按实例保存，新开权限只供新提交的操作使用。收回权限会停止依赖它的操作。", "由作死Nas 限制本机指令、内网及本机代理。任务数据仅保存在独立的 1 GiB 数据盘内。",
+		"在「实例设置」或任务编辑器右上角调整。权限按实例保存，新开权限只供新提交的操作使用。收回权限会停止依赖它的操作。", "由作死Nas 控制网络。回环代理仅连接隔离出口，无法访问宿主机。私有状态盘限 1 GiB。",
 	).Replace(src)
 	if strings.Contains(src, "sessionStorage") || strings.Contains(src, "fetch(") || !strings.Contains(src, "nasTask.call(") || !strings.Contains(src, "nasTask.ready()") {
 		return ""
@@ -55,15 +55,30 @@ func taskAppJS(src string) string {
 	return src
 }
 
+// The reviewed release has per-task route fields. There is no direct
+// interface in the jail, so expose only the actual NAS-managed choices.
+func taskNetworkJS(src string) string {
+	a, _, ok := strings.Cut(src, "export function netBrief(")
+	if !ok {
+		return ""
+	}
+	return a + `export function netBrief(){return '作死Nas · 受控网络'}
+export function networkFields(){return '<p class="hint">代理、DNS 和允许的目标由作死Nas 统一控制。请在系统设置的附加组件中管理网络。</p>'}
+export function readNetwork(){return {proxy:{mode:'inherit'},dns:{mode:'inherit'}}}
+export function mountNetwork(ctx,root){const n=$('[data-route-label]',root);if(n)n.textContent=netBrief()}
+export async function saveSettings(ctx,settings){await ctx.api('/settings','PUT',settings);await ctx.refresh()}
+export function globalNetwork(){toast('请在系统设置的附加组件中调整 AutoTask 网络权限')}
+`
+}
 func taskPermissionsJS(src string) string {
 	a, _, ok := strings.Cut(src, "export async function changePermission(")
 	if !ok {
 		return ""
 	}
 	return strings.NewReplacer(
-		"更改对整个实例立即生效，下次启动仍会保留。", "此实例只能访问公网。专用数据盘与 NAS 用户目录隔离。",
+		"更改对整个实例立即生效，下次启动仍会保留。", "出站受作死Nas 网络授权控制，默认禁用。",
 		"自动保存", "由作死Nas 管理",
-		"关闭后会停止依赖该权限的操作。已完成的外部操作无法撤回。", "附加组件禁止执行本机命令、连接内网及本机代理。",
+		"关闭后会停止依赖该权限的操作。已完成的外部操作无法撤回。", "组件禁止执行命令和连接内网，只能经隔离出口转发。",
 		"type=\"button\" role=\"switch\" data-act=\"permission\"", "type=\"button\" disabled role=\"switch\" data-act=\"permission\"",
 		"button.setAttribute('aria-disabled',String(!!pending));", "button.setAttribute('aria-disabled','true');",
 		"button.title=(on?'关闭':'开启')+rights[name].name;", "button.title='作死Nas 已限制';",
@@ -94,6 +109,8 @@ func buildTaskFrame(raw []byte, id, nonce string) (string, error) {
 			js = strings.Replace(js, "Object.entries(actions).map(([k,label])", "Object.entries(actions).filter(([k])=>!['command','script'].includes(k)).map(([k,label])", 1)
 		case "permissions.js":
 			js = taskPermissionsJS(js)
+		case "network.js":
+			js = taskNetworkJS(js)
 		}
 		if js == "" {
 			return "", addon.ErrDigest

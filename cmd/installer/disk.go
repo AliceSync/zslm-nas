@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -41,6 +42,7 @@ type disk struct {
 	block
 	Blocked         string
 	memberConfirmed bool
+	systemGiB       uint64
 }
 
 func (b block) path() string { return "/dev/" + b.Name }
@@ -189,7 +191,11 @@ func ioctl(fd uintptr, op uintptr, ptr unsafe.Pointer) error {
 
 // BLKGETDISKSEQ changes when a drive is replaced, even if the new drive
 // receives the same kernel name and has no serial number.
-func (b block) check(path string, exclusive bool) error {
+func (d disk) check(path string, exclusive bool) error {
+	return d.block.checkSize(path, exclusive, d.systemGiB)
+}
+func (b block) check(path string, exclusive bool) error { return b.checkSize(path, exclusive, 0) }
+func (b block) checkSize(path string, exclusive bool, systemGiB uint64) error {
 	flags := os.O_RDONLY | syscall.O_CLOEXEC | syscall.O_NOFOLLOW
 	if exclusive {
 		flags |= syscall.O_EXCL
@@ -208,24 +214,32 @@ func (b block) check(path string, exclusive bool) error {
 	}
 	// Old partitions are checked against their own snapshot, even if the
 	// installer will reuse that partition number for the ESP or root.
-	if !b.acceptNode(path, number(st.Rdev), size) {
+	if !b.acceptSize(path, number(st.Rdev), size, systemGiB) {
 		return errChanged
 	}
 	return nil
 }
 
 func (b block) acceptNode(path, dev string, size uint64) bool {
+	return b.acceptSize(path, dev, size, 0)
+}
+func (b block) acceptSize(path, dev string, size, systemGiB uint64) bool {
 	if path == b.path() {
 		return dev == b.Number && size == b.Size && size > 0
 	}
-	if b.Type != "disk" || dev == b.Number || b.Size < minDisk {
+	if b.Type != "disk" || dev == b.Number || !majorMinor.MatchString(dev) || b.Size < minDisk || systemGiB != 0 && !b.canSplit(systemGiB) {
 		return false
 	}
 	// Only the two new partitions from layout are formatted.
 	switch path {
 	case b.part(2):
 		return size == 300<<20
+	case b.part(4):
+		return systemGiB != 0 && size >= b.Size-(systemGiB<<30)-(304<<20) && size <= b.Size-(systemGiB<<30)-(302<<20)
 	case b.part(3):
+		if systemGiB > 0 {
+			return size == systemGiB<<30
+		}
 		return size > b.Size-(1<<30) && size <= b.Size-(302<<20)
 	}
 	return false
@@ -270,3 +284,45 @@ const layout = "label: gpt\n" +
 	"size=2MiB, type=21686148-6449-6E6F-744E-656564454649\n" +
 	"size=300MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B\n" +
 	"type=0FC63DAF-8483-4772-8E79-3D69D8477DE4\n"
+
+const (
+	minSystemGiB = 16
+	bootReserve  = 304 << 20
+	minData      = 1 << 30
+)
+
+// Account for GPT alignment and the boot partitions before displaying a
+// selectable size. A small disk can still be used whole.
+func (b block) maxSystemGiB() uint64 {
+	if b.Size < (minSystemGiB<<30)+bootReserve+minData {
+		return 0
+	}
+	return (b.Size - bootReserve - minData) >> 30
+}
+func (b block) canSplit(n uint64) bool {
+	return n >= minSystemGiB && n <= b.maxSystemGiB()
+}
+
+// Blank explicitly assigns the entire target to Debian. A partial layout
+// reserves a separate, unformatted GPT entry, never a loop file on /.
+func (d disk) allocation(value string) (disk, error) {
+	d.systemGiB = 0
+	if value == "" {
+		return d, nil
+	}
+	n, e := strconv.ParseUint(value, 10, 32)
+	if e != nil || !d.canSplit(n) {
+		return d, errors.New("系统至少 16 GiB，数据至少 1 GiB，留空使用整盘")
+	}
+	d.systemGiB = n
+	return d, nil
+}
+func (d disk) table() (string, error) {
+	if d.systemGiB == 0 {
+		return layout, nil
+	}
+	if _, e := d.allocation(strconv.FormatUint(d.systemGiB, 10)); e != nil {
+		return "", e
+	}
+	return strings.Replace(layout, "type=0FC6", fmt.Sprintf("size=%dGiB, type=0FC6", d.systemGiB), 1) + "type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=ZSLMNAS_DATA\n", nil
+}

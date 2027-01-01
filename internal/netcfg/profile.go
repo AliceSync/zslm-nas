@@ -11,12 +11,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 )
 
 // Profile is never emitted directly in an API response. Passwords travel only
 // across local credential-checked IPC and are never embedded in URLs.
 type Profile struct {
+	Routes         map[string]Route    `json:"routes,omitempty"`
 	trust          *x509.CertPool      // optional private roots for isolated resolver tests
 	DNS            string              `json:"dns,omitempty"`
 	Resolvers      []string            `json:"resolvers,omitempty"`
@@ -71,11 +71,23 @@ func (p Profile) Normalized() (Profile, error) {
 	if err := p.ValidateLocal(); err != nil {
 		return p, err
 	}
-	if (p.User == "") != (p.Password == "") || len(p.User) > 255 || len(p.Password) > 255 || strings.Contains(p.User, ":") || strings.IndexFunc(p.Password+p.User, unicode.IsControl) >= 0 {
+	if err := p.normalizeRoutes(); err != nil {
+		return p, err
+	}
+	if !validSecret(p.User, p.Password) {
 		return p, errors.New("代理凭据不完整或包含无效字符")
 	}
-	if p.Proxy == "" && (p.User != "" || p.Required || p.DoHProxy || p.CloudProxyDNS || p.GitHubProxyDNS || len(p.Bypass) > 0) {
+	if p.Proxy == "" && (p.User != "" || p.Required || len(p.Bypass) > 0) {
 		return p, errors.New("请先配置系统代理")
+	}
+	if p.CloudProxyDNS && p.route(Relay).Proxy == "" || p.GitHubProxyDNS && p.route(Release).Proxy == "" && p.route(Catalog).Proxy == "" && p.route(Addons).Proxy == "" {
+		return p, errors.New("代理端解析需要对应服务使用代理")
+	}
+	if p.DNS == "doh" {
+		if p.DoHProxy && p.route(DoH).Proxy == "" {
+			return p, errors.New("DoH 没有可用的代理")
+		}
+		p.DoHProxy = p.route(DoH).Proxy != ""
 	}
 	if p.Required && (p.CloudDirect || p.APTDirect || p.DNS == "manual" || p.DNS == "doh" && !p.DoHProxy) {
 		return p, errors.New("强制代理与直连、明文手动 DNS 或直连 DoH 设置冲突")
@@ -131,10 +143,9 @@ func (p Profile) Normalized() (Profile, error) {
 	if (p.DNS != "manual" && p.DNS != "doh") || len(p.Resolvers) == 0 || len(p.Resolvers) > 4 {
 		return p, errors.New("请设置 1 至 4 个同类型 DNS 服务")
 	}
-	if p.DoHProxy {
-		u, _ := url.Parse(p.Proxy)
-		if !p.bootstrap(u.Hostname()) {
-			return p, errors.New("代理域名需要提供固定 IP 映射以引导 DoH")
+	if p.DNS == "doh" {
+		if err = p.checkDoH(); err != nil {
+			return p, err
 		}
 	}
 	p.Resolvers = slices.Clone(p.Resolvers)
@@ -266,6 +277,7 @@ func (p Profile) Dial(ctx context.Context, address string, viaProxy, proxyDNS bo
 	return nil, last
 }
 func (p Profile) CloudDial(ctx context.Context, address string) (net.Conn, error) {
+	p = p.For(Relay)
 	h, _, _ := net.SplitHostPort(address)
 	return p.Dial(ctx, address, p.Proxy != "" && !p.CloudDirect && !p.bypass(h), p.CloudProxyDNS)
 }
@@ -307,7 +319,7 @@ func (p Profile) DialVerified(ctx context.Context, target, proxy string) (net.Co
 // host overrides and bypass rules still take precedence. No direct retry.
 func (p Profile) DialRelease(ctx context.Context, address string) (net.Conn, error) {
 	switch address {
-	case "api.github.com:443", "github.com:443", "release-assets.githubusercontent.com:443", "objects.githubusercontent.com:443":
+	case "api.github.com:443", "github.com:443", "raw.githubusercontent.com:443", "release-assets.githubusercontent.com:443", "objects.githubusercontent.com:443":
 	default:
 		return nil, ErrPolicy
 	}
@@ -322,6 +334,15 @@ func (p Profile) DialRelease(ctx context.Context, address string) (net.Conn, err
 // target to the dialer or proxy. A failed proxy is never retried directly.
 // Ordinary users cannot use SMTP or push tests to reach a LAN or metadata IP.
 func (p Profile) DialService(ctx context.Context, address string, allowLAN bool) (net.Conn, error) {
+	return p.DialChecked(ctx, address, func(a netip.Addr) bool { return Public(a) || allowLAN && a.IsPrivate() })
+}
+
+// DialChecked resolves once and applies the caller's policy to the entire set
+// before dialing a numeric endpoint, including over authenticated proxies.
+func (p Profile) DialChecked(ctx context.Context, address string, allow func(netip.Addr) bool) (net.Conn, error) {
+	return p.dialPinned(ctx, address, allow, netip.Addr{})
+}
+func (p Profile) dialPinned(ctx context.Context, address string, allow func(netip.Addr) bool, selected netip.Addr) (net.Conn, error) {
 	host, port, e := net.SplitHostPort(address)
 	if e != nil || !Host(host) || !Port(port) {
 		return nil, ErrPolicy
@@ -336,11 +357,14 @@ func (p Profile) DialService(ctx context.Context, address string, allowLAN bool)
 	}
 	for _, a := range ips {
 		a = a.Unmap()
-		if !ValidIP(a) || (!Public(a) && !(allowLAN && a.IsPrivate())) {
+		if !ValidIP(a) || (allow == nil || !allow(a)) {
 			return nil, ErrPolicy
 		}
 	}
 	for _, a := range ips {
+		if selected.IsValid() && selected != a.Unmap() {
+			continue
+		}
 		target := net.JoinHostPort(a.Unmap().String(), port)
 		var c net.Conn
 		if viaProxy {
