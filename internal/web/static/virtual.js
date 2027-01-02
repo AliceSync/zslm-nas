@@ -1,4 +1,6 @@
-import {prompts,$,$$,demo,api,hostInfo,hostAction,tile,esc,action,tool,pill,badge,hint,empty,field,select,check,notice,paths} from './core.js'
+import {editPlacement} from './placement.js'
+import {installFeature} from './feature-packages.js'
+import {state,prompts,$,$$,demo,api,hostInfo,hostAction,tile,esc,action,tool,pill,badge,hint,empty,field,select,check,notice,paths,poolTitle,appLocations} from './core.js'
 import {pathField,bindPaths} from './files.js'
 import {openVNC} from './console.js'
 import {networkSettings,connection,adapterPane,bindAdapters,readAdapters,linkDetails} from './vm-networks.js'
@@ -15,12 +17,13 @@ const formats={raw:'RAW · 预留容量',qcow2:'QCOW2 · 按需增长'}
 const caching={none:'直通 · none',directsync:'同步 · directsync',writethrough:'写穿 · writethrough',writeback:'写回 · writeback'}
 const videos={vga:'标准 VGA',virtio:'VirtIO GPU',qxl:'QXL'}
 const cpuModels={default:'虚拟机默认', 'host-model':'主机近似', 'host-passthrough':'主机直通'}
-const poolLabel=p=>p==='local'?'主机系统盘':p
+const poolLabel=p=>p?poolTitle(p):'未选择'
 const boots={disk:'先硬盘，后光驱',cdrom:'先光驱，后硬盘',network:'先网络，后硬盘和光驱'}
 const ioTypes={'':'自动',threads:'线程池',native:'原生异步',io_uring:'io_uring'}
 const diskTitle=(d,i)=>d.slot?'硬盘 '+d.slot:i?'新数据盘':'虚拟机系统盘'
 function diskPath(v,d){
- const base=d.pool==='local'?'/var/lib/libvirt/images/zslm-nas/'+(v.name||'〈虚拟机名〉'):'/srv/zslm-nas/'+d.pool+'/vm-images/'+(v.uuid||'〈自动分配的虚拟机 ID〉')
+ if(!d.pool)return '请先选择存储池'
+ const base='/srv/zslm-nas/'+d.pool+'/system/vm/'+(v.uuid||'〈自动分配的虚拟机 ID〉')
  return base+'/'+(d.image||(d.slot?'disk-'+String(d.slot).padStart(2,'0'):'〈自动编号〉'))+'.'+(d.format||'qcow2')
 }
 function driveCard(d,i,pools){
@@ -29,7 +32,7 @@ function driveCard(d,i,pools){
  const summary=fixed?`${poolLabel(d.pool)} · ${d.size} GiB · ${d.format.toUpperCase()}`:''
  return `<div class="card stack vm-disk" data-disk="${i}">
    <div class="space-between"><div><strong>${diskTitle(d,i)}</strong> <small>${esc(summary)}</small></div>${removal}</div>
-   ${!fixed?`<div class="vm-locations">${select('存储位置','pool'+i,pools,d.pool||'local')}
+   ${!fixed?`<div class="vm-locations">${select('存储位置','pool'+i,pools,d.pool??Object.keys(pools)[0],'required')}
     ${field('容量 GiB',i?'size'+i:'disk',d.size||8,'number',`min="${boot?4:1}" max="4096" required`)}
     ${select('格式','format'+i,formats,d.format||'qcow2')}</div>
     ${field('相对路径与文件名（可选，自动添加扩展名）','image'+i,d.image||'','text','placeholder="例如 研发/数据库/数据盘" maxlength="256"')}
@@ -53,8 +56,8 @@ function vmEditor(v,path,pools,features,set){
    <div class="form-grid pair">${field('vCPU 数量','cpus',v.cpus,'number','min="1" max="32" required')}${field('内存 MiB','memory',v.memory,'number','min="512" max="131072" required')}
    ${select('固件 · 创建后固定','firmware',fw,v.firmware||'bios',editing?'disabled':'')}
    ${select('启动顺序','boot',boots,v.boot||'disk')}</div>
-   ${editing?check('装入原安装镜像','iso',v.iso):hint('只使用可信安装镜像。系统盘须另留 4 GiB 和光盘副本空间，其他池须另留 1 GiB。空硬盘可自动转到光驱引导。')}
-   ${!features.uefi&&!editing?hint('如需 UEFI，请在软件包管理中先安装 ovmf。'):''}
+   ${editing?check('装入原安装镜像','iso',v.iso):hint('请使用可信安装镜像。光盘副本与第一块虚拟盘存入同一池，每个池须另留 1 GiB。')}
+   ${!features.uefi&&!editing?hint('如需 UEFI，请先在虚拟机首页安装 UEFI 固件。'):''}
    <div class="space-between"><small data-disk-summary></small>${action('配置硬盘','goto-drives','disk','compact tint')}</div>
   </div>
   <div class="stack" data-vpage="cpu" hidden>
@@ -176,8 +179,10 @@ export async function virtual(w,params={}){
   if(JSON.stringify(d)===stamp&&$('.page',w.body))return
   data=d;stamp=JSON.stringify(d)
   const {vms=[],features}=data
-  w.html(`<div class="page">${title('虚拟机',features.kvm?'QEMU / KVM · 硬件加速':'QEMU · 软件模拟',(features.libvirt?action('虚拟网络','network','network'):'')+action('安装虚拟机','new','plus','primary',features.libvirt?'':'disabled'))}
+  const missing=features.libvirt?[['uefi','ovmf','UEFI 固件'],['passt','passt','端口映射组件'],['dhcp','dhcp','DHCP 组件']].filter(([k])=>features[k]===false||k==='uefi'&&!features[k]):[['','vm','虚拟机组件']]
+  w.html(`<div class="page">${title('虚拟机',features.kvm?'QEMU / KVM · 硬件加速':'QEMU · 软件模拟',action('默认存储池','vm-placement','disk','compact')+(features.libvirt?action('虚拟网络','network','network'):'')+action('安装虚拟机','new','plus','primary',features.libvirt?'':'disabled'))}
    ${!features.libvirt?hint('主机未安装 libvirt 和 QEMU 组件，暂时无法创建虚拟机。','warning'):warningDemo('演示使用模拟硬件和存储池。图形安装控制台需在正式主机使用。')}
+   ${state.me.managed&&missing.length?`<div class="toolbar wrap">${missing.map(([,id,name])=>action('安装'+name,'vmFeature','plus','compact',`data-feature="${id}"`)).join('')}</div>`:''}
    ${vms.length?`<div class="grid2">${vms.map((v,i)=>{
     const live=v.state==='running',off=v.state==='shut off',error=v.state==='unknown'
     return `<article class="card stack" data-i="${i}">
@@ -199,14 +204,16 @@ export async function virtual(w,params={}){
  }
  const edit=async(existing,path)=>{
   const v=existing||{cpus:2,memory:2048,disks:[{size:32}],tablet:true,rng:true}
-  const pools={local:'主机系统盘'}
-  for(const p of (await hostInfo('inventory')).volumes||[])if(p.mounted&&!p.protection&&!p.identityIssue&&p.name!=='local')pools[p.name]=p.name
+  const inv=await hostInfo('inventory')
+  const pools=appLocations(inv.appStorage,(inv.volumes||[]).filter(p=>p.mounted&&!p.protection&&!p.identityIssue&&p.name!=='local').map(p=>p.name),'vm')
+  if(!existing&&!Object.keys(pools).some(Boolean))throw Error('请先创建或挂载存储池，再安装虚拟机')
   const {vmNets:set}=await hostInfo('vm-networks')
   if(w.closed)return
   const done=await dialog(existing?'编辑硬件':'安装虚拟机',vmEditor(v,path,pools,data.features,set),{
    wide:true,className:'vm-editor',ok:existing?'保存硬件':'创建并启动',progress:existing?'正在配置…':'校验并安装…',
    ready:form=>bindEditor(form,v,pools,set),submit:(x,_,form)=>{
     const hardware=readEditor(v,x,form)
+    if(hardware.disks.some(d=>!d.slot))hardware.allocation=inv.appStorage?.token
     return existing?hostAction({op:'vm',name:v.name,action:'configure',hardware}):api('install',{path:x.path,vm:hardware})
    }
   })
@@ -223,7 +230,9 @@ export async function virtual(w,params={}){
   }finally{busy=false}
  }
  w.act=(act,b)=>run(async()=>{
+  if(act==='vm-placement')return editPlacement(w,'vm')
   if(!w.body.contains(b))return notice('虚拟机状态已变化，请核对后再操作')
+  if(act==='vmFeature')return installFeature(w,b.dataset.feature,load)
   if(act==='network')return networkSettings()
   if(act==='new')return edit()
   const v=data.vms[Number(b.closest('article').dataset.i)]

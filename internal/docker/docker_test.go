@@ -99,25 +99,52 @@ func TestBoundedLogsAndOneTimeControl(t *testing.T) {
 }
 func TestVolumeGuard(t *testing.T) {
 	h := Host{DB: t.TempDir()}
-	v := volumeRecord{Volume: Volume{Pool: "ocean", Name: "test", UID: 1200}, Key: secure.Random(32), FSID: "a", Inode: 1}
+	v := volumeRecord{Volume: Volume{Pool: "ocean", Name: "test", UID: 1200}, Key: secure.Random(32), Registration: secure.Random(32), Inode: 1}
 	r := registry{Volumes: []volumeRecord{v}}
 	if e := h.save(&r); e != nil {
 		t.Fatal(e)
 	}
-	if Dependency(h.DB, "ocean", false) != nil || Dependency(h.DB, "ocean", true) == nil || Dependency(h.DB, "ice", true) != nil {
+	if h.Dependency("ocean", false) != nil || h.Dependency("ocean", true) == nil || h.Dependency("ice", true) != nil {
 		t.Fatal("detached volume")
 	}
 	r.Managed = []managed{{Spec: Spec{Image: "sha256:" + secure.Random(32), CPU: 2, Memory: 128, Name: "app", Network: "none", UID: 1200, Mounts: []Mount{{Pool: "ocean", Name: "test", Target: "/data"}}}, Marker: secure.Random(32)}}
 	if e := h.save(&r); e != nil {
 		t.Fatal(e)
 	}
-	if Dependency(h.DB, "ocean", false) == nil || Dependency(h.DB, "ice", true) != nil {
+	if h.Dependency("ocean", false) == nil || h.Dependency("ice", true) != nil {
 		t.Fatal("allocated volume")
 	}
 	if e := h.purge(&r, "ocean/test"); e == nil {
 		t.Fatal("removed attached volume")
 	}
 }
+func TestLibraryScopedRegistry(t *testing.T) {
+	a := Host{DB: t.TempDir(), Library: secure.Random(32)}
+	b := Host{DB: a.DB, Library: secure.Random(32)}
+	if a.token(registry{}) == b.token(registry{}) {
+		t.Fatal("revision shared across libraries")
+	}
+	a.Pools = map[string]string{"ocean": secure.Random(32)}
+	before := a.token(registry{})
+	a.Pools["ocean"] = secure.Random(32)
+	if a.token(registry{}) == before {
+		t.Fatal("volume selector accepted a replacement pool")
+	}
+	v := volumeRecord{Volume: Volume{Pool: "ocean", Name: "photos", UID: 1200}, Key: secure.Random(32), Registration: secure.Random(32), Inode: 1}
+	if err := a.save(&registry{Volumes: []volumeRecord{v}}); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := a.VolumeLocations(); err != nil || !slices.Equal(rows, []VolumeLocation{{"ocean", "photos", v.Registration}}) {
+		t.Fatal("cannot resolve original registration", rows, err)
+	}
+	if s, err := b.Offline(); err != nil || len(s.Volumes) > 0 {
+		t.Fatal("sibling library inherited volumes", err)
+	}
+	if a.Dependency("ocean", true) == nil || b.Dependency("ocean", true) != nil {
+		t.Fatal("parked library lost dependency on external volume")
+	}
+}
+
 func TestProxyPeerAndNoDirectFallback(t *testing.T) {
 	// A real private Unix socket with kernel credentials, a failing proxy and
 	// a name override. The request must terminate locally at the proxy.

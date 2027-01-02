@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/AliceSync/zslm-nas/internal/local"
 	"github.com/AliceSync/zslm-nas/internal/model"
 	"github.com/AliceSync/zslm-nas/internal/secure"
 )
@@ -18,16 +19,17 @@ import (
 // The pool map is assembled from live, unprotected, signed-off mounts by
 // the storage agent while holding the same exclusion gate used by detach.
 type Host struct {
-	DB, Root  string
-	Boot      string
-	Pools     map[string]string
-	Protected []int
+	DB, Root        string
+	Library, Driver string
+	Boot            string
+	Pools           map[string]string
+	Protected       []int
 }
 type volumeRecord struct {
 	Volume
-	FSID  string
-	Key   string
-	Inode uint64
+	Registration string
+	Key          string
+	Inode        uint64
 }
 type managed struct {
 	// Empty for manual start. Otherwise the most recent boot for which
@@ -44,13 +46,30 @@ type registry struct {
 	Volumes  []volumeRecord
 }
 
-func (h Host) file() string { return filepath.Join(h.DB, "docker.json") }
+func (h Host) file() string {
+	if h.Library != "" {
+		return filepath.Join(h.DB, "docker-registry-"+h.Library+".json")
+	}
+	return filepath.Join(h.DB, "docker.json")
+}
+func (h Host) token(s registry) string {
+	if h.Library == "" {
+		return s.token()
+	}
+	// A recreation can reuse a pool name but not its registration. Seal
+	// the candidate volume locations as well as the active engine.
+	pools, _ := json.Marshal(h.Pools)
+	return secure.Digest(h.Library + "/" + s.token() + "/" + string(pools))
+}
 func (r registry) token() string {
 	j, _ := json.Marshal(r)
 	return secure.Digest(string(j))
 }
 func (h Host) read() (registry, error) {
 	var s registry
+	if h.Library != "" && !validID.MatchString(h.Library) {
+		return s, errBad
+	}
 	err := secure.LoadBounded(h.file(), &s, 2<<20)
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
@@ -67,7 +86,7 @@ func (h Host) read() (registry, error) {
 	used := map[string]bool{}
 	for _, v := range s.Volumes {
 		k := v.Pool + "/" + v.Name
-		if !model.Name(v.Pool) || !name.MatchString(v.Name) || v.FSID == "" || !validID.MatchString(v.Key) || v.Inode == 0 || used[k] || v.UID < 1000 || v.UID > 65534 {
+		if !model.Name(v.Pool) || !name.MatchString(v.Name) || !secure.Hex(v.Registration, 32) || !validID.MatchString(v.Key) || v.Inode == 0 || used[k] || v.UID < 1000 || v.UID > 65534 {
 			return registry{}, errBad
 		}
 		used[k] = true
@@ -102,8 +121,8 @@ func (s registry) attached(v volumeRecord) string {
 	}
 	return ""
 }
-func Dependency(db, pool string, destructive bool) error {
-	s, e := (Host{DB: db}).read()
+func (h Host) Dependency(pool string, destructive bool) error {
+	s, e := h.read()
 	if e != nil {
 		return errors.New("Docker 卷记录无法核对，请检查系统日志")
 	}
@@ -125,7 +144,11 @@ func (h Host) directory(pool string, create bool) (string, uint64, error) {
 		return "", 0, errors.New("专属卷所在存储池已离线、受保护或未通过身份检查")
 	}
 	base := filepath.Join(h.Root, pool)
-	d := filepath.Join(base, "docker")
+	sys, err := local.SystemDir(base, create)
+	if err != nil {
+		return "", 0, err
+	}
+	d := filepath.Join(sys, "docker-volumes")
 	root := func(dir string) (uint64, error) {
 		fi, e := os.Lstat(dir)
 		if e != nil {
@@ -156,7 +179,7 @@ func (h Host) verify(v volumeRecord) (string, error) {
 	if e != nil {
 		return "", e
 	}
-	if v.FSID != h.Pools[v.Pool] || !validID.MatchString(v.Key) {
+	if v.Registration != h.Pools[v.Pool] || !validID.MatchString(v.Key) {
 		return "", ErrChanged
 	}
 	folder := filepath.Join(d, v.Key)
@@ -198,7 +221,7 @@ func (h Host) paths(r *registry, s Spec, create bool) ([]string, error) {
 			if e != nil {
 				return nil, e
 			}
-			r.Volumes = append(r.Volumes, volumeRecord{Volume: Volume{Pool: m.Pool, Name: m.Name, UID: s.UID}, FSID: h.Pools[m.Pool], Inode: st.Sys().(*syscall.Stat_t).Ino, Key: key})
+			r.Volumes = append(r.Volumes, volumeRecord{Volume: Volume{Pool: m.Pool, Name: m.Name, UID: s.UID}, Registration: h.Pools[m.Pool], Inode: st.Sys().(*syscall.Stat_t).Ino, Key: key})
 			if e = h.save(r); e != nil {
 				_ = os.Remove(dir)
 				return nil, e

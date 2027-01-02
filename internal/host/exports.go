@@ -106,7 +106,7 @@ func (m *Machine) controlExports(ctx context.Context, r Request) (Reply, error) 
 			return Reply{}, e
 		}
 		if !exportInstalled(p) {
-			return Reply{}, errors.New("缺少协议组件，请在系统设置内安装对应 Debian 软件包")
+			return Reply{}, errors.New("缺少协议组件，请在系统设置的共享协议中安装")
 		}
 	}
 	if e := m.stopExports(ctx, p); e != nil {

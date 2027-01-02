@@ -96,6 +96,7 @@ func (s Source) Dial(ctx context.Context, p netcfg.Profile, address string) (net
 }
 
 type Build struct {
+	Location  Location     `json:"location,omitzero"`
 	Manifest  app.Manifest `json:"manifest"`
 	Digest    string       `json:"digest"`
 	Installed time.Time    `json:"installed"`

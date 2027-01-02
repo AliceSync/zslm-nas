@@ -30,12 +30,13 @@ MEDIA = {
 SYSTEM = {"availability": ["--availability"], "accounts": ["--accounts"], "privacy": ["--privacy"],
           "sftp": ["--sftp"],
           "applications": ["--applications"], "interfaces": ["--interfaces"], "firewall": ["--firewall"],
-          "hardware": ["--hardware"], "standby": ["--standby"], "fault": [],
+          "hardware": ["--hardware"], "standby": ["--standby"], "fault": [], "missing": ["--missing"],
           "raid5": ["--initial-sync", "5"],
           "raid6": ["--initial-sync", "6"], "raid10": ["--initial-sync", "10"]}
-DEFAULT = [*SYSTEM, "entry", "raid1", "rebuild"]
+DEFAULT = ["replace", "xfs", *SYSTEM, "entry", "raid1", "rebuild"]
 OPTIONAL = {"autotask": ["autotask"], "probe": ["link"], "infrastructure_mirror": ["ups"], "iso": [*MEDIA, "vm", "nested"], "sharing_mirror": ["sharing"],
-            "zfs_mirror": ["packages", "zfs"], "relay": ["relay"], "deb": ["lifecycle"], "containers_mirror": ["components"]}
+            "zfs_mirror": ["packages", "zfs"], "relay": ["relay"], "deb": ["lifecycle"], "containers_mirror": ["components"],
+            "program": ["program"]}
 CASES = DEFAULT + [case for group in OPTIONAL.values() for case in group]
 
 
@@ -46,6 +47,10 @@ def options():
     p.add_argument("output", type=Path, help="new, private directory for logs and screenshots")
     p.add_argument("--only", choices=CASES, nargs="+", help="run just these cases, in this order")
     p.add_argument("--dry-run", action="store_true", help="show selected cases without opening input files")
+    p.add_argument("--sparse-lab", action="store_true",
+                   help="monitor free space while using disposable sparse images on smaller filesystems")
+    p.add_argument("--program", nargs=2, metavar=("NEW_INSTALLER", "SHA256"),
+                   help="locally built newer installer for temporary release-signing test")
     p.add_argument("--autotask", type=Path, help="pinned official AutoTask standard Linux amd64 archive")
     p.add_argument("--probe", nargs=2, metavar=("PROBE_ISO", "SHA256"), help="local diskless TCP/UDP probe image")
     p.add_argument("--infrastructure-mirror", type=Path, help="local signed --infrastructure-lab archive for NUT")
@@ -67,7 +72,7 @@ def options():
         p.error("--reference requires --iso")
     if not a.image.name.endswith((".img", ".img.xz")):
         p.error("expected local .img or .img.xz")
-    for pair in ([a.image, a.image_sha], a.iso, a.relay, a.deb, a.probe):
+    for pair in ([a.image, a.image_sha], a.iso, a.relay, a.deb, a.probe, a.program):
         if pair and not re.fullmatch(r"[a-fA-F0-9]{64}", pair[1]):
             p.error("supply each SHA-256 from a trusted source")
     return a
@@ -83,6 +88,8 @@ def command(a, case, img):
         return [*store, *SYSTEM[case]]
     if case in MEDIA:
         return [*PYTHON, LAB/"smoke-iso.py", *a.iso, "--screenshots", shots, *refs, *MEDIA[case]]
+    if case == "program":
+        return [*browser, "--program", *disk, shots, *a.program]
     if case == "autotask":
         return [*browser, "--autotask", *disk, shots, a.autotask]
     if case == "link":
@@ -99,21 +106,32 @@ def command(a, case, img):
         return [*PYTHON, LAB/"smoke-cloud.py", *disk, *a.relay]
     if case in ("zfs", "packages"):
         flag = "--zfs-mirror" if case == "zfs" else "--package-mirror"
-        return [*browser, "--maintenance", *disk, shots, flag, a.zfs_mirror]
+        extras = []
+        if case == "zfs" and a.containers_mirror and a.containers_mirror.resolve() == a.zfs_mirror.resolve():
+            extras.append("--zfs-containers")
+        return [*browser, "--maintenance", *disk, shots, flag, a.zfs_mirror, *extras]
     if case == "nested":
         return [*browser, "--nested", *disk, shots, *a.iso, *refs]
     if case == "vm":
         return [*browser, "--vm", *disk, shots, a.iso[1]]
-    if case in ("entry", "raid1", "rebuild"):
+    if case in ("entry", "raid1", "rebuild", "replace", "xfs"):
         return [*browser, "--"+case, *disk, shots]
     raise ValueError("unknown lab")
 
 
-def run_case(cmd, env, log):
+def run_case(cmd, env, log, scratch=None):
     child = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=log,
                              stderr=subprocess.STDOUT, start_new_session=True)
     try:
-        return child.wait()
+        if scratch is None:
+            return child.wait()
+        while True:
+            if shutil.disk_usage(scratch).free < 4*2**30:
+                raise SystemExit("under 4 GiB left in scratch storage, stopping the private test VM")
+            try:
+                return child.wait(timeout=0.5)
+            except subprocess.TimeoutExpired:
+                pass
     except BaseException:
         # A canceled run must not orphan QEMU, Chromium or its driver.
         with contextlib.suppress(ProcessLookupError):
@@ -148,10 +166,18 @@ def main():
     with tempfile.TemporaryDirectory(prefix="nas-check-") as scratch:
         wd = Path(scratch)
         need = 16
-        if {"components", "hardware", "fault", "raid5", "raid6", "raid10", "rebuild"}.intersection(a.cases):
+        if {"components", "link", "fault", "raid5", "raid6", "raid10", "rebuild"}.intersection(a.cases):
             need = 24
-        if {"zfs", "nested"}.intersection(a.cases):
+        if "zfs" in a.cases:
+            need = 26
+        if "nested" in a.cases:
             need = 36
+        if "hardware" in a.cases:
+            need = 44  # Four 7-GiB drives plus the verified image and ISO.
+        # This option is only for trusted disposable lab disks. It never
+        # reduces the guest's nominal capacity or bypasses checksum checks.
+        if a.sparse_lab:
+            need = 20
         require(shutil.disk_usage(wd).free >= need*2**30, f"allow {need} GiB temporary space")
         # Decompress once, then use the individual tests' verified sparse
         # copies, disk serial guards, host-key checks and independent setups.
@@ -172,15 +198,19 @@ def main():
         with (a.output/"results.tsv").open("x", encoding="utf-8", buffering=1) as results:
             results.write("test\tstatus\tseconds\n")
             for case in a.cases:
-                env = dict(os.environ, ZSLMNAS_VM_DATA_GIB={"nested": "20", "components": "5"}.get(case, "2"))
+                env = dict(os.environ, ZSLMNAS_VM_DATA_GIB={"nested": "20", "components": "5", "autotask": "4", "hardware": "7", "link": "7"}.get(case, "2"))
                 env.setdefault("ZSLMNAS_VM_MIB", "2560" if case == "nested" else "2304")
+                env.pop("ZSLMNAS_LAB_WATCHED", None)
+                if a.sparse_lab:
+                    require(shutil.disk_usage(wd).free >= 14*2**30, "allow 14 GiB after staging the original images")
+                    env["ZSLMNAS_LAB_WATCHED"] = "1"
                 path = a.output/(case+".log")
                 print("RUN ", case, path, flush=True)
                 start = time.monotonic()
                 status = "INTERRUPTED"
                 try:
                     with path.open("xb") as log:
-                        code = run_case(command(a, case, img), env, log)
+                        code = run_case(command(a, case, img), env, log, wd if a.sparse_lab else None)
                     status = "PASS" if code == 0 else "FAIL"
                 finally:
                     seconds = int(time.monotonic()-start)

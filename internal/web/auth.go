@@ -19,6 +19,7 @@ import (
 	"github.com/AliceSync/zslm-nas/internal/model"
 	"github.com/AliceSync/zslm-nas/internal/otpqr"
 	"github.com/AliceSync/zslm-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/version"
 )
 
 const (
@@ -211,9 +212,10 @@ func (s *Server) identity(r *http.Request, a session) map[string]any {
 	if a.ID != "" {
 		u := s.store.Snapshot().Users[a.User]
 		data["user"] = a.User
+		data["build"] = version.Current()
 		data["home"] = s.store.Snapshot().Home(a.User)
 		data["homes"] = s.files.VisibleHomes(a.User)
-		data["quota"] = u.Quota
+		_, data["quota"] = s.store.Snapshot().Capacity(data["home"].(string))
 		if r.TLS != nil {
 			data["transport"] = tls.VersionName(r.TLS.Version) + " · " + r.TLS.CurveID.String() + " · " + r.Proto
 		}

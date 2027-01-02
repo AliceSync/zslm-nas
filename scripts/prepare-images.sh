@@ -13,6 +13,7 @@ stage=$(realpath -e -- "$2")
 tar -xzf "$input/$name.tar.gz" -C "$stage" --strip-components=1 \
     "$name/zslm-nas_${version}_amd64.deb" "$name/install.sh" "$name/make-image.sh"
 ./scripts/build-installer.sh "$stage/installer"
+dpkg-deb --fsys-tarfile "$stage/zslm-nas_${version}_amd64.deb" | tar -xOf - ./usr/share/doc/zslm-nas/BUILD-INFO | cmp - "$stage/installer/BUILD-INFO"
 install -m755 scripts/{make-iso,build-images}.sh "$stage/"
 (
     cd "$stage"

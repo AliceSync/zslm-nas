@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/AliceSync/zslm-nas/internal/appliance"
+	"github.com/AliceSync/zslm-nas/internal/notify"
 	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
@@ -31,7 +32,7 @@ func (m *maintenanceAlerts) set(rows []alert) {
 func (m *maintenanceAlerts) record(st appliance.Status) {
 	var rows []alert
 	add := func(level, title, details string) {
-		rows = append(rows, alert{Level: level, Title: title, Detail: details, App: "system"})
+		rows = append(rows, alert{Level: level, Title: title, Detail: details, App: "system", Tab: "deb"})
 	}
 	if !st.RootLocked {
 		add("red", "未能确认 SSH 禁止 root 登录", "请从本机控制台检查受管 SSH 策略与服务，暂时限制远程访问。")
@@ -41,10 +42,10 @@ func (m *maintenanceAlerts) record(st appliance.Status) {
 		add("red", "受管软件源发生变化", "更新已受阻，请核对 Debian 13 发行版签名源与 HTTPS 设置。")
 	}
 	if !st.Enrolled {
-		add("orange", "系统管理员尚未激活", "请在系统设置中完成账户激活。自动维护将在激活后开始。")
+		add("orange", "系统管理员尚未激活", "请在系统设置中完成账户激活。激活后按操作系统更新策略执行。")
 		rows[len(rows)-1].Tab = "ssh"
 	} else if st.Settings.Mode != "off" && st.Timer != "active" {
-		add("orange", "自动维护定时器未就绪", "请核对 zslm-nas-maintain.timer 和每日维护策略。")
+		add("orange", "操作系统更新定时器未就绪", "请核对 zslm-nas-maintain.timer 和操作系统更新计划。")
 	}
 	switch st.Report.Status {
 	case "error":
@@ -53,16 +54,33 @@ func (m *maintenanceAlerts) record(st appliance.Status) {
 			rows[len(rows)-1].App = "events"
 			rows[len(rows)-1].JobID = st.Report.ID
 		}
-	case "ok":
-		if st.Report.Count > 0 {
-			add("orange", fmt.Sprintf("有 %d 个系统包待更新", st.Report.Count), "在系统设置中查看详情，确认备份后安排更新。")
-		}
+	}
+	if st.Report.Count > 0 && (st.Report.Status == "ok" || st.Report.Snapshot != "") {
+		add("orange", fmt.Sprintf("有 %d 个系统包待更新", st.Report.Count), "在系统设置的操作系统更新中查看详情，确认备份后安排更新。")
+		rows[len(rows)-1].updateKey = "packages/" + st.Report.Snapshot
 	}
 	if st.Reboot {
-		add("orange", "更新后需要重启", "请先结束写入、关闭虚拟机，在合适的维护时间重启主机。")
+		add("orange", "更新后需要重启", "请先结束写入、关闭虚拟机，在合适的时间重启主机。")
+		rows[len(rows)-1].updateKey = "reboot/" + st.BootID
 	}
 	m.set(rows)
 }
+func (s *Server) pushUpdates() {
+	if s.inbox == nil {
+		return
+	}
+	var rows []notify.Event
+	for _, a := range s.releaseAlerts(s.maintenance.appendTo(nil)) {
+		if a.updateKey == "" {
+			continue
+		}
+		rows = append(rows, notify.Event{Transition: a.updateKey, Tab: a.Tab, Category: "update", App: a.App, Level: a.Level, Title: a.Title, Detail: a.Detail})
+	}
+	for _, ev := range s.inbox.Updates(rows) {
+		s.audit.system(ev.App, ev.Title, ev.Detail, "", ev.Level == "blue")
+	}
+}
+
 func (s *Server) watchMaintenance(ctx context.Context) {
 	tick := time.NewTicker(30 * time.Second)
 	defer tick.Stop()
@@ -70,8 +88,11 @@ func (s *Server) watchMaintenance(ctx context.Context) {
 		c, cancel := context.WithTimeout(ctx, 12*time.Second)
 		st, e := s.system(c, appliance.Request{Action: "monitor"})
 		cancel()
-		if e == nil && st.Enrolled && st.Settings.Schedule.Releases && st.Settings.Schedule.Due(time.Now()) {
-			s.checkReleases(ctx, true)
+		if e == nil && st.Enrolled {
+			if st.Settings.Schedule.ReleaseDue(time.Now()) {
+				s.checkReleases(ctx, true)
+			}
+			s.pushUpdates()
 		}
 		if e != nil && ctx.Err() == nil {
 			s.maintenance.set([]alert{{Level: "orange", Title: "无法确认系统维护状态", Detail: "请在系统设置中核对主机代理与更新服务。", App: "system"}})
@@ -120,9 +141,9 @@ func withMaintenance(rows []Event, history []appliance.Report) []Event {
 			continue
 		}
 		seen[job.ID] = true
-		source := "手动维护"
+		source := "手动更新与软件包"
 		if job.Kind == "daily" {
-			source = "自动维护"
+			source = "操作系统计划更新"
 		}
 		out = append(out, Event{Time: *job.Finished, System: true, Source: source, Action: action, User: "system",
 			Target: auditField(secure.Diagnostic(job.Message), 1024), JobID: job.ID, Stopped: job.Status == "stopped", OK: job.Status == "ok"})

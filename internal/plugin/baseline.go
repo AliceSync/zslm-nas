@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -56,8 +57,20 @@ func (r *baseline) valid(root string) bool {
 	if r == nil || r.Files == nil || len(r.Files) > MaxEntries || r.At.IsZero() {
 		return false
 	}
+	roots := map[string]bool{}
+	for _, dir := range strings.Split(root, "\n") {
+		roots[dir] = true
+	}
+	inside := func(p string) bool {
+		for dir := path.Dir(p); dir != "/" && dir != "."; dir = path.Dir(dir) {
+			if roots[dir] {
+				return true
+			}
+		}
+		return false
+	}
 	for p, v := range r.Files {
-		if !model.Clean(p) || !slices.ContainsFunc(strings.Split(root, "\n"), func(q string) bool { return p != q && model.Under(q, p) }) || !secure.Hex(v.Hash, 32) || v.Size < 0 || v.Modified.IsZero() {
+		if !model.Clean(p) || !inside(p) || !secure.Hex(v.Hash, 32) || v.Size < 0 || v.Modified.IsZero() {
 			return false
 		}
 	}
@@ -70,7 +83,15 @@ func (r *baseline) valid(root string) bool {
 func (b *Broker) readSaved(g model.ToolScope) (savedReport, error) {
 	var stored savedReport
 	var empty savedReport
-	err := secure.LoadBounded(b.file(g), &stored, 96<<20)
+	if b.fs.ManagedPools() && g.Storage == (model.ToolStorage{}) {
+		return empty, nil
+	}
+	reportFile, done, err := b.reportPath(g)
+	if err != nil {
+		return empty, err
+	}
+	defer done()
+	err = secure.LoadBounded(reportFile, &stored, 96<<20)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return empty, errors.New("个人扫描报告不可读，请恢复备份或清除报告")
 	}
@@ -135,7 +156,7 @@ func (b *Broker) compare(ctx context.Context, j *run, original *baseline, report
 	}
 	var absent []string
 	for p := range original.Files {
-		if !seen[p] && j.policy.Can(j.grant.Principal(), p, model.Browse|model.Read) {
+		if !seen[p] && j.policy.Load().Can(j.grant.Principal(), p, model.Browse|model.Read) {
 			absent = append(absent, p)
 		}
 	}
@@ -196,7 +217,12 @@ func (b *Broker) Accept(user, scan string) error {
 		return os.ErrPermission
 	}
 	last.Accepted = true
-	if err := secure.Save(b.file(g), savedReport{last, ref}); err != nil {
+	reportFile, done, err := b.reportPath(g)
+	if err != nil {
+		return err
+	}
+	defer done()
+	if err := secure.Save(reportFile, savedReport{last, ref}); err != nil {
 		return errors.New("更新基线失败")
 	}
 	st.last = summary(last)

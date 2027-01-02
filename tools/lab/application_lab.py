@@ -50,6 +50,9 @@ def test(g, require, wait_for):
     submit(member, "dedup", "run", 400, user=g.user)
     submit(g, "index", "run", 400, grant=dict(source=home))
     tools = ("index", "dedup", "verify")
+    submit(member, "index", "run", 400)
+    g.host("app-storage", name="scratch", action="tools", token=g.inventory()["appStorage"]["token"])
+    g.api("host?op=report-storage", expected=403)
     old = {}
     for tool in tools:
         require(status(member, tool)["home"] == home and status(g, tool)["home"] == admin, "wrong scope")
@@ -68,8 +71,16 @@ def test(g, require, wait_for):
                 require(report["alerts"] == (1 if who is member else 0), "wrong duplicate count")
         require(old[member.user, tool] != old[g.user, tool], "shared report IDs")
     require([v["path"] for v in member.api("files?path="+home)["items"]] == [data], "wrote files to home")
+    g.host("app-storage", name="", action="tools", token=g.inventory()["appStorage"]["token"])
+    for tool in tools:
+        require(status(member, tool).get("reportPool") == "scratch", "report lost its original pool")
+    require(any(b["pool"]=="scratch" and "存储工具" in b["id"]
+                for b in g.inventory()["appStorage"]["bindings"]), "missing report pool summary")
     submit(member, "index", "schedule", interval=60)
     g.sudo(r"""
+test "$(find /srv/zslm-nas/scratch/system/tools -type f -name '*.json' | wc -l)" = 6
+test -z "$(find /var/lib/zslm-nas/reports -type f -name '*.json' -print -quit)"
+test "$(stat -c %U:%a /srv/zslm-nas/scratch/system/tools)" = zslm-nas:700
 for tool in index dedup verify; do
     unit="zslm-nas-plugin@$tool.service"
     systemctl is-active --quiet "$unit"
@@ -120,6 +131,7 @@ done
         submit(member, tool, "clear", confirm="CLEAR")
         require(not status(member, tool).get("last") and not status(member, tool)["interval"], "failed clear")
         require(ready(g, tool) == old[g.user, tool], "cleared another account")
+    g.sudo("""test "$(find /srv/zslm-nas/scratch/system/tools -name '*.json' | wc -l)" = 3""")
     policy("updateUser", name=member.user, role="member", disabled=True)
     member.api("plugins", expected=401)
     print("PASS  personal storage tools, real workers, cold boot, schedules, ACL and account isolation")

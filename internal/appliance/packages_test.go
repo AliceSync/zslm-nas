@@ -163,3 +163,22 @@ func TestPackagePlanReviewAndRecheck(t *testing.T) {
 		})
 	}
 }
+
+func TestSeparateReleaseTime(t *testing.T) {
+	s, e := (Schedule{At: "00:20", Days: []string{"Tue"}, ReleaseAt: "08:05", Releases: true}).normalized()
+	if e != nil {
+		t.Fatal(e)
+	}
+	now := time.Date(2027, 1, 1, 8, 5, 0, 0, time.UTC)
+	if s.Due(now) || !s.ReleaseDue(now) || s.ReleaseDue(now.Add(-time.Minute)) || !s.ReleaseDue(now.Add(time.Hour)) {
+		t.Fatal(s)
+	}
+	s.Releases = false
+	if s.ReleaseDue(now) {
+		t.Fatal("disabled")
+	}
+	s.ReleaseAt = "25:00"
+	if _, e = s.normalized(); e == nil {
+		t.Fatal("invalid release time")
+	}
+}

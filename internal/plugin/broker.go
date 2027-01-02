@@ -47,21 +47,30 @@ type Report struct {
 }
 
 type Status struct {
-	Token    string    `json:"token"`
-	ID       string    `json:"id"`
-	Homes    []string  `json:"homes"`
-	Home     string    `json:"home,omitempty"`
-	Interval int       `json:"interval"`
-	Last     *Report   `json:"last,omitempty"`
-	Status   string    `json:"status"`
-	Next     time.Time `json:"next,omitzero"`
-	Error    string    `json:"error,omitempty"`
-	Blocked  bool      `json:"blocked,omitempty"`
+	ReportPool string    `json:"reportPool,omitempty"`
+	Configured bool      `json:"configured,omitempty"`
+	Limited    bool      `json:"limited,omitempty"`
+	Subtree    string    `json:"subtree,omitempty"`
+	Scanned    int64     `json:"scanned,omitempty"`
+	Checked    int64     `json:"checked,omitempty"`
+	Files      int       `json:"files,omitempty"`
+	Token      string    `json:"token"`
+	ID         string    `json:"id"`
+	Homes      []string  `json:"homes"`
+	Home       string    `json:"home,omitempty"`
+	Interval   int       `json:"interval"`
+	Last       *Report   `json:"last,omitempty"`
+	Status     string    `json:"status"`
+	Next       time.Time `json:"next,omitzero"`
+	Error      string    `json:"error,omitempty"`
+	Blocked    bool      `json:"blocked,omitempty"`
 }
 
 type run struct {
+	scanned   atomic.Int64
+	checked   atomic.Int64
 	watch     *vault.TreeWatch
-	policy    *model.State
+	policy    atomic.Pointer[model.State]
 	revoked   atomic.Bool
 	until     time.Time
 	token     string
@@ -87,6 +96,7 @@ type runtimeState struct {
 	err        string
 }
 type Broker struct {
+	reader     reportReader
 	mu         sync.Mutex
 	configure  sync.Mutex
 	fs         *vault.FS
@@ -138,7 +148,7 @@ func (b *Broker) slot(g model.ToolScope) *runtimeState {
 	}
 	saved, err := b.readSaved(g)
 	if err != nil {
-		st.blocked = g.ID == "verify"
+		st.blocked = g.ID == "verify" && !errors.Is(err, errReportPool)
 		st.err = err.Error()
 	} else if validReport(g, &saved.Report) {
 		st.last = summary(saved.Report)
@@ -176,13 +186,31 @@ func (b *Broker) Status(user string) []Status {
 		return nil
 	}
 	result := make([]Status, 0, len(IDs))
+	// The picker always uses all owned roots. Each tool may opt into a
+	// narrower directory, derived from the current snapshot.
+	roots := s.ToolRoots(user)
 	for _, id := range IDs {
 		g := s.Tool(user, id)
 		st := b.slot(g)
+		if st.err == errReportPool.Error() && !st.blocked && st.due.IsZero() && b.active[id] == nil && b.available(g) {
+			delete(b.state, g.Key())
+			st = b.slot(g)
+		}
 		b.expireQueue(g, st, time.Now())
-		row := Status{Token: st.token(g), ID: id, Home: s.Home(user), Homes: g.Roots(), Interval: g.Interval, Status: "idle", Error: st.err, Next: st.next, Blocked: st.blocked}
-		if err := s.CheckTool(g); err != nil {
-			row.Error = err.Error()
+		row := Status{ReportPool: g.Storage.Pool, Token: st.token(g), ID: id, Home: s.Home(user), Homes: roots, Interval: g.Interval, Status: "idle", Error: st.err, Next: st.next, Blocked: st.blocked}
+		row.Configured = g.Generation != ""
+		row.Limited = g.Subtree != ""
+		if row.Limited {
+			row.Subtree = g.Source
+		}
+		if g.Storage.Valid() && !b.available(g) {
+			row.Error = errReportPool.Error()
+			row.Status = "unavailable"
+		} else if g.Source == "" {
+			row.Error = "暂无可读取的自有目录，请检查存储池和目录权限"
+			if row.Limited {
+				row.Error = "原扫描目录已不可用，请重新选择。不会自动扩大扫描范围。"
+			}
 			row.Status = "unavailable"
 		} else {
 			if validReport(g, st.last) {
@@ -191,6 +219,11 @@ func (b *Broker) Status(user string) []Status {
 			switch {
 			case b.active[id] != nil && b.active[id].grant.Key() == g.Key():
 				row.Status = "running"
+				if j := b.active[id]; j.grant == g {
+					row.Scanned = j.scanned.Load()
+					row.Files = len(j.files)
+					row.Checked = j.checked.Load()
+				}
 			case !st.due.IsZero():
 				row.Status = "waiting"
 			case st.err != "":
@@ -208,10 +241,24 @@ func (b *Broker) Busy() bool {
 }
 
 func (b *Broker) Report(user, id string) (Report, error) {
+	return b.Export(context.Background(), user, id, "")
+}
+func (b *Broker) Export(ctx context.Context, user, id, scan string) (Report, error) {
+	b.reader.mu.Lock()
+	defer b.reader.mu.Unlock()
+	if ctx.Err() != nil {
+		return Report{}, ctx.Err()
+	}
+	r, e := b.readReport(ctx, b.store.Snapshot(), user, id)
+	if e == nil && scan != "" && scan != r.Scan {
+		return Report{}, errors.New("扫描报告已更新，请重新打开")
+	}
+	return r, e
+}
+func (b *Broker) readReport(ctx context.Context, s *model.State, user, id string) (Report, error) {
 	if !model.Plugin(id) || !model.Name(user) {
 		return Report{}, os.ErrNotExist
 	}
-	s := b.store.Snapshot()
 	g := s.Tool(user, id)
 	if g.Generation == "" || s.CheckTool(g) != nil {
 		return Report{}, os.ErrNotExist
@@ -224,6 +271,9 @@ func (b *Broker) Report(user, id string) (Report, error) {
 		return Report{}, os.ErrNotExist
 	}
 	for _, v := range saved.Items {
+		if ctx.Err() != nil {
+			return Report{}, ctx.Err()
+		}
 		if !s.Can(g.Principal(), v.Path, model.Browse) {
 			return Report{}, os.ErrNotExist
 		}
@@ -269,6 +319,16 @@ func (b *Broker) Restore(ctx context.Context) {
 // Configure creates scheduling state on first use only. A user's scope is
 // derived afresh under the policy lock, never accepted as request data.
 func (b *Broker) Configure(ctx context.Context, user, id, action, token string, interval int) error {
+	return b.configureTask(ctx, user, id, action, token, interval, nil, false)
+}
+
+// Changing the scope rotates the plan identity. In particular, no previous
+// integrity baseline can ever be compared against an unrelated subtree.
+func (b *Broker) SetSubtree(ctx context.Context, user, id, token, dir string, reviewed bool) error {
+	return b.configureTask(ctx, user, id, "scope", token, 0, &dir, reviewed)
+}
+
+func (b *Broker) configureTask(ctx context.Context, user, id, action, token string, interval int, dir *string, reviewed bool) error {
 	if !model.Plugin(id) || !model.Name(user) || !model.ValidInterval(interval) || action != "schedule" && interval != 0 {
 		return os.ErrInvalid
 	}
@@ -318,6 +378,21 @@ func (b *Broker) Configure(ctx context.Context, user, id, action, token string, 
 				}
 			}
 		}
+	case "scope":
+		if dir == nil || *dir == g.Subtree {
+			return errors.New("请选择不同的扫描范围")
+		}
+		if g.Generation != "" && !reviewed {
+			return errors.New("请确认更换范围并清除原报告、计划和基线")
+		}
+		if *dir != "" {
+			if !snap.ScanOwned(user, *dir) {
+				return os.ErrPermission
+			}
+			if v, e := b.fs.Stat("personal:"+user, *dir); e != nil || !v.Dir {
+				return errors.New("请选择已挂载存储池内本人的可读目录")
+			}
+		}
 	case "clear":
 		if g.Generation == "" {
 			return os.ErrNotExist
@@ -325,13 +400,39 @@ func (b *Broker) Configure(ctx context.Context, user, id, action, token string, 
 	default:
 		return os.ErrInvalid
 	}
-	if g.Generation == "" || action == "clear" || action == "schedule" {
+	reset := action == "clear" || action == "scope"
+	planned := g
+	if action == "run" || interval > 0 {
+		if err := b.assignStorage(ctx, &planned); err != nil {
+			return err
+		}
+	}
+	var obsolete string
+	if reset && (!b.fs.ManagedPools() || g.Storage.Valid()) {
+		var done func()
+		var err error
+		obsolete, done, err = b.reportPath(g)
+		if err != nil {
+			return err
+		}
+		defer done()
+	}
+	if g.Generation == "" || reset || action == "schedule" || planned.Storage != g.Storage {
 		err := b.store.Update(func(d *model.State) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if _, ok := d.Users[user]; !ok || d.Tool(user, id) != g || d.Users[user].Disabled {
 				return os.ErrPermission
 			}
-			if action == "clear" {
+			if reset {
 				delete(d.Tools, g.Key())
+				if dir != nil && *dir != "" {
+					if !d.ScanOwned(user, *dir) {
+						return os.ErrPermission
+					}
+					d.Tools[g.Key()] = model.ToolPlan{Subtree: *dir, Generation: secure.Random(16), Epoch: 1}
+				}
 				return nil
 			}
 			if action == "run" || interval > 0 {
@@ -339,7 +440,7 @@ func (b *Broker) Configure(ctx context.Context, user, id, action, token string, 
 					return e
 				}
 			}
-			plan := g.ToolPlan
+			plan := planned.ToolPlan
 			if g.Generation == "" {
 				plan.Generation = secure.Random(16)
 				plan.Epoch = 1
@@ -355,9 +456,12 @@ func (b *Broker) Configure(ctx context.Context, user, id, action, token string, 
 		}
 	}
 	b.mu.Lock()
-	if action == "clear" {
+	if reset {
 		delete(b.state, g.Key())
-		for _, name := range []string{b.file(g), b.anchor(g)} {
+		for _, name := range []string{obsolete, b.anchor(g)} {
+			if name == "" {
+				continue
+			}
 			if err := os.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
 				b.mu.Unlock()
 				return errors.New("已撤销报告，清理文件失败")
@@ -430,8 +534,8 @@ func (b *Broker) Reconcile() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	s := b.store.Snapshot()
-	for id, j := range b.active {
-		if j.grant == s.Tool(j.grant.User, id) && s.CheckTool(j.grant) == nil {
+	for _, j := range b.active {
+		if s.CheckTool(j.grant) == nil {
 			continue
 		}
 		b.release(j)
@@ -515,10 +619,11 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		job.nextRead = i + 1
+		job.checked.Store(int64(job.nextRead))
 	case "/finish":
 		job.finishing = true
 		b.mu.Unlock()
-		if e := b.finish(r.Context(), id, job, http.MaxBytesReader(w, r.Body, 1<<20)); e != nil {
+		if e := b.finish(r.Context(), id, job, http.MaxBytesReader(w, r.Body, 5<<20)); e != nil {
 			b.fail(job, e)
 			http.Error(w, "failed", 409)
 			return
@@ -545,7 +650,13 @@ func (b *Broker) valid(id string, j *run) bool {
 		return false
 	}
 	s := b.store.Snapshot()
-	return j.policy == s || j.grant == s.Tool(j.grant.User, id) && s.CheckTool(j.grant) == nil
+	if s != j.policy.Load() {
+		if s.CheckTool(j.grant) != nil {
+			return false
+		}
+		j.policy.Store(s)
+	}
+	return true
 }
 
 // Called with the broker locked. Prefer the oldest queued or scheduled
@@ -580,6 +691,13 @@ func (b *Broker) take(id string, s *model.State, now time.Time) *run {
 		if at.IsZero() || at.After(now) || st.blocked || !earliest.IsZero() && !at.Before(earliest) || s.CheckTool(g) != nil {
 			continue
 		}
+		if !b.available(g) {
+			st.err = errReportPool.Error()
+			st.due = time.Time{}
+			st.next = schedule(g, now)
+			st.event = secure.Random(12)
+			continue
+		}
 		chosen, earliest = g, at
 	}
 	b.lastWorker[id] = now
@@ -590,7 +708,8 @@ func (b *Broker) take(id string, s *model.State, now time.Time) *run {
 	st.due, st.next = time.Time{}, time.Time{}
 	st.event = secure.Random(12)
 	st.err = ""
-	job := &run{policy: s, grant: chosen, token: secure.Random(24), until: now.Add(30 * time.Minute)}
+	job := &run{grant: chosen, token: secure.Random(24), until: now.Add(30 * time.Minute)}
+	job.policy.Store(s)
 	job.watch = b.fs.WatchScan(chosen.Source, chosen.Principal())
 	b.active[id] = job
 	return job
@@ -615,13 +734,14 @@ func (b *Broker) assign(w http.ResponseWriter, r *http.Request, id string) {
 	var files []vault.Entry
 	g := job.grant
 	var err error
-	left := MaxEntries
+	left, pathBudget := MaxEntries, maxPathJSON
 	for _, root := range g.Roots() {
 		err = b.fs.Walk(ctx, g.Principal(), root, MaxEntries, func(item vault.Entry) error {
 			if left == 0 {
 				return vault.ErrLimit
 			}
 			left--
+			job.scanned.Add(1)
 			if !b.valid(id, job) {
 				return os.ErrPermission
 			}
@@ -630,6 +750,11 @@ func (b *Broker) assign(w http.ResponseWriter, r *http.Request, id string) {
 			}
 			if id != "index" && (item.Size < 0 || item.Size > maxBytes-size) {
 				return errors.New("单次内容扫描最多 64 GiB")
+			}
+			quoted, _ := json.Marshal(item.Path)
+			pathBudget -= len(quoted)
+			if pathBudget < 0 {
+				return vault.ErrLimit
 			}
 			size += item.Size
 			files = append(files, item)
@@ -641,7 +766,7 @@ func (b *Broker) assign(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	if err != nil {
 		if errors.Is(err, vault.ErrLimit) {
-			err = errors.New("自有目录超过单次 5000 项的扫描上限")
+			err = errors.New("单次扫描超过 50000 项或文件路径记录超过 12 MiB，已保留原报告")
 		} else if !strings.Contains(err.Error(), "64 GiB") {
 			err = errors.New("扫描中断，请核对自有目录的挂载状态与权限")
 		}
@@ -733,13 +858,19 @@ func (b *Broker) finish(ctx context.Context, id string, j *run, r io.Reader) err
 		b.mu.Unlock()
 		return os.ErrPermission
 	}
+	reportFile, done, err := b.reportPath(g)
+	if err != nil {
+		b.mu.Unlock()
+		return err
+	}
+	defer done()
 	if id == "verify" {
 		if err := secure.Replace(b.anchor(g), []byte(g.Generation)); err != nil {
 			b.mu.Unlock()
 			return errReference
 		}
 	}
-	if err := secure.Save(b.file(g), savedReport{report, ref}); err != nil {
+	if err := secure.Save(reportFile, savedReport{report, ref}); err != nil {
 		b.mu.Unlock()
 		return errors.New("扫描报告写入失败")
 	}

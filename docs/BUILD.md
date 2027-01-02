@@ -66,6 +66,14 @@ go version
 | `dist.sh source` | 不含 Git 元数据、构建缓存、测试盘或密钥的项目源码，含工作流和全部构建脚本 |
 | `build-site.sh` | [可直接部署的静态网页](../website/README.md)，不含镜像 |
 
+## 构建标识
+
+`./scripts/version.sh` 给出发行版本，`./scripts/version.sh --build` 给出构建号。摘要包含 NAS 和安装器的代码、打包配置、构建脚本以及写入 Debian 包的控制台手册。官网、测试用例、截图和其他指南不参与摘要。`./scripts/source.sh --build-info` 输出本轮构建的 UTC 秒数、Git 修订和输入文件的 SHA-256。干净工作树使用提交时间，未提交的变更带 `-dirty` 标志并使用构建输入的最新修改时间。没有 Git 且没有匹配的导出记录时修订标记为 `local`。手册、截图、测试数据和未跟踪文件不参与输入摘要。新增的项目文件需加入 Git 后再导出。
+
+`zslm-nas version` 和「系统设置 → 关于系统」可核对版本、构建号、修订、工具链及目标平台。构建号采用 `YYYYMMDD.HHMMSS-摘要前12位`，时间为 UTC。可通过 `dpkg-deb -f 路径.deb X-ZSLM-Build` 核对完整标识，安装后查看 `/usr/share/doc/zslm-nas/BUILD-INFO`。
+
+导出的源码包保留 `BUILD-INFO`。输入不变时从该包重建会复用标识。需要统一多项构建的时间时，在开始前为所有构建命令设置相同的 `ZSLMNAS_BUILD_EPOCH` 整数秒。标识用于溯源，分发仍须校验最终附件和[发布签名](RELEASE.md#可选签名)。
+
 ## 制镜流程
 
 1. `release.sh` 生成安装包，`prepare-images.sh` 校验并取出同一份 Debian 包。`build-installer.sh` 生成 Go 图形安装器和本地 Noto 字形，复制许可说明。
@@ -75,7 +83,7 @@ go version
 5. `make-iso.sh` 只读打开新的整盘文件，检查版本、内核和未初始化状态，将系统压成 SquashFS，加入图形安装器、内核及校验值。GRUB 生成兼容 BIOS 和 UEFI 的混合 ISO。引导时先校验系统内容。
 6. 关机后宿主用只读 `debugfs` 导出文件，重新比对来宾摘要，`pack-images.sh` 压缩整盘文件。运行 [QEMU 安装验证](QEMU.md) 后再[发行](RELEASE.md)。
 
-系统镜像和专用安装包都使用 Debian 的 QEMU、libvirt、OVMF、passt、dnsmasq-base 和 nftables。NUT、OpenZFS 和额外共享组件按需安装。开发测试使用的 Chromium、模拟 UPS 驱动和链路测试光盘不会装入交付系统。
+系统镜像和专用安装包都使用 Debian 的 QEMU、libvirt、OVMF、passt、dnsmasq-base、xfsprogs 和 nftables。NUT、OpenZFS 和额外共享组件按需安装。开发测试使用的 Chromium、模拟 UPS 驱动和链路测试光盘不会装入交付系统。
 
 不要将自己的已安装系统或已经开机的成品盘当制镜模板。不要在多个环境中复用主机证书、SSH 密钥或机器标识。
 

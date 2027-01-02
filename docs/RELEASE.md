@@ -6,7 +6,7 @@
 
 1. 将完整源码推送到 GitHub 默认分支，保留 `.github/workflows`、脚本的可执行位和所有静态资源。fork 需要在自己的仓库启用 Actions。
 2. 在 **Settings → Actions → General** 核对组织策略，允许仓库内的工作流运行所列 GitHub 官方 Action，允许发行任务获得 `contents: write`。使用 GitHub 托管的 Ubuntu 24.04 runner。无需保存 PAT、SSH 私钥或服务器凭据。
-3. 在 `internal/version/version.go` 设置三段数字版本，提交并合并到默认分支。例如 `0.9.0` 对应 `v0.9.0`。不要预建同名标签。
+3. `internal/version/version.go` 当前为 `0.9.0`，开发期间保持不变。提交并合并到默认分支。不要预建同名标签。
 
 ## 发行 NAS 系统
 
@@ -18,9 +18,13 @@
 | `full` | 安装包、`zslm-nas-版本-install-amd64.iso`、`zslm-nas-版本-disk-amd64.img.xz`、`SHA256SUMS` |
 | `source` | `zslm-nas-版本-source.tar.gz`、`SHA256SUMS` |
 
-默认不勾选 `publish`，成功后到 **Releases** 检查草稿和附件，用 [QEMU](QEMU.md) 试装，再点击 **Publish release**。明确勾选才会在工作流中直接公开。官网只读取公开正式版本。GitHub 自动提供的 Source code ZIP 和 tar.gz 链接独立于以上附件。
+[手动工作流](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onworkflow_dispatchinputs)中的两个开关相互独立。
 
-同一标签只发一种组合。工作流拒绝覆盖已有标签和草稿。要为同一版本同时提供安装包和镜像，第一次就选 `full`。如已公开发布，准备新的补丁版本。失败时先查看日志与已有草稿，不要强制改写已发布标签。
+- `development` 默认开启。标签为 `v0.9.0-dev.<构建号>.<模式>`，同一源码可分别测试三种模式。使用 [GitHub CLI 的预发布和最新版本设置](https://cli.github.com/manual/gh_release_create)，不占用正式版标签。官网和 NAS 的自动检查忽略预发布。
+- 关闭 `development` 才使用正式版标签 `v0.9.0`。标题中包含构建号，说明末尾保留机器可读的构建标记。可用 `./scripts/version.sh --build` 核对。
+- 默认不勾选 `publish`，成功后到 **Releases** 检查草稿和附件，用 [QEMU](QEMU.md) 试装，再点击 **Publish release**。明确勾选才会在工作流中直接公开。官网只读取公开正式版本。GitHub 自动提供的 Source code ZIP 和 tar.gz 链接独立于以上附件。
+
+同一标签只发一种组合。工作流拒绝覆盖已有标签和草稿。要为同一版本同时提供安装包和镜像，第一次就选 `full`。已发布正式版后的日常验证继续使用开发构建。失败时先查看日志与已有草稿，不要强制改写已发布标签。
 
 ## 独立发行 作死Nas Server
 
@@ -43,7 +47,7 @@
 
 ## 可选签名
 
-工作流生成 SHA-256 清单，不自动签名。若有独立发布密钥，维护者在可信工作站下载草稿附件，校验后签署并把 `SHA256SUMS.sig` 附加到草稿。私钥不进入 Git 或 CI。使用单独渠道公布公钥指纹。
+工作流生成 SHA-256 清单，不自动签名。要支持[网页安装更新](SYSTEM.md#作死nas-更新)，请使用独立的 Ed25519 发布密钥执行以下签名步骤。若有独立发布密钥，维护者在可信工作站下载草稿附件，校验后签署并把 `SHA256SUMS.sig` 附加到草稿。私钥不进入 Git 或 CI。使用单独渠道公布公钥指纹。发布公钥使用单行 OpenSSH 格式。网页验证读取原始 `release.pub`，手工 [OpenSSH 验签](https://manpages.debian.org/trixie/openssh-client/ssh-keygen.1.en.html)才使用下面的 `allowed_signers`。
 
 ```sh
 sha256sum --strict -c SHA256SUMS
@@ -57,6 +61,10 @@ ssh-keygen -Y verify -f allowed_signers -I zslm-nas -n zslm-nas.release.v1 \
   -s SHA256SUMS.sig <SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS
 ```
+
+### 授权、撤销和轮换
+
+管理员按[程序更新指南](SYSTEM.md#作死nas-更新)独立核对授权指纹。发行者轮换公钥时，从旧密钥之外的可信渠道确认新的完整指纹。管理员重新执行 `trust-release`，此前的安装预览须重新验签。若密钥可能失陷，立即停止发布，通知管理员在受信终端运行 `sudo zslm-nas revoke-release` 并核查任务记录。撤销仅阻止后续安装，已安装的包不能因此恢复可信。保留现场，必要时从独立核实的介质重装，恢复已验证的备份并轮换凭据。
 
 ### 核对单个附件
 

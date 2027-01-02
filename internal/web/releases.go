@@ -18,6 +18,7 @@ import (
 
 	"github.com/AliceSync/zslm-nas/internal/netcfg"
 	"github.com/AliceSync/zslm-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/version"
 )
 
 // Query metadata only. Asset URLs, Markdown, HTML and executable content from
@@ -29,8 +30,9 @@ const releaseBase = "https://github.com/" + releaseRepo + "/releases/tag/v"
 const releaseLimit = 4 << 20
 
 type releaseVersions struct {
-	Latest    string `json:"latest,omitempty"`
-	Installer string `json:"installer,omitempty"`
+	Latest     string `json:"latest,omitempty"`
+	Installer  string `json:"installer,omitempty"`
+	BuildStamp string `json:"buildStamp,omitempty"`
 }
 
 type releaseSnapshot struct {
@@ -42,6 +44,7 @@ type releaseSnapshot struct {
 type releaseView struct {
 	releaseSnapshot
 	Current      string `json:"current"`
+	LatestBuild  string `json:"latestBuild,omitempty"`
 	Available    bool   `json:"available"`
 	Running      bool   `json:"running"`
 	URL          string `json:"url,omitempty"`
@@ -102,6 +105,21 @@ func installerListed(number string, assets []releaseAsset) bool {
 	return true
 }
 
+// Only recognize our own machine-readable footer. Do not render the body
+// or use any part of it to authorize, fetch or install an update.
+func releaseStamp(body string) string {
+	_, line, found := strings.Cut(strings.TrimSpace(body), "<!-- zslm-nas-build=")
+	value, closed := strings.CutSuffix(line, " -->")
+	if !found || !closed {
+		return ""
+	}
+	b, valid := version.Parse(value)
+	if !valid || len(b.Revision) != 40 && len(b.Revision) != 64 {
+		return ""
+	}
+	return value
+}
+
 func parseReleases(body io.Reader) (releaseVersions, error) {
 	b, e := io.ReadAll(io.LimitReader(body, releaseLimit+1))
 	if e != nil || len(b) > releaseLimit {
@@ -109,6 +127,7 @@ func parseReleases(body io.Reader) (releaseVersions, error) {
 	}
 	var rows []struct {
 		Tag        string         `json:"tag_name"`
+		Body       string         `json:"body"`
 		Draft      *bool          `json:"draft"`
 		Prerelease *bool          `json:"prerelease"`
 		Published  time.Time      `json:"published_at"`
@@ -133,6 +152,7 @@ func parseReleases(body io.Reader) (releaseVersions, error) {
 		}
 		if best.Latest == "" || slices.Compare(v[:], highest[:]) > 0 {
 			highest, best.Latest = v, number
+			best.BuildStamp = releaseStamp(r.Body)
 		}
 		if (best.Installer == "" || slices.Compare(v[:], installer[:]) > 0) && installerListed(number, r.Assets) {
 			installer, best.Installer = v, number
@@ -204,6 +224,9 @@ func (s *Server) loadReleases() {
 	if v, yes := semver(prev.Installer); prev.Installer != "" && (!ok || !yes || slices.Compare(v[:], latest[:]) > 0) {
 		return
 	}
+	if _, ok := version.Parse(prev.BuildStamp); !ok {
+		prev.BuildStamp = ""
+	}
 	s.releases.result = prev
 }
 func (r *releases) view() releaseView {
@@ -212,12 +235,23 @@ func (r *releases) view() releaseView {
 	return r.viewLocked()
 }
 func (r *releases) viewLocked() releaseView {
-	out := releaseView{releaseSnapshot: r.result, Current: Version, Running: r.running}
-	latest, ok := semver(r.result.Latest)
+	return r.result.asView(version.Current(), r.running)
+}
+
+func (s releaseSnapshot) asView(build version.Build, running bool) releaseView {
+	out := releaseView{releaseSnapshot: s, Current: Version, Running: running}
+	latest, ok := semver(s.Latest)
 	current, known := semver(Version)
 	if ok && known {
 		out.Available = slices.Compare(latest[:], current[:]) > 0
-		out.URL = releaseBase + r.result.Latest
+		out.URL = releaseBase + s.Latest
+		if candidate, marked := version.Parse(s.BuildStamp); marked {
+			out.LatestBuild = candidate.ID
+			if s.Latest == Version && s.Installer == Version && version.NewerBuild(build, candidate.At, candidate.Source) {
+				out.Available = true
+				out.InstallerURL = out.URL
+			}
+		}
 		if v, yes := semver(out.Installer); yes && slices.Compare(v[:], latest[:]) <= 0 && slices.Compare(v[:], current[:]) > 0 {
 			out.InstallerURL = releaseBase + out.Installer
 		}
@@ -229,7 +263,15 @@ func (s *Server) checkReleases(ctx context.Context, automatic bool) releaseView 
 	r.mu.Lock()
 	delay := 5 * time.Minute
 	if automatic {
-		delay = 20 * time.Hour
+		// One automatic check per appliance calendar day, including catch-up
+		// after the configured time. Manual checks keep their own rate limit.
+		now := time.Now()
+		if r.result.Checked.In(now.Location()).Format("2006-01-02") == now.Format("2006-01-02") {
+			out := r.viewLocked()
+			r.mu.Unlock()
+			return out
+		}
+		delay = 6 * time.Hour
 	}
 	elapsed := time.Since(r.result.Checked)
 	if r.running || elapsed >= 0 && elapsed < delay {

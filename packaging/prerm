@@ -1,7 +1,16 @@
 #!/bin/sh
 set -eu
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+    fsjobs=$(systemctl list-units --no-legend --state=active,activating,deactivating 'zslm-nas-fscheck@*.service' 'zslm-nas-program@*.service')
+    if [ -n "$fsjobs" ]; then
+        echo 'Wait until offline filesystem maintenance and program updates have finished.' >&2
+        exit 1
+    fi
     if [ -f /etc/zslm-nas/appliance ]; then
+        if [ -e /run/zslm-nas-docker/ready ]; then
+            echo 'Take the Docker library offline in ZSLM NAS before removal.' >&2
+            exit 1
+        fi
         for job in manual daily; do
             state=$(systemctl show --value --property=ActiveState "zslm-nas-maintain@$job.service")
             case "$state" in

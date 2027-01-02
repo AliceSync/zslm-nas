@@ -39,6 +39,7 @@ const (
 
 type FS struct {
 	quotas             map[string]*quotaAccount
+	measuring          map[string]*quotaScan
 	scans              chan struct{}
 	dirVersions        map[string]uint64
 	dirEpoch, dirFloor uint64

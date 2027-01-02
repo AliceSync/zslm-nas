@@ -32,7 +32,7 @@ func validVM(v VM) error {
 	}
 	sata, previous := 0, 0
 	for i, d := range v.Disks {
-		if d.Slot <= previous || d.Slot > maxGuestDisks || !model.Name(d.Pool) || d.Size < 1 || d.Size > 4096 || i == 0 && (d.Slot != 1 || d.Size < 4 || d.Detached) {
+		if d.Slot <= previous || d.Slot > maxGuestDisks || d.Pool == "local" || !model.Name(d.Pool) || d.Size < 1 || d.Size > 4096 || i == 0 && (d.Slot != 1 || d.Size < 4 || d.Detached) {
 			return errors.New("系统盘不可断开且至少 4 GiB，每块硬盘上限 4096 GiB")
 		}
 		if !slices.Contains([]string{"raw", "qcow2"}, d.Format) || !slices.Contains([]string{"virtio", "sata", "scsi"}, d.Bus) || !slices.Contains([]string{"none", "writethrough", "writeback", "directsync"}, d.Cache) {
@@ -116,13 +116,13 @@ func (v VM) configure(input VM, initial bool) (VM, []int, error) {
 			d.Cache = "none"
 		}
 		if d.Pool == "" {
-			d.Pool = "local"
+			return VM{}, nil, errNoAppPool
 		}
 		if d.Format == "" {
 			d.Format = "raw"
 		}
 		if d.Slot == 0 {
-			if d.Detached || d.FSID != "" {
+			if d.Detached || d.FSID != "" || d.Registration != "" {
 				return VM{}, nil, errors.New("新磁盘不能带入既有磁盘标识")
 			}
 			d.Slot = nextDiskSlot(next.Disks)
@@ -138,7 +138,7 @@ func (v VM) configure(input VM, initial bool) (VM, []int, error) {
 			return VM{}, nil, errors.New("磁盘编号无效或重复")
 		}
 		old := v.Disks[idx]
-		if old.Size != d.Size || old.Format != d.Format || old.Pool != d.Pool || old.Image != d.Image || d.FSID != "" && old.FSID != d.FSID {
+		if old.Size != d.Size || old.Format != d.Format || old.Pool != d.Pool || old.Image != d.Image || d.FSID != "" && old.FSID != d.FSID || d.Registration != "" && old.Registration != d.Registration {
 			return VM{}, nil, errors.New("已创建的磁盘不能直接更改容量、格式或所在路径")
 		}
 		old.IO, old.Discard, old.LimitMiB, old.ReadOnly = d.IO, d.Discard, d.LimitMiB, d.ReadOnly
@@ -170,14 +170,20 @@ func (v VM) diskName(d VMDisk) string {
 	}
 	return fmt.Sprintf("disk-%02d.%s", d.Slot, d.Format)
 }
+
+// The first drive is mandatory and its pool is immutable. This also pins
+// the private ISO when the optical drive has been ejected.
+func (v VM) mediaDir(volumes string) string {
+	return filepath.Join(volumes, v.Disks[0].Pool, "system", "vm", v.UUID)
+}
 func (v VM) diskDir(d VMDisk, local, volumes string) string {
 	return filepath.Join(v.diskBase(d, local, volumes), filepath.Dir(d.Image))
 }
 func (v VM) diskBase(d VMDisk, local, volumes string) string {
-	if d.Pool == "local" {
+	if len(v.Disks) > 0 && d.Pool == v.Disks[0].Pool {
 		return local
 	}
-	return filepath.Join(volumes, d.Pool, "vm-images", v.UUID)
+	return filepath.Join(volumes, d.Pool, "system", "vm", v.UUID)
 }
 func escapeXML(str string) string {
 	var b strings.Builder
@@ -246,7 +252,7 @@ func (m *Machine) validateSources(ctx context.Context, v VM) error {
 	if e != nil {
 		return e
 	}
-	return verifySources(v, text, filepath.Join(m.images, v.Name), m.volumes)
+	return verifySources(v, text, v.mediaDir(m.volumes), m.volumes)
 }
 func verifySources(v VM, text, local, volumes string) error {
 	var doc struct {

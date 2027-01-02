@@ -129,7 +129,7 @@ function adapterPane(v,set){
     <div class="stack" data-bindings>${(v.forwards||[]).map((p,i)=>forwarding(p,set,i)).join('')}</div>
     ${hint('主机需有 IPv4 默认网关，客户机使用 DHCP。映射只随虚拟机运行。选择局域网或公网地址会对相应网络开放客户机服务，请先配置身份验证和防火墙。','warning')}
    </div>
-   <div data-passt-tip>${hint(set.passt?'选择或添加「用户态 NAT」网卡可设置 TCP、UDP 对外映射。':'端口映射需要安装 Debian passt。')}</div>
+   <div data-passt-tip>${hint(set.passt?'选择或添加「用户态 NAT」网卡可设置 TCP、UDP 对外映射。':'请在虚拟机首页安装端口映射组件 passt。')}</div>
   </div>
   <small data-offline>离线模式移除全部网卡及端口映射。</small>
  </div>`

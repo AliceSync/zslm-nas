@@ -16,9 +16,10 @@ import (
 const initialPackages = "/usr/share/doc/zslm-nas/DEBIAN-PACKAGES"
 
 type Inventory struct {
-	Kernel   string             `json:"kernel"`
-	Baseline bool               `json:"baseline"`
-	Items    []InstalledPackage `json:"items"`
+	Managed  map[string]ManagedPackage `json:"managed,omitempty"`
+	Kernel   string                    `json:"kernel"`
+	Baseline bool                      `json:"baseline"`
+	Items    []InstalledPackage        `json:"items"`
 }
 type InstalledPackage struct {
 	Name    string `json:"name"`
@@ -99,6 +100,9 @@ func (m *Engine) inventory(ctx context.Context) (*Inventory, error) {
 	maps.Copy(unique, current)
 	for _, name := range slices.Sorted(maps.Keys(unique)) {
 		out.Items = append(out.Items, InstalledPackage{name, current[name], initial[name]})
+	}
+	if e = m.annotateInventory(out); e != nil {
+		return nil, e
 	}
 	return out, nil
 }

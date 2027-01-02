@@ -15,14 +15,17 @@ const timerUnit = "zslm-nas-maintain.timer"
 const timerPath = "/etc/systemd/system/" + timerUnit + ".d/20-schedule.conf"
 
 type Schedule struct {
-	At       string   `json:"at"`
-	Days     []string `json:"days"`
-	Releases bool     `json:"releases"`
+	ReleaseAt string   `json:"releaseAt"`
+	At        string   `json:"at"`
+	Days      []string `json:"days"`
+	Releases  bool     `json:"releases"`
 }
 
 var week = []string{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}
 
-func defaultSchedule() Schedule { return Schedule{At: "03:30", Days: slices.Clone(week)} }
+func defaultSchedule() Schedule {
+	return Schedule{At: "03:30", ReleaseAt: "04:30", Days: slices.Clone(week)}
+}
 
 func (s Schedule) normalized() (Schedule, error) {
 	if s.At == "" {
@@ -30,6 +33,13 @@ func (s Schedule) normalized() (Schedule, error) {
 	}
 	if s.Days == nil {
 		s.Days = slices.Clone(week)
+	}
+	if s.ReleaseAt == "" {
+		s.ReleaseAt = "04:30"
+	}
+	release, e := time.Parse("15:04", s.ReleaseAt)
+	if e != nil || release.Format("15:04") != s.ReleaseAt {
+		return s, errors.New("请设置作死Nas 每日检查时间（24 小时制）")
 	}
 	when, err := time.Parse("15:04", s.At)
 	if err != nil || when.Format("15:04") != s.At || len(s.Days) == 0 || len(s.Days) > 7 {
@@ -52,6 +62,12 @@ func (s Schedule) normalized() (Schedule, error) {
 // A missed window never starts an installation during the next boot.
 func (s Schedule) Due(now time.Time) bool {
 	return now.Format("15:04") == s.At && slices.Contains(s.Days, now.Format("Mon"))
+}
+
+// The NAS updater checks release metadata only. It is independent of
+// the systemd timer, selected weekdays and Debian installation policy.
+func (s Schedule) ReleaseDue(now time.Time) bool {
+	return s.Releases && now.Format("15:04") >= s.ReleaseAt
 }
 func (s Schedule) calendar() string {
 	return "[Timer]\nOnCalendar=\nOnCalendar=" + strings.Join(s.Days, ",") + " *-*-* " + s.At + ":00\n"

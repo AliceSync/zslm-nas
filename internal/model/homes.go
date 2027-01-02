@@ -16,10 +16,20 @@ const MaxQuota = 1<<53 - 1
 func HomePath(pool, name string) string { return "/" + pool + "/user/" + name }
 func (s *State) HasHome(pool, name string) bool {
 	_, ok := s.Users[name]
-	return ok && slices.Contains(s.PoolUsers[pool], name)
+	if !ok {
+		return false
+	}
+	if s.indexed() {
+		_, found := slices.BinarySearch(s.PoolUsers[pool], name)
+		return found
+	}
+	return slices.Contains(s.PoolUsers[pool], name)
 }
 func (s *State) Homes(name string) []string {
 	name = strings.TrimPrefix(name, "personal:")
+	if s.indexed() {
+		return append([]string{}, s.access.homes[name]...)
+	}
 	out := []string{}
 	for pool := range s.PoolUsers {
 		if s.HasHome(pool, name) {
@@ -66,11 +76,28 @@ func (s *State) validateHomes() error {
 	return nil
 }
 
+func (u Account) Limit(pool string) int64 {
+	if limit, ok := u.PoolQuotas[pool]; ok {
+		return limit
+	}
+	return u.Quota
+}
+
+func (s *State) Limits(name string) map[string]int64 {
+	out := make(map[string]int64)
+	for pool := range s.PoolUsers {
+		if s.HasHome(pool, name) {
+			out[pool] = s.Users[name].Limit(pool)
+		}
+	}
+	return out
+}
+
 // Keep one independently enforced allowance per pool, including its trash.
 func (s *State) Capacity(p string) (string, int64) {
 	home := s.NamedFolder(p)
 	if home != "" && s.HasHome(strings.SplitN(home, "/", 3)[1], path.Base(home)) {
-		return home, s.Users[path.Base(home)].Quota
+		return home, s.Users[path.Base(home)].Limit(strings.SplitN(home, "/", 3)[1])
 	}
 	return "", 0
 }

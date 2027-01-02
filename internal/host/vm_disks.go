@@ -14,19 +14,60 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/AliceSync/zslm-nas/internal/local"
 	"github.com/AliceSync/zslm-nas/internal/secure"
 )
+
+// An omitted pool inherits the server policy. Explicit user choices are
+// checked against the live pool inventory again before allocating files.
+func (m *Machine) inheritDisks(v *VM) error {
+	m.appDataMu.RLock()
+	defer m.appDataMu.RUnlock()
+	// The web editor sends the inventory revision from the moment the
+	// administrator selected the disks. Never reinterpret an old form on
+	// a replacement pool or after a change of placement policy.
+	if v.Allocation != "" {
+		p, err := m.storedLocation()
+		if err != nil {
+			return err
+		}
+		vs, err := m.records()
+		if err != nil {
+			return err
+		}
+		if !secure.Same(v.Allocation, appChoice(p, vs).Token) {
+			return errors.New("存储池或分配设置已更改，请重新打开硬件窗口并核对存储位置")
+		}
+		v.Allocation = ""
+	}
+	var inherited string
+	v.Disks = slices.Clone(v.Disks)
+	for i, d := range v.Disks {
+		if d.Pool == "local" {
+			return errors.New("虚拟机磁盘必须放在存储池中")
+		}
+		if d.Slot != 0 || d.Pool != "" {
+			continue
+		}
+		if inherited == "" {
+			l, e := m.appLocation(scopeVM)
+			if e != nil {
+				return e
+			}
+			inherited = l.Pool
+		}
+		v.Disks[i].Pool = inherited
+	}
+	return nil
+}
 
 // Virtual media are never below a user-writable data/ directory. Each
 // external location is pinned to a published pool and filesystem identity.
 func (m *Machine) bindGuestPools(v *VM, newSlots []int) error {
 	var pools []Volume
 	for i, d := range v.Disks {
-		if d.Pool == "local" {
-			if d.FSID != "" {
-				return errIdentity
-			}
-			continue
+		if d.Pool == "local" || d.Pool == "" {
+			return errNoAppPool
 		}
 		if pools == nil {
 			var e error
@@ -40,30 +81,57 @@ func (m *Machine) bindGuestPools(v *VM, newSlots []int) error {
 		}
 		if slices.Contains(newSlots, d.Slot) {
 			v.Disks[i].FSID = pools[n].FSID
-		} else if d.FSID != pools[n].FSID {
+			v.Disks[i].Registration = pools[n].RegistrationID()
+		} else if d.FSID != pools[n].FSID || d.Registration != pools[n].RegistrationID() {
 			return errIdentity
 		}
-		root, e := os.Lstat(filepath.Join(m.volumes, d.Pool))
-		if e != nil || !root.IsDir() || root.Sys().(*syscall.Stat_t).Uid != 0 || root.Mode().Perm()&0022 != 0 {
+		if _, e := local.SystemDir(filepath.Join(m.volumes, d.Pool), slices.Contains(newSlots, d.Slot)); e != nil {
 			return errIdentity
 		}
 	}
 	return nil
 }
 
-func (m *Machine) guestDependency(pool string) error {
+// Called with vmMu held. Offline maintenance is reversible, but deleting
+// even a detached image would break the guest's recorded hardware.
+func (m *Machine) guestDependency(ctx context.Context, pool string, retire bool) error {
 	files, e := filepath.Glob(m.vmRecord("*"))
 	if e != nil {
 		return e
 	}
+	var stopped []string
 	for _, file := range files {
 		var v VM
 		if secure.Load(file, &v) != nil || validVM(v) != nil || m.vmRecord(v.Name) != file {
 			return errors.New("虚拟机记录异常，无法核对存储依赖")
 		}
-		if e = guestUses(v, pool); e != nil {
+		e = guestUses(v, pool)
+		if e == nil {
+			continue
+		}
+		if retire {
 			return e
 		}
+		if stopped == nil {
+			ids, err := m.virsh(ctx, "list", "--inactive", "--state-shutoff", "--no-autostart", "--uuid")
+			if err != nil {
+				return errors.New("无法确认虚拟机关机和自启状态，未卸载存储池")
+			}
+			stopped = strings.Fields(ids)
+		}
+		if !slices.Contains(stopped, v.UUID) {
+			return fmt.Errorf("请先关闭虚拟机 %s 并停用 libvirt 自启，再卸载存储池", v.Name)
+		}
+		if _, err := m.knownVM(ctx, v.Name); err != nil {
+			return err
+		}
+		if err := m.validateSources(ctx, v); err != nil {
+			return err
+		}
+		if err := m.requireStopped(ctx, v); err != nil {
+			return err
+		}
+
 	}
 	return nil
 }
@@ -115,15 +183,12 @@ func managedImageDir(dir string, gid int) error {
 	return nil
 }
 
-func imageCapacity(dir string, need int64, system bool) error {
+func imageCapacity(dir string, need int64) error {
 	var st syscall.Statfs_t
 	if e := syscall.Statfs(dir, &st); e != nil {
 		return e
 	}
 	spare := int64(1 << 30)
-	if system {
-		spare = 4 << 30
-	}
 	if st.Bsize <= 0 || int64(st.Bavail)*st.Bsize < need+spare {
 		return fmt.Errorf("可用空间不足，镜像所在位置须预留 %d GiB 空间", spare>>30)
 	}
@@ -134,7 +199,7 @@ const qemuImg = "/usr/bin/qemu-img"
 
 func (m *Machine) createDisk(ctx context.Context, file string, d VMDisk, p *imagePlan) error {
 	size := int64(d.Size) << 30
-	if e := imageCapacity(filepath.Dir(file), size, d.Pool == "local"); e != nil {
+	if e := imageCapacity(filepath.Dir(file), size); e != nil {
 		return e
 	}
 	f, e := os.OpenFile(file, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
@@ -175,7 +240,7 @@ func (m *Machine) createDisk(ctx context.Context, file string, d VMDisk, p *imag
 // created by this request, so a failed edit can roll back without ever
 // removing an older virtual disk.
 func (m *Machine) allocateDisks(ctx context.Context, v VM, slots []int, gid int, p *imagePlan) error {
-	local := filepath.Join(m.images, v.Name)
+	local := v.mediaDir(m.volumes)
 	if err := checkImageMounts(v, local, m.volumes); err != nil {
 		return err
 	}
@@ -190,7 +255,7 @@ func (m *Machine) allocateDisks(ctx context.Context, v VM, slots []int, gid int,
 			continue
 		}
 		if all[filepath.Dir(dir)] == nil {
-			// The per-pool vm-images directory can contain other guests.
+			// The per-pool system/vm directory can contain other guests.
 			if err := p.mkdir(filepath.Dir(dir), gid, false); err != nil {
 				return err
 			}
@@ -246,9 +311,7 @@ func checkImageMounts(v VM, local, volumes string) error {
 	}
 	roots := map[string]bool{local: true}
 	for _, d := range v.Disks {
-		if d.Pool != "local" {
-			roots[filepath.Dir(v.diskBase(d, local, volumes))] = true
-		}
+		roots[filepath.Dir(v.diskBase(d, local, volumes))] = true
 	}
 	return checkMediaMountTable(string(raw), roots)
 }
@@ -358,7 +421,7 @@ func (m *Machine) verifyGuest(v VM) (imageFolders, error) {
 	if e != nil {
 		return nil, e
 	}
-	local := filepath.Join(m.images, v.Name)
+	local := v.mediaDir(m.volumes)
 	if err := checkImageMounts(v, local, m.volumes); err != nil {
 		return nil, err
 	}
@@ -366,7 +429,7 @@ func (m *Machine) verifyGuest(v VM) (imageFolders, error) {
 	tree := guestFolders(v, local, m.volumes)
 	for _, dir := range slices.Sorted(maps.Keys(tree)) {
 		files := tree[dir]
-		if (dir != local && managedImageDir(filepath.Dir(dir), gid) != nil) || managedImageDir(dir, gid) != nil {
+		if managedImageDir(filepath.Dir(dir), gid) != nil || managedImageDir(dir, gid) != nil {
 			folders.close()
 			return nil, errGuestFiles
 		}

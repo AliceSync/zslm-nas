@@ -1,6 +1,8 @@
 import {$,$$,state,admin,demo,api,icon,tile,esc,action,tool,badge,pill,hint,field,select,date,check,dialog,view,empty,register,openApp,notice,join,bytes,pathURL,localDownload} from './core.js'
 import {pathField,bindPaths,picker,mediaType,playFromListing} from './files.js'
 
+import {pageRows} from './pages.js'
+
 const rootDir='/var/lib/zslm-nas-agent/apps'
 const accessModes={none:'禁止访问个人数据',read:'只读',write:'读取和写入'}
 const privateAccess=mode=>select('每位用户的应用数据','private',accessModes,mode||'none')
@@ -166,7 +168,7 @@ async function packImport(info){
 }
 
 async function authorize(p,g,revision){
- const policy=await api('policy')
+ const policy=await api('policy?view=subjects')
  const supports=k=>p.permissions?.includes(k)
  const users=policy.users.filter(u=>u.role!=='admin')
  const accounts={'':'未选择',...Object.fromEntries(users.filter(u=>u.role==='member'&&!u.disabled).map(u=>[u.name,u.name]))}
@@ -177,7 +179,10 @@ async function authorize(p,g,revision){
   (supports('read')?check('允许用户手动选择范围内的单个小文件交给应用','read',g.read):'')+
   (supports('create')?pathField('导出目录（仅可新建 .txt，留空禁止）','output',g.output,'dir',false):'')
  return dialog('使用授权 · '+p.name,root+privateAccess(g.private)+perms+schedule+hint('管理员可以使用本机应用。每次访问仍需通过当前用户的目录权限检查。保存后应用进程会重建，个人数据保留。'),{
-  wide:true,ready:bindPaths,ok:'保存授权',submit:(x,all)=>cmd('grant',{id:p.id,digest:p.digest,revision,grant:{private:x.private,every:Number(x.every)||0,runAs:Number(x.every)?x.runAs||'':'',users:all.getAll('user'),groups:all.getAll('group'),source:x.source||'',read:!!x.read,output:x.output||''}})
+  wide:true,ready:form=>{
+   bindPaths(form)
+   for(const list of $$('.os-options',form))pageRows(list,{size:12,label:'按名称搜索',search:e=>e.textContent})
+  },ok:'保存授权',submit:(x,all)=>cmd('grant',{id:p.id,digest:p.digest,revision,grant:{private:x.private,every:Number(x.every)||0,runAs:Number(x.every)?x.runAs||'':'',users:all.getAll('user'),groups:all.getAll('group'),source:x.source||'',read:!!x.read,output:x.output||''}})
  })
 }
 const intro=`<div class="store-banner">

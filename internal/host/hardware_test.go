@@ -20,7 +20,7 @@ func TestHardwareRulesAndDiskIdentity(t *testing.T) {
 	v := sampleGuest()
 	input := v
 	input.UUID = newID()
-	input.Disks = []VMDisk{{Size: 32}}
+	input.Disks = []VMDisk{{Size: 32, Pool: "lake"}}
 	input.SHA256 = "client data must not set the measured digest"
 	initial, slots, e := (VM{Engine: "qemu"}).configure(input, true)
 	if e != nil || !slices.Equal(slots, []int{1}) || initial.UUID == input.UUID || initial.Revision != 1 || initial.SHA256 != "" || !initial.ISO {
@@ -143,7 +143,7 @@ func (r *editRunner) run(_ context.Context, _ time.Duration, _ io.Reader, cmd st
 func TestHardwareEditCommitAndRollback(t *testing.T) {
 	for fail := range 3 {
 		r := &editRunner{fail: fail}
-		m := &Machine{db: t.TempDir(), r: r, images: t.TempDir()}
+		m := &Machine{db: t.TempDir(), r: r, volumes: t.TempDir()}
 		v := sampleGuest()
 		if e := secure.Save(m.vmRecord(v.Name), v); e != nil {
 			t.Fatal(e)
@@ -151,7 +151,7 @@ func TestHardwareEditCommitAndRollback(t *testing.T) {
 		next := v
 		next.CPUs = 8
 		next.Revision++
-		name := filepath.Join(m.images, "new.raw")
+		name := filepath.Join(m.volumes, "new.raw")
 		if e := os.WriteFile(name, []byte("new file"), 0600); e != nil {
 			t.Fatal(e)
 		}
@@ -216,7 +216,7 @@ func TestAdvancedVMDevices(t *testing.T) {
 	v := sampleGuest()
 	v.Firmware = "uefi"
 	v.Disks[0].Image = "发行版/主盘"
-	v.Disks = append(v.Disks, VMDisk{Slot: 2, Size: 4, Pool: "local", Format: "qcow2", Image: "发行版/数据/资料 02", Bus: "scsi", Cache: "none", IO: "native", LimitMiB: 30, Discard: true})
+	v.Disks = append(v.Disks, VMDisk{Slot: 2, Size: 4, Pool: "lake", Format: "qcow2", Image: "发行版/数据/资料 02", Bus: "scsi", Cache: "none", IO: "native", LimitMiB: 30, Discard: true})
 	v.Clock, v.Boot, v.USB, v.Sockets, v.Threads = "localtime", "cdrom", "qemu-xhci", 1, 2
 	v.Serial, v.Agent = true, true
 	doc, e := domainXML(v, "/managed/vm", "/srv")
@@ -277,7 +277,7 @@ func TestAdvancedVMDevices(t *testing.T) {
 func TestManagedSubdirectories(t *testing.T) {
 	v := sampleGuest()
 	v.Disks[0].Image = "production/db/test"
-	v.Disks = append(v.Disks, VMDisk{Pool: "local", Slot: 2, Size: 1, Image: "production/other", Format: "raw"})
+	v.Disks = append(v.Disks, VMDisk{Pool: "lake", Slot: 2, Size: 1, Image: "production/other", Format: "raw"})
 	root := t.TempDir()
 	tree := guestFolders(v, root, "/srv")
 	if len(tree) != 3 || tree[root]["production"].Format != imageDirectory || tree[root+"/production/db"]["test.raw"].Slot != 1 {

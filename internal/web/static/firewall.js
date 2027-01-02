@@ -43,7 +43,7 @@ export function firewall(d,tab){
   ${line('默认动作',brief(d))}${line('强制放行 · SSH 与网页','TCP '+d.protected.join('、'))}
   ${t?hint('策略正在试用。请重新打开管理页验证连接，'+date(t.until)+' 前未确认将自动还原。','warning')+diff(t,d)+
    `<div class="toolbar wrap">${action('保留策略','fw-keep','check','primary compact')}${action('还原','fw-restore','undo','compact')}</div>`:''}
-  ${!d.available?hint('缺少 nftables，请在软件包中安装。','warning'):''}
+  ${!d.available?action('安装 nftables','fw-install','download','compact primary'):''}
  </div>
  <div class="tabs wrap">${Object.entries(sections).map(([k,v])=>`<button class="${k===tab?'active':''}" data-act="fw-tab" data-section="${k}">${v}</button>`).join('')}</div>`
  let content=''

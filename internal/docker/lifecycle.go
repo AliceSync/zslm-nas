@@ -137,6 +137,11 @@ func (m *Manager) StartOnBoot(ctx context.Context, h Host, id string) error {
 	if err != nil {
 		return err
 	}
+	if h.Library != "" {
+		if err := connect().checkLibrary(ctx, h.Driver); err != nil {
+			return err
+		}
+	}
 	for i, c := range s.Managed {
 		if c.ID != id || c.Boot == "" || c.Boot == h.Boot {
 			continue
@@ -153,8 +158,8 @@ func (m *Manager) StartOnBoot(ctx context.Context, h Host, id string) error {
 // StopPool is called under the storage gate, which excludes all changes of
 // membership and starts. Use a fresh atomic snapshot to avoid waiting on UI
 // calls while hardware has reported a failure. Never stop external containers.
-func StopPool(ctx context.Context, db, pool string) error {
-	s, err := (Host{DB: db}).read()
+func (h Host) StopPool(ctx context.Context, pool string) error {
+	s, err := h.read()
 	if err != nil {
 		return err
 	}

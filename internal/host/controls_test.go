@@ -111,7 +111,7 @@ func TestFSIdentityFromProbe(t *testing.T) {
 	for _, raw := range []string{valid, "", strings.Replace(valid, id, "test", 1), strings.Replace(valid, "ext4", "ext3", 1), "TYPE=xfs\n" + valid, "UUID=" + newID() + "\n" + valid} {
 		r.data = raw
 		r.calls = nil
-		got, e := m.ext4ID(t.Context(), "/dev/md2")
+		got, e := m.filesystemID(t.Context(), "/dev/md2", "ext4")
 		if (raw == valid) != (e == nil && got == id) || !reflect.DeepEqual(r.calls, [][]string{{blkid, "-p", "-o", "export", "/dev/md2"}}) {
 			t.Fatal(raw, got, e, r.calls)
 		}
@@ -138,13 +138,13 @@ func (r *domainRunner) run(_ context.Context, _ time.Duration, _ io.Reader, cmd 
 }
 
 func sampleGuest() VM {
-	return VM{Name: "testvm", CPUs: 2, Memory: 1024, Disks: []VMDisk{{Slot: 1, Size: 4, Bus: "virtio", Pool: "local", Format: "raw", Cache: "none"}}, Revision: 1, NIC: "virtio", CPUModel: "default", Video: "vga", ISOSize: 65536, UUID: newID(), Engine: "qemu", ISO: true, SHA256: strings.Repeat("a", 64)}
+	return VM{Name: "testvm", CPUs: 2, Memory: 1024, Disks: []VMDisk{{Slot: 1, Size: 4, Bus: "virtio", Pool: "lake", Format: "raw", Cache: "none"}}, Revision: 1, NIC: "virtio", CPUModel: "default", Video: "vga", ISOSize: 65536, UUID: newID(), Engine: "qemu", ISO: true, SHA256: strings.Repeat("a", 64)}
 }
 
 func TestDomainActionUsesRecordedUUID(t *testing.T) {
 	guest := sampleGuest()
 	r := &domainRunner{state: "running", id: newID()}
-	m := &Machine{db: t.TempDir(), r: r, images: t.TempDir()}
+	m := &Machine{db: t.TempDir(), r: r, volumes: t.TempDir()}
 	if e := secure.Save(m.vmRecord(guest.Name), guest); e != nil {
 		t.Fatal(e)
 	}
@@ -272,6 +272,7 @@ func TestGuestInstallIPCValidatesStream(t *testing.T) {
 	b := make([]byte, 65536)
 	copy(b[32769:], "CD001")
 	v.Disks[0].Slot = 0
+	v.Disks[0].Pool = "ocean"
 	v.ISOSize = int64(len(b))
 	if e = c.Install(t.Context(), v, bytes.NewReader(make([]byte, len(b)))); e == nil {
 		t.Fatal("non-ISO stream accepted")

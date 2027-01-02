@@ -51,7 +51,8 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(e)
 	}
 	key, k := keypair(t)
-	f := &fixture{t: t, m: New(t.TempDir()), raw: b, signer: k, publisher: Key{Role: "publisher", Name: "lab", Public: key}, actor: secure.Random(16), instance: secure.Random(16)}
+	disk := Location{Pool: "fixture", Registration: secure.Random(32)}
+	f := &fixture{t: t, m: WithPlacement(t.TempDir(), &testPlacement{disk, disk, t.TempDir()}), raw: b, signer: k, publisher: Key{Role: "publisher", Name: "lab", Public: key}, actor: secure.Random(16), instance: secure.Random(16)}
 	f.manifest = app.Manifest{ID: "lab-kit", Name: "Test", Version: "0.9.0", Publisher: "lab", Summary: "example", Minimum: "0.9.0", Schema: 1, Resources: app.Resources{ConfigKiB: 16, MemoryMiB: 128, CPUPercent: 50, Tasks: 20}}
 	f.m.boot = "a"
 	f.m.run = func(_ context.Context, _ string, _ Build, r app.Request) (app.Page, error) {

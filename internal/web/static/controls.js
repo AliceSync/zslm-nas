@@ -1,5 +1,6 @@
 import {$,state,hostInfo,hostAction,esc,field,select,check,action,tool,icon,loading,hint,badge,pill,date,notice} from './core.js'
 
+import {installFeature} from './feature-packages.js'
 import {firewall,firewallAction} from './firewall.js'
 const line=(label,value)=>`<div class="net-row"><span>${esc(label)}</span><strong class="selectable">${esc(value||'—')}</strong></div>`
 const methods={dhcp:'自动获取 IPv4',static:'静态 IPv4'}
@@ -82,6 +83,7 @@ export function controlPane(w,op,refresh){
  const act=async(name,b)=>{
   if(!data||state.me.remote)return
   if(name==='fw-tab'){tab=b.dataset.section;refresh();return}
+  if(name==='fw-install'&&op==='firewall'&&!data.available)return installFeature(w,'nftables',load)
   if(name==='fw-refresh')return load()
   const i=Number(b.dataset.index),fn=op==='interfaces'?linkAction:firewallAction
   const result=await fn(w,data,name,i,tab)

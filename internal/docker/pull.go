@@ -18,7 +18,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/AliceSync/zslm-nas/internal/appliance"
 	"github.com/AliceSync/zslm-nas/internal/local"
 	"github.com/AliceSync/zslm-nas/internal/netcfg"
 )
@@ -77,9 +76,9 @@ func pull(ctx context.Context, profile netcfg.Profile, r Request, ref string, e 
 	if err = scratch(); err != nil {
 		return err
 	}
-	free, err := appliance.SystemVolume(cache)
+	free, err := StorageSpace()
 	if err != nil || free.Available < 1<<30 {
-		return errors.New("系统盘需有至少 1 GiB 可分配空间，并保留 4 GiB 维护空间")
+		return errors.New("Docker 池需有至少 1 GiB 可分配空间，另保留 1 GiB 余量")
 	}
 	if err = os.Mkdir(temporary, 0700); err != nil {
 		return err
@@ -132,9 +131,9 @@ wait:
 					break wait
 				}
 			}
-			space, e := appliance.SystemVolume(cache)
+			space, e := StorageSpace()
 			if e != nil || space.Available < 512<<20 {
-				reason = errors.New("为保留维护空间已停止下载")
+				reason = errors.New("Docker 存储池剩余空间不足，已停止下载")
 				break wait
 			}
 		}
@@ -168,9 +167,9 @@ wait:
 	if err = update("verify", size); err != nil {
 		return err
 	}
-	space, err := appliance.SystemVolume("/var/lib/docker")
+	space, err := StorageSpace()
 	if err != nil || space.Available < size*2+(256<<20) {
-		return errors.New("引擎空间不足，已取消导入并保留系统维护空间")
+		return errors.New("Docker 存储池剩余空间不足，已取消导入")
 	}
 	if err = auditArchive(ctx, f, ref); err != nil {
 		return err

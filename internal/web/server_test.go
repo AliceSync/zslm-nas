@@ -242,6 +242,11 @@ func TestPolicyAndRevocation(t *testing.T) {
 		t.Fatal("incorrect storage tool home")
 	}
 	member.call(404, "GET", "/api/report?id=index", nil)
+	member.call(200, "GET", "/api/plugins?view=folders&path=/local/user/reader", nil)
+	member.call(403, "GET", "/api/plugins?view=folders&path=/local/user/tester", nil)
+	admin.call(403, "GET", "/api/plugins?view=folders&path=/local/user/reader", nil)
+	member.call(400, "POST", "/api/plugins", map[string]any{"action": "scope", "id": "index"})
+	member.call(400, "POST", "/api/plugins", map[string]any{"action": "run", "id": "index", "subtree": "/local/user/reader"})
 	member.call(400, "POST", "/api/plugins", map[string]any{"id": "index", "action": "save"})
 	member.call(400, "POST", "/api/plugins", map[string]any{"id": "index", "action": "run", "grant": map[string]string{"source": "/local/user/tester"}})
 	admin.call(404, "GET", "/api/access?user=plugin:dedup&path=/local", nil)

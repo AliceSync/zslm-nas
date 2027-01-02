@@ -138,24 +138,18 @@ func (s *Server) fileAPI(w http.ResponseWriter, r *http.Request, a session) (any
 		if word == "" || len(word) > 255 {
 			return nil, errors.New("请输入有效的文件名片段")
 		}
-		out := []vault.Entry{}
-		e := s.files.Walk(r.Context(), who, p, 50000, func(v vault.Entry) error {
-			if strings.Contains(strings.ToLower(v.Name), word) {
-				if len(out) >= 500 {
-					return vault.ErrLimit
-				}
-				out = append(out, v)
-			}
-			return nil
-		})
-		if e != nil && !errors.Is(e, vault.ErrLimit) {
+		root, e := s.files.Stat(who, p)
+		if e != nil {
 			return nil, e
 		}
-		return map[string]any{"items": out, "limited": e != nil}, nil
+		return s.files.SearchPage(r.Context(), who, []vault.Entry{root}, word, q.Get("cursor"), 150)
 	}
 	switch r.Method {
 	case "GET":
 		if q.Get("paged") == "1" {
+			if q.Get("pick") != "" {
+				return s.files.PickPage(r.Context(), who, p, q.Get("cursor"), 100, q.Get("pick"), q.Get("q"))
+			}
 			return s.files.Page(r.Context(), who, p, q.Get("cursor"), 600)
 		}
 		current, e := s.files.Stat(who, p)

@@ -44,12 +44,13 @@ func (c *healthCache) snapshot(ctx context.Context, api host.API) (host.Reply, b
 }
 
 type alert struct {
-	Tab    string `json:"tab,omitempty"`
-	JobID  string `json:"jobId,omitempty"`
-	Level  string `json:"level"`
-	Title  string `json:"title"`
-	Detail string `json:"detail"`
-	App    string `json:"app"`
+	updateKey string
+	Tab       string `json:"tab,omitempty"`
+	JobID     string `json:"jobId,omitempty"`
+	Level     string `json:"level"`
+	Title     string `json:"title"`
+	Detail    string `json:"detail"`
+	App       string `json:"app"`
 }
 
 func (s *Server) notices(ctx context.Context, visible []vault.Entry, user string) []alert {
@@ -105,15 +106,7 @@ func (s *Server) notices(ctx context.Context, visible []vault.Entry, user string
 			}
 		}
 	}
-	if update := s.releases.view(); update.Available {
-		detail := "请在系统设置中查看发行说明。暂未找到包含安装包和校验清单的新版本。"
-		if update.InstallerURL != "" {
-			detail = "可查看 v" + update.Installer + " 的安装包。请在系统设置中查看发行说明，独立核验后再升级。"
-		}
-		rows = append(rows, alert{Level: "blue", Title: "作死Nas " + update.Latest + " 已发布", Detail: detail, App: "system", Tab: "release"})
-	} else if update.Problem != "" {
-		rows = append(rows, alert{Level: "orange", Title: "作死Nas 版本检查未完成", Detail: update.Problem, App: "system", Tab: "release"})
-	}
+	rows = s.releaseAlerts(rows)
 	if share := s.store.Snapshot().Media; share != nil && !s.demo {
 		if m := s.media.Status(); m.Share != nil && (!m.Running || !m.Discovery || m.Warning != "") {
 			rows = append(rows, alert{Level: "orange", Title: "DLNA 服务异常", Detail: "请在系统设置的共享协议中检查监听地址、发现服务和授权目录。", App: "shares", Tab: "dlna"})
@@ -171,6 +164,15 @@ func assess(h host.Reply, offline bool, visible []vault.Entry, plugins []plugin.
 				}
 			}
 			title := "卷 " + v.Name
+			if v.DisplayName != "" && v.DisplayName != v.Name {
+				title = "卷 " + v.DisplayName + "（" + v.Name + "）"
+			}
+			switch j := h.FSChecks[v.Name]; j.Status {
+			case "damaged":
+				out = append(out, alert{Level: "red", Title: title + " 文件系统异常", Detail: "请保持离线，核对备份和硬件，在检查与修复中查看报告。", App: "storage", Tab: "maintenance"})
+			case "error", "interrupted", "unknown":
+				out = append(out, alert{Level: "orange", Title: title + " 离线维护未完成", Detail: "请检查工具输出与系统日志，先重新进行只读检查。", App: "storage", Tab: "maintenance"})
+			}
 			md := v.Level != "single" && !strings.HasPrefix(v.Level, "zfs")
 			switch {
 			case v.Protection != "":
@@ -226,4 +228,22 @@ func assess(h host.Reply, offline bool, visible []vault.Entry, plugins []plugin.
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Level == "red" && out[j].Level != "red" })
 	return out
+}
+
+func (s *Server) releaseAlerts(rows []alert) []alert {
+	if update := s.releases.view(); update.Available {
+		detail := "请在系统设置中查看发行说明。暂未找到包含安装包和校验清单的新版本。"
+		if update.InstallerURL != "" {
+			detail = "可查看 v" + update.Installer + " 的安装包。请在系统设置中查看发行说明，独立核验后再升级。"
+		}
+		key, name := "release/"+update.Latest, "作死Nas "+update.Latest
+		if update.LatestBuild != "" {
+			key += "/" + update.LatestBuild
+			name += " · 构建 " + update.LatestBuild
+		}
+		rows = append(rows, alert{Level: "blue", updateKey: key, Title: name + " 已发布", Detail: detail, App: "system", Tab: "release"})
+	} else if update.Problem != "" {
+		rows = append(rows, alert{Level: "orange", Title: "作死Nas 版本检查未完成", Detail: update.Problem, App: "system", Tab: "release"})
+	}
+	return rows
 }

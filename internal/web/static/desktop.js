@@ -2,7 +2,7 @@ import {$,$$,state,admin,demo,api,esc,icon,tile,register,apps,openApp,attempt,no
 import {avatar,setAvatar} from './icons.js'
 import {dashboard,sync,showAlerts} from './overview.js'
 import {transferPopup} from './transfers.js'
-import {fileWindows} from './core.js'
+import {fileWindows,aboutHeader} from './core.js'
 import {files,adminFiles} from './files.js'
 import {storage,services,plugins} from './system.js'
 import {shop} from './shop.js'
@@ -120,7 +120,7 @@ function accountMenu(anchor){
 }
 function showAbout(){
  if(admin())return openApp('system',{tab:'about'})
- view('关于系统',`<div class="about"><img src="/logo.svg" alt=""><h2>${esc(state.me.systemName)}</h2><p>作死Nas · v${esc(state.me.version)} · MIT License</p><p>非盈利组织作死联萌 · zslm.org</p></div>`,{owner:null})
+ view('关于系统',aboutHeader(),{owner:null})
 }
 function desktop(){
  loadTheme()

@@ -26,7 +26,7 @@ func reclaimSet(r Request, vs []Volume, inv []Disk, arrays []Array) (Volume, []D
 	v := Volume{Level: "raw"}
 	if r.Name != "" {
 		i := slices.IndexFunc(vs, func(v Volume) bool { return v.Name == r.Name })
-		if i < 0 || vs[i].Mounted || vs[i].Active {
+		if i < 0 || vs[i].Mounted || vs[i].Active || vs[i].Replacement != nil {
 			return fail("请先安全卸载此存储池")
 		}
 		v = vs[i]
@@ -44,6 +44,9 @@ func reclaimSet(r Request, vs []Volume, inv []Disk, arrays []Array) (Volume, []D
 		}
 		member := false
 		for _, pool := range vs {
+			if pool.Replacement != nil && overlaps(pool.Replacement.Disk, d) {
+				return fail("所选磁盘已登记为重建目标")
+			}
 			for _, old := range pool.Disks {
 				if !overlaps(old, d) {
 					continue
@@ -158,7 +161,7 @@ func (m *Machine) reclaimFingerprint(ctx context.Context, d Disk, assembled bool
 			return "", errIdentity
 		}
 		for _, sig := range data.Signatures {
-			ok := !z && i == 0 && slices.Contains([]string{"ext4", "linux_raid_member", "zfs_member"}, sig.Type) ||
+			ok := !z && i == 0 && slices.Contains([]string{"ext4", "xfs", "linux_raid_member", "zfs_member"}, sig.Type) ||
 				z && i == 0 && (sig.Type == "gpt" || sig.Type == "PMBR") || z && i == 1 && sig.Type == "zfs_member"
 			if !ok || sig.Offset == "" {
 				return "", errors.New("发现无法归属的签名，请先核对磁盘布局")
@@ -186,6 +189,14 @@ func (m *Machine) reclaim(ctx context.Context, r Request) (Reply, error) {
 	v, ds, a, e := reclaimSet(r, vs, inv, readArrays())
 	if e != nil {
 		return Reply{}, e
+	}
+	if v.Replacement != nil {
+		return Reply{}, errRebuilding
+	}
+	if v.Name != "" {
+		if err := m.fsAllowed(ctx, v, false); err != nil {
+			return Reply{}, err
+		}
 	}
 	dir := filepath.Join(m.volumes, v.Name)
 	checkDir := func() error {
@@ -270,7 +281,7 @@ func (m *Machine) reclaim(ctx context.Context, r Request) (Reply, error) {
 		if d.reclaimKind == "zfs" || d.reclaimKind == "missing-label" {
 			e = m.clearZFS(op, d)
 		} else {
-			_, e = m.r.run(op, time.Minute, nil, wipefs, "--lock=yes", "--all", "--types", "ext4,linux_raid_member,zfs_member", "/dev/"+d.Name)
+			_, e = m.r.run(op, time.Minute, nil, wipefs, "--lock=yes", "--all", "--types", "ext4,xfs,linux_raid_member,zfs_member", "/dev/"+d.Name)
 		}
 		if e != nil {
 			return Reply{}, fmt.Errorf("清理 %s 未完成，已停止后续磁盘：%w", d.Name, e)

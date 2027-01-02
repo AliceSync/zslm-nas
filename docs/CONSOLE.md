@@ -10,6 +10,7 @@
 使用网页管理员的注册名。默认与网页共用密码。远程 root 登录关闭。
 
 ```sh
+zslm-nas version
 date -u
 ip -br addr
 df -h / /boot /var
@@ -27,7 +28,7 @@ sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 ```sh
 cat /proc/mdstat
 lsblk -o NAME,TYPE,SIZE,RO,FSTYPE,UUID,MOUNTPOINTS
-findmnt -t ext4,zfs
+findmnt -t ext4,xfs,zfs
 uname -r
 test ! -d /sys/module/zfs || echo 'ZFS module loaded'
 sudo journalctl -b -u zfs-load-module.service -n 40 --no-pager
@@ -35,6 +36,9 @@ sudo journalctl -b -u zfs-load-module.service -n 40 --no-pager
 
 先核对备份和成员身份。若原盘齐全、已组装且没有挂载，打开
 「存储管理 → 存储池 → 扫描已有池」。降级或正在同步时先排查。
+已登记的冗余池出现单个故障时，在「存储管理 → 检查与修复」
+核对池身份、故障位置和替换盘序列号。重建完成后执行一致性检查，
+按提示手动恢复。多处故障或身份不清时应停写，先保全介质和备份。
 不要强制组装、格式化、清除磁盘签名或移除保护记录。
 
 ## APT / dpkg
@@ -46,6 +50,8 @@ sudo journalctl -b -u zslm-nas-maintain@manual.service -n 80 --no-pager
 sudo journalctl -b -u zslm-nas-maintain@daily.service -n 80 --no-pager
 ```
 
-在「日志中心 → 维护记录」按任务编号查看进度与错误。
+在「系统设置 → 软件包 → 任务记录」查看进度，或在
+「日志中心 → 维护记录」按任务编号查看错误。操作系统更新计划和
+作死Nas 版本检查在「系统设置 → 更新」内分别设置。
 内核模块编译期间安装百分比可能保持不变。先核对系统时间、
 网络和可用空间，等待 dpkg 收尾。不要删除锁文件或强制断电。

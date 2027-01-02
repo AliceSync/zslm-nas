@@ -23,41 +23,69 @@ import (
 )
 
 type Machine struct {
-	shop                *shop.Manager
-	docker              docker.Manager
-	swapMu              sync.Mutex
-	routeMu             sync.Mutex
-	addonMu             sync.RWMutex
-	addonCheckMu        sync.Mutex
-	ups                 upsMonitor
-	links               linkState
-	fw                  fwState
-	checks, scans       sync.Map
-	driveResults        sync.Map
-	health              healthStore
-	poolStates          sync.Map
-	appliance           *appliance.Engine
-	r                   runner
-	db, volumes, images string
-	uid, gid            int
-	plans               planner
-	removals            removals
-	storageOps          storageGate
-	pendingWrites       map[string]time.Time // MD UUID -> first write-pending observation, only during inspection
-	identityIssues      sync.Map             // volume name -> safe diagnostic from the last probe
-	exportsMu           sync.Mutex
-	vmMu                sync.RWMutex
-	registry            local.Registry
+	replacementTickets map[string]replacementTicket
+	shop               *shop.Manager
+	docker             docker.Manager
+	dockerMu           sync.RWMutex
+	swapMu             sync.Mutex
+	routeMu            sync.Mutex
+	appDataMu          sync.RWMutex
+	addonMu            sync.RWMutex
+	addonCheckMu       sync.Mutex
+	ups                upsMonitor
+	links              linkState
+	fw                 fwState
+	checks, scans      sync.Map
+	driveResults       sync.Map
+	health             healthStore
+	poolStates         sync.Map
+	appliance          *appliance.Engine
+	r                  runner
+	db, volumes        string
+	uid, gid           int
+	plans              planner
+	removals           removals
+	storageOps         storageGate
+	pendingWrites      map[string]time.Time // MD UUID -> first write-pending observation, only during inspection
+	identityIssues     sync.Map             // volume name -> safe diagnostic from the last probe
+	exportsMu          sync.Mutex
+	vmMu               sync.RWMutex
+	registry           local.Registry
 }
 
 func NewMachine(uid, gid int) *Machine {
-	m := &Machine{appliance: appliance.New(), r: commands{}, registry: local.Registry(local.RuntimeDir), uid: uid, gid: gid, db: "/var/lib/zslm-nas-agent", volumes: "/srv/zslm-nas", images: "/var/lib/libvirt/images/zslm-nas"}
-	m.shop = shop.New(m.db)
+	m := &Machine{appliance: appliance.New(), r: commands{}, registry: local.Registry(local.RuntimeDir), uid: uid, gid: gid, db: "/var/lib/zslm-nas-agent", volumes: "/srv/zslm-nas"}
+	m.shop = shop.WithPlacement(m.db, m)
 	return m
 }
 
 func (m *Machine) Do(ctx context.Context, v Request) (Reply, error) {
+	if m.db != "" && slices.Contains([]string{"docker", "ups", "exports", "commit", "adopt", "mount", "vm", "vm-network", "pool-maintenance", "replace", "replace-plan", "recovery-check", "recovery-open", "fs-check", "fs-repair"}, v.Op) {
+		gate, e := appliance.LockPackageUse(m.db, false)
+		if e != nil {
+			return Reply{}, e
+		}
+		defer gate.Close()
+	}
 	switch v.Op {
+	case "report-storage":
+		if err := m.storageOps.enter(ctx); err != nil {
+			return Reply{}, err
+		}
+		defer m.storageOps.leave()
+		loc, err := m.appLocation(scopeTools)
+		if err != nil {
+			return Reply{}, err
+		}
+		point, err := m.appRoot(loc)
+		if err != nil {
+			return Reply{}, err
+		}
+		pin, err := makeReportStorage(point, loc, m.uid, m.gid)
+		if err != nil {
+			return Reply{}, err
+		}
+		return Reply{ToolStorage: &pin}, nil
 	case "docker":
 		return m.manageDocker(ctx, v)
 	case "swap":
@@ -75,6 +103,8 @@ func (m *Machine) Do(ctx context.Context, v Request) (Reply, error) {
 		return m.controlExports(ctx, v)
 	case "sftp":
 		return m.shareService(ctx, v)
+	case "program":
+		return m.program(ctx, v)
 	case "power":
 		return Reply{}, m.power(ctx, v)
 	case "appliance":
@@ -96,7 +126,7 @@ func (m *Machine) Do(ctx context.Context, v Request) (Reply, error) {
 	case "health":
 		vs, e := m.records()
 		info := m.healthReport(false)
-		return Reply{Arrays: readArrays(), Volumes: vs, Health: &info, UPS: m.upsInfo(false)}, e
+		return Reply{Arrays: readArrays(), Volumes: vs, Health: &info, FSChecks: m.fsList(ctx, vs), UPS: m.upsInfo(false)}, e
 	case "disk-settings", "disk-test", "pool-maintenance":
 		if err := m.storageOps.enter(ctx); err != nil {
 			return Reply{}, err
@@ -137,26 +167,60 @@ func (m *Machine) Do(ctx context.Context, v Request) (Reply, error) {
 		if err == nil {
 			reply.DiskControls = m.diskControls(reply)
 			reply.Maintenance = m.maintenanceList(reply)
+			reply.FSChecks = m.fsList(ctx, vs)
+			if v.Op == "inventory" {
+				reply.AppStorage = m.appStorage(vs)
+				if v.Name == "bindings" {
+					m.inspectBindings(ctx, reply.AppStorage, vs)
+				}
+			}
 		}
 		return reply, err
-	case "plan", "commit", "mount", "unmount", "unmount-check", "discover", "adopt", "delete-plan", "delete", "destroy-plan", "destroy", "reclaim", "reclaim-plan":
+	case "fs-result":
+		return m.fsRequest(ctx, v)
+	case "fs-check", "fs-repair", "recovery-status", "recovery-open", "replace-plan", "replace", "recovery-check":
+		if err := m.storageOps.enter(ctx); err != nil {
+			return Reply{}, err
+		}
+		defer m.storageOps.leave()
+		if v.Op == "fs-check" || v.Op == "fs-repair" {
+			return m.fsRequest(ctx, v)
+		}
+		return m.recoveryRequest(ctx, v)
+	case "app-storage", "pool-label", "plan", "commit", "mount", "unmount", "unmount-check", "discover", "adopt", "delete-plan", "delete", "destroy-plan", "destroy", "reclaim", "reclaim-plan":
 		if err := m.storageOps.enter(ctx); err != nil {
 			return Reply{}, err
 		}
 		defer m.storageOps.leave()
 		if slices.Contains([]string{"delete-plan", "delete", "destroy-plan", "destroy", "unmount", "unmount-check", "reclaim", "reclaim-plan"}, v.Op) {
+			if !m.appDataMu.TryLock() {
+				return Reply{}, errors.New("请等待应用数据操作完成")
+			}
+			defer m.appDataMu.Unlock()
+			retire := v.Op != "unmount" && v.Op != "unmount-check"
+			if e := m.appStorageDependency(ctx, v.Name, retire); e != nil {
+				return Reply{}, e
+			}
 			if !m.vmMu.TryLock() {
 				return Reply{}, errors.New("请等待虚拟机操作结束")
 			}
 			defer m.vmMu.Unlock()
-			if e := docker.Dependency(m.db, v.Name, v.Op != "unmount" && v.Op != "unmount-check"); e != nil {
+			if e := m.libraryDependency(v.Name, retire); e != nil {
 				return Reply{}, e
 			}
-			if e := m.guestDependency(v.Name); e != nil {
+			if e := m.guestDependency(ctx, v.Name, retire); e != nil {
 				return Reply{}, e
 			}
 		}
 		switch v.Op {
+		case "app-storage":
+			if !m.appDataMu.TryLock() {
+				return Reply{}, errors.New("请等待应用数据操作完成")
+			}
+			defer m.appDataMu.Unlock()
+			return Reply{}, m.setAppStorage(v)
+		case "pool-label":
+			return Reply{}, m.renamePool(v)
 		case "reclaim", "reclaim-plan":
 			return m.reclaim(ctx, v)
 		case "unmount", "unmount-check":
@@ -170,6 +234,9 @@ func (m *Machine) Do(ctx context.Context, v Request) (Reply, error) {
 	case "smart":
 		return smart(ctx, m.r, v.Name)
 	case "services", "logs", "service", "plugin":
+		if v.Op == "service" && v.Name == "docker.service" {
+			return Reply{}, errors.New("请在「Docker → 运行库」管理引擎与存储池")
+		}
 		return manage(ctx, m.r, v)
 	case "vms", "vm", "vm-network", "vm-networks":
 		return m.vmAction(ctx, v)
@@ -204,7 +271,7 @@ func (m *Machine) savedVolumes() ([]Volume, error) {
 		if err = secure.Load(file, &v); err != nil {
 			return nil, err
 		}
-		if !volumeName.MatchString(v.Name) || v.Name == "local" || m.recordFile(v.Name) != file {
+		if v.Replacement != nil && !validRecoveryVolume(v) || !volumeName.MatchString(v.Name) || v.Name == "local" || m.recordFile(v.Name) != file || validFormat(v.Level, v.Filesystem, v.Name) != nil {
 			return nil, errors.New("阵列记录无效")
 		}
 		out = append(out, v)
@@ -285,10 +352,17 @@ func (m *Machine) storage(ctx context.Context, req Request) (Reply, error) {
 	if e != nil {
 		return Reply{}, e
 	}
+	if err := distinctPoolLabel(records, plan.Name, plan.DisplayName, false); err != nil {
+		return Reply{}, err
+	}
 	if risk := smartRisk(Volume{Disks: plan.Disks}, m.healthReport(false)); risk != "" {
 		return Reply{}, errors.New(risk)
 	}
-	if e = backendAvailable(plan.Level, features()); e != nil {
+	f := features()
+	if plan.Filesystem == "xfs" && !f.XFS {
+		return Reply{}, errors.New("请在存储管理中安装 XFS 工具")
+	}
+	if e = backendAvailable(plan.Level, f); e != nil {
 		return Reply{}, e
 	}
 	if e = absent(m.recordFile(plan.Name), filepath.Join(m.volumes, plan.Name), "/dev/md/gn_"+plan.Name); e != nil {
@@ -366,7 +440,7 @@ func createdArray(ctx context.Context, p Plan) (Array, error) {
 }
 
 func (m *Machine) create(ctx context.Context, p Plan) error {
-	v := Volume{Name: p.Name, Level: p.Level, Disks: p.Disks, Stage: "creating", Created: time.Now().UTC()}
+	v := Volume{Filesystem: p.Filesystem, Name: p.Name, DisplayName: p.DisplayName, Level: p.Level, Disks: p.Disks, Stage: "creating", Created: time.Now().UTC()}
 	file := m.recordFile(p.Name)
 	if e := secure.Save(file, v); e != nil {
 		return e
@@ -387,7 +461,7 @@ func (m *Machine) create(ctx context.Context, p Plan) error {
 		if len(p.Disks) != 1 {
 			return errPlan
 		}
-		return m.formatExt4(ctx, v, "/dev/"+p.Disks[0].Name)
+		return m.formatBlock(ctx, v, "/dev/"+p.Disks[0].Name)
 	}
 	if err := m.consumeReleases(p.Disks); err != nil {
 		return err
@@ -406,14 +480,14 @@ func (m *Machine) create(ctx context.Context, p Plan) error {
 		return e
 	}
 	dev := "/dev/" + a.Device
-	// Recreating the same layout can expose the prior ext4 superblock
+	// Recreating the same layout can expose the prior filesystem superblock
 	// inside a freshly created MD, beyond the member metadata. Limit this
 	// cleanup to the just-created device, after checking every slave again.
 	if slices.ContainsFunc(p.Disks, func(d Disk) bool { return d.Reusable }) {
 		if !generationUnchanged(p.Disks) || diskField(a.Device, "md/uuid") != v.UUID || !empty("/sys/class/block/"+a.Device+"/holders") {
 			return errPlan
 		}
-		if _, e = m.r.run(ctx, time.Minute, nil, wipefs, "--lock=yes", "--all", "--types", "ext4", dev); e != nil {
+		if _, e = m.r.run(ctx, time.Minute, nil, wipefs, "--lock=yes", "--all", "--types", "ext4,xfs", dev); e != nil {
 			return e
 		}
 	}
@@ -423,12 +497,15 @@ func (m *Machine) create(ctx context.Context, p Plan) error {
 	if !generationUnchanged(p.Disks) || diskField(a.Device, "md/uuid") != v.UUID || !empty("/sys/class/block/"+a.Device+"/holders") {
 		return errPlan
 	}
-	return m.formatExt4(ctx, v, dev)
+	return m.formatBlock(ctx, v, dev)
 }
 
-func (m *Machine) formatExt4(ctx context.Context, v Volume, dev string) error {
+func (m *Machine) formatBlock(ctx context.Context, v Volume, dev string) error {
 	file := m.recordFile(v.Name)
-	args := []string{"-q", "-E", "nodiscard", "-m", "1", "-L", v.Name}
+	cmd, args, err := formatCommand(v)
+	if err != nil {
+		return err
+	}
 	if v.Level == "single" {
 		if len(v.Disks) != 1 || dev != "/dev/"+v.Disks[0].Name || !generationUnchanged(v.Disks) {
 			return errPlan
@@ -439,18 +516,15 @@ func (m *Machine) formatExt4(ctx context.Context, v Volume, dev string) error {
 		if err := m.consumeReleases(v.Disks); err != nil {
 			return err
 		}
-		// A single -F permits an unpartitioned whole disk. Never use -FF,
-		// which would override the mounted-device safety check.
-		args = append(args, "-F")
 	}
 	if !generationUnchanged(v.Disks) {
 		return errPlan
 	}
 	var e error
-	if _, e = m.r.run(ctx, 20*time.Minute, nil, mkfs, append(args, dev)...); e != nil {
+	if _, e = m.r.run(ctx, 20*time.Minute, nil, cmd, append(args, dev)...); e != nil {
 		return fmt.Errorf("格式化未完成，禁止自动重试：%w", e)
 	}
-	v.FSID, e = m.ext4ID(ctx, dev)
+	v.FSID, e = m.filesystemID(ctx, dev, v.format())
 	if e != nil {
 		return e
 	}
@@ -468,7 +542,7 @@ func (m *Machine) formatExt4(ctx context.Context, v Volume, dev string) error {
 	return m.attach(ctx, v)
 }
 
-func (m *Machine) ext4ID(ctx context.Context, dev string) (string, error) {
+func (m *Machine) filesystemID(ctx context.Context, dev, expected string) (string, error) {
 	b, e := m.r.run(ctx, 15*time.Second, nil, blkid, "-p", "-o", "export", dev)
 	if e != nil {
 		return "", e
@@ -490,8 +564,8 @@ func (m *Machine) ext4ID(ctx context.Context, dev string) (string, error) {
 			seenType, kind = true, v
 		}
 	}
-	if kind != "ext4" || !uuid.MatchString(id) {
-		return "", errors.New("无法验证 ext4 文件系统身份")
+	if !blockFormat(expected) || kind != expected || !uuid.MatchString(id) {
+		return "", errors.New("文件系统格式或 UUID 与预期不符")
 	}
 	return id, nil
 }
@@ -517,7 +591,7 @@ func parseMounts(data, dir string) (string, bool) {
 		}
 		found = true
 		flags := strings.Split(fields[5], ",")
-		if fields[3] == "/" && (strings.Contains(line, " - ext4 ") || strings.Contains(line, " - zfs ")) && slices.Contains(flags, "nodev") && slices.Contains(flags, "nosuid") && slices.Contains(flags, "noexec") && slices.Contains(flags, "rw") {
+		if fields[3] == "/" && (strings.Contains(line, " - ext4 ") || strings.Contains(line, " - xfs ") || strings.Contains(line, " - zfs ")) && slices.Contains(flags, "nodev") && slices.Contains(flags, "nosuid") && slices.Contains(flags, "noexec") && slices.Contains(flags, "rw") {
 			dev = fields[2]
 		}
 	}
@@ -536,13 +610,13 @@ func mountCandidate(v Volume, a Array) error {
 	return nil
 }
 
-var errFSID = errors.New("ext4 文件系统 UUID 已改变，拒绝挂载")
+var errFSID = errors.New("文件系统格式或 UUID 已改变，拒绝挂载")
 
 func (m *Machine) attach(ctx context.Context, v Volume) error {
 	v.IdentityIssue = ""
 	err := m.attachVolume(ctx, v)
 	switch {
-	case errors.Is(err, errIdentity), errors.Is(err, errFSID):
+	case errors.Is(err, errIdentity), errors.Is(err, errFSID), errors.Is(err, errFSPending):
 		m.identityIssues.Store(v.Name, err.Error())
 	case err == nil:
 		m.identityIssues.Delete(v.Name)
@@ -551,8 +625,14 @@ func (m *Machine) attach(ctx context.Context, v Volume) error {
 }
 
 func (m *Machine) attachVolume(ctx context.Context, v Volume) error {
-	if !volumeName.MatchString(v.Name) || v.Name == "local" || (v.Stage != "formatted" && v.Stage != "ready" && v.Stage != "syncing" && v.Stage != "offline" && v.Stage != "adopting") || v.Stage == "syncing" && (v.Level == "single" || isZFS(v.Level)) {
+	if v.Replacement != nil {
+		return errRebuilding
+	}
+	if validFormat(v.Level, v.Filesystem, v.Name) != nil || !volumeName.MatchString(v.Name) || v.Name == "local" || (v.Stage != "formatted" && v.Stage != "ready" && v.Stage != "syncing" && v.Stage != "offline" && v.Stage != "adopting") || v.Stage == "syncing" && (v.Level == "single" || isZFS(v.Level)) {
 		return errPlan
+	}
+	if err := m.fsAllowed(ctx, v, true); err != nil {
+		return err
 	}
 	if isZFS(v.Level) {
 		return m.attachZFS(ctx, v)
@@ -561,15 +641,21 @@ func (m *Machine) attachVolume(ctx context.Context, v Volume) error {
 		if len(v.Disks) != 1 || !uuid.MatchString(v.FSID) || v.UUID != "" {
 			return errPlan
 		}
-		members, err := m.resolve(ctx, v)
+		d, err := m.singleMountSource(ctx, v, func(ctx context.Context) (Disk, error) {
+			members, err := m.resolve(ctx, v)
+			if err != nil {
+				return Disk{}, err
+			}
+			d := members[0]
+			if !m.allowedSingleMounts(v, d.Mounts) || !empty("/sys/class/block/"+d.Name+"/holders") {
+				return Disk{}, errIdentity
+			}
+			return d, nil
+		})
 		if err != nil {
 			return err
 		}
-		d := members[0]
-		if d.FSType != "ext4" || len(d.Mounts) > 1 || len(d.Mounts) == 1 && d.Mounts[0] != filepath.Join(m.volumes, v.Name) || !empty("/sys/class/block/"+d.Name+"/holders") {
-			return errIdentity
-		}
-		return m.attachExt4(ctx, v, d.Name, members)
+		return m.attachBlock(ctx, v, d.Name, []Disk{d})
 	}
 	if !uuid.MatchString(v.UUID) || !uuid.MatchString(v.FSID) {
 		return errors.New("阵列未安全完成初始化，禁止自动续写，请对照恢复文档")
@@ -595,12 +681,12 @@ func (m *Machine) attachVolume(ctx context.Context, v Volume) error {
 	if e != nil {
 		return e
 	}
-	return m.attachExt4(ctx, v, name, members)
+	return m.attachBlock(ctx, v, name, members)
 }
 
-func (m *Machine) attachExt4(ctx context.Context, v Volume, name string, members []Disk) error {
+func (m *Machine) attachBlock(ctx context.Context, v Volume, name string, members []Disk) error {
 	dev := "/dev/" + name
-	id, e := m.ext4ID(ctx, dev)
+	id, e := m.filesystemID(ctx, dev, v.format())
 	if e != nil {
 		return e
 	}
@@ -623,11 +709,11 @@ func (m *Machine) attachExt4(ctx context.Context, v Volume, name string, members
 		if !empty(dir) || !generationUnchanged(members) || v.Level != "single" && diskField(name, "md/uuid") != v.UUID {
 			return errPlan
 		}
-		if _, e = m.r.run(ctx, 60*time.Second, nil, mount, "-i", "-t", "ext4", "-o", "rw,nodev,nosuid,noexec", dev, dir); e != nil {
+		if _, e = m.r.run(ctx, 60*time.Second, nil, mount, "-i", "-t", v.format(), "-o", "rw,nodev,nosuid,noexec", dev, dir); e != nil {
 			return e
 		}
 	}
-	if device, ok := mountInfo(dir); !ok || device != number || !generationUnchanged(members) || v.Level != "single" && diskField(name, "md/uuid") != v.UUID {
+	if device, ok := mountInfo(dir); !ok || device != number || !mountSource(dir, v.format(), dev, false) || !generationUnchanged(members) || v.Level != "single" && diskField(name, "md/uuid") != v.UUID {
 		return errors.New("挂载身份或选项不符")
 	}
 	return m.publish(ctx, v, dir)
@@ -684,7 +770,7 @@ func (m *Machine) publish(ctx context.Context, v Volume, dir string) error {
 // RegistrationID identifies one creation or adoption. An inventory value
 // is only a hint: the web process still checks the live root-owned marker.
 func (v Volume) RegistrationID() string {
-	return secure.Digest(strings.Join([]string{"volume-v1", v.Name, v.Level, v.UUID, v.FSID, v.Created.UTC().Format(time.RFC3339Nano)}, "\x00"))
+	return secure.Digest(strings.Join([]string{"volume-v1", v.Name, v.Level, v.format(), v.UUID, v.FSID, v.Created.UTC().Format(time.RFC3339Nano)}, "\x00"))
 }
 
 // Restore never creates pools or filesystems. Debian assembles MD arrays.
@@ -692,7 +778,6 @@ func (v Volume) RegistrationID() string {
 func (m *Machine) Restore(ctx context.Context) {
 	m.restoreFirewall(ctx)
 	go m.restoreSwap(ctx)
-	go m.docker.CleanInterrupted()
 	m.restoreLinks()
 	go m.watchUPS(ctx)
 	defer func() { go m.watchStorage(ctx) }()
@@ -708,21 +793,16 @@ func (m *Machine) Restore(ctx context.Context) {
 		m.storageOps.leave()
 		if restored {
 			go m.restoreContainers(ctx)
+			go m.restoreTask(ctx)
 		}
 	}()
-	if files, e := filepath.Glob(m.vmRecord("*")); e == nil && len(files) > 0 {
-		if _, e = m.imageRoot(false); e != nil {
-			log.Printf("VM image permissions: %v", e)
-		}
-	}
-
 	list, e := m.records()
 	if e != nil {
 		log.Print(e)
 		return
 	}
 	for _, v := range list {
-		if v.Protection != "" {
+		if v.Protection != "" || v.Replacement != nil {
 			_ = m.registry.Revoke(v.Name)
 			continue
 		}

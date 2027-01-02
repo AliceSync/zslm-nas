@@ -1,4 +1,5 @@
-import {$,$$,prompts,esc,check,select,field,action,hint,formNav,formTabs,pill,join,state,notice} from './core.js'
+import {$,$$,prompts,esc,check,select,field,action,hint,formNav,formTabs,pill,join,state,notice,hostInfo,appLocations} from './core.js'
+import {mountList,pageRows} from './pages.js'
 import {grantBrowser} from './files.js'
 
 export const permissionTitle={list:'列出目录',read:'读取选中的文件',create:'新建文件',modify:'修改选中的文件',trash:'移至回收站',http:'HTTP',https:'HTTPS',tcp:'TCP',notify:'完成通知',background:'定时运行'}
@@ -37,7 +38,7 @@ export async function editGrant(w,{pkg,user,homes=[],previous,save,initial,adapt
  ${has('notify')?check('允许完成通知','notify',old?.notify):''}
  ${has('background')?select('后台运行间隔','every',{0:'关闭',15:'15 分钟',60:'1 小时',360:'6 小时',1440:'24 小时'},String(old?.every||0))+hint('定时运行使用第一个目录，不会选中文件。'):''}</div>`
  const folders=dirs?`<div data-fields="dirs" class="stack">${hint(adapter?.directory||'可添加多个互不包含的目录。仅选读取即为只读。需要写入时逐项授权。普通应用不会获得主机路径。')}
- <div class="line wrap">${homes.map((path,i)=>action(path,'home','folder','compact',`data-n="${i}"`)).join('')}</div>
+ <div class="line wrap grant-homes"></div>
  <div data-directories class="stack">${(old?.directories||[]).map(directory).join('')}</div><div class="toolbar wrap">${action('添加目录','add-directory','plus','compact')}
  ${user===state.me.user?action('新建应用数据目录','new-app-data','folder','compact'):''}</div></div>`:''
  const modes={off:networkTitle.off,list:networkTitle.list,...(has('https')||has('http'))&&{public:networkTitle.public}}
@@ -54,7 +55,7 @@ export async function editGrant(w,{pkg,user,homes=[],previous,save,initial,adapt
   const toggle=(selector,on)=>{
    const part=$(selector,form)
    part.hidden=!on
-   for(const el of $$('input,select,button',part))el.disabled=!on
+   for(const el of $$('input,select,button',part))if(!el.closest('.window-list-bar'))el.disabled=!on
   }
   if(net){
    const update=()=>{
@@ -66,9 +67,16 @@ export async function editGrant(w,{pkg,user,homes=[],previous,save,initial,adapt
    form.elements.route.onchange=update
    update()
   }
+  const directories=$('[data-directories]',form),destinations=$('[data-rules]',form)
+  const refreshDirs=pageRows(directories,{label:'搜索已授权目录',size:4,search:row=>$('[name=path]',row).value})
+  const refreshRules=pageRows(destinations,{label:'搜索地址、端口或协议',size:4,search:row=>['protocol','target','port'].map(name=>$('[name='+name+']',row).value).join(' ')})
+  if(dirs&&homes.length)mountList($('.grant-homes',form),{items:homes,size:6,label:'搜索个人目录',search:p=>p,render:(path,i)=>action(path,'home','folder','compact',`data-n="${i}"`)})
   form.addEventListener('click',async e=>{
    const btn=e.target.closest('[data-act]'),op=btn?.dataset.act
-   if(op==='discard')btn.closest('[data-directory],[data-destination]').remove()
+   if(op==='discard'){
+    const row=btn.closest('[data-directory],[data-destination]'),refresh=directories?.contains(row)?refreshDirs:refreshRules
+    row.remove();refresh();return
+   }
    if(op==='select-directory'){
     const input=$('[name=path]',btn.closest('[data-directory]'))
     const p=await grantBrowser(w).picker('dir',input.value||homes[0]||'/',{title:'选择目录 · 保存时核对 '+user+' 的实际权限'})
@@ -82,7 +90,9 @@ export async function editGrant(w,{pkg,user,homes=[],previous,save,initial,adapt
       const browser=grantBrowser(w)
       const pools=(await browser.entries('/')).items.filter(v=>v.dir)
       if(!pools.length)return notice('请先创建或挂载存储池',true)
-      path=await dialog('新建应用数据目录',select('存储池','pool',Object.fromEntries(pools.map(v=>[v.path,v.name+' / system'])))+
+      const locations=appLocations((await hostInfo('inventory')).appStorage,pools.map(v=>v.name),adapter?'addon:autotask':'app:'+m.id)
+      const choices=Object.fromEntries(Object.entries(locations).map(([k,l])=>k?['/'+k,l+' / system']:['',l]))
+      path=await dialog('新建应用数据目录',select('存储池','pool',choices,Object.keys(choices)[0],'required')+
        field('目录名','folderName',m.id,'text','required maxlength="200"')+
        hint('在存储池的 system 下新建空目录。保存授权后才能使用，取消授权或卸载应用仍保留目录。已有目录请用“选择”。'),
        {ok:'新建目录',submit:async x=>{
@@ -93,10 +103,16 @@ export async function editGrant(w,{pkg,user,homes=[],previous,save,initial,adapt
       if(!path||!form.isConnected)return
      }catch(err){return notice(err.message,true)}
     }
-    $('[data-directories]',form).insertAdjacentHTML('beforeend',directory({path}))
+    directories.insertAdjacentHTML('beforeend',directory({path}))
+    refreshDirs(directories.lastElementChild)
     $$('[data-directory] input',form).filter(v=>v.name==='path').at(-1).focus()
    }
-   if(op==='add-rule'&&$$('[data-destination]',form).length<64)$('[data-rules]',form).insertAdjacentHTML('beforeend',rule())
+   if(op==='add-rule'){
+    if(destinations.children.length>=64)return notice('每个应用最多设置 64 个网络目标',true)
+    destinations.insertAdjacentHTML('beforeend',rule())
+    refreshRules(destinations.lastElementChild)
+    $('[name=target]',destinations.lastElementChild).focus()
+   }
   })
  },submit:(x,_,form)=>{
   const directories=$$('[data-directory]',form).map(el=>{

@@ -243,3 +243,46 @@ func TestRetrySurvivesIndependentChannelEdit(t *testing.T) {
 		t.Fatal(cap.calls)
 	}
 }
+
+func TestUpdateAlertsIndependentOfStorage(t *testing.T) {
+	dir := t.TempDir()
+	cap := &capture{}
+	users := func() map[string]bool { return map[string]bool{"admin": true, "reader": false} }
+	c, e := Open(dir, users, cap)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = c.Update("admin", func(p *Profile) error {
+		return p.Set(Channel{Kind: "ntfy", Topic: "topic", Label: "updates", Enabled: true, Events: []string{"update"}, URL: "https://push.example.org"}, true)
+	}); e != nil {
+		t.Fatal(e)
+	}
+	alerts := []Event{{Category: "update", Title: "有 2 个系统包待更新", Level: "orange", Transition: "packages/old", Detail: "检查更新"}, {Category: "update", Title: "重启", Level: "orange", Transition: "boot/1", Detail: "安排重启"}, {Category: "update", Title: "NAS 新版本", Level: "blue", Transition: "release/1", Detail: "查看详情"}}
+	if len(c.Updates(alerts)) != 3 {
+		t.Fatal("new notifications")
+	}
+	c.Alerts(nil)
+	c, e = Open(dir, users, cap)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if len(c.Updates(alerts)) != 0 {
+		t.Fatal("duplicate after restart")
+	}
+	alerts[0].Transition = "packages/new"
+	if len(c.Updates(alerts)) != 1 {
+		t.Fatal("new version with same count")
+	}
+	alerts[1].Transition = "boot/2"
+	if len(c.Updates(alerts)) != 1 {
+		t.Fatal("reboot marker")
+	}
+	if _, n := c.Inbox("reader", false, 20); n != 0 {
+		t.Fatal("administrator notification leaked")
+	}
+	for c.process(t.Context()) {
+	}
+	if len(cap.calls) != 5 {
+		t.Fatal(cap.calls)
+	}
+}

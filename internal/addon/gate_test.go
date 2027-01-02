@@ -115,7 +115,10 @@ func exerciseGate(t *testing.T, changeRoute bool) {
 	defer proxy.Close()
 	connect := func(dst string) net.Conn {
 		t.Helper()
-		c, err := net.DialTimeout("tcp", proxy.Listener.Addr().String(), time.Second)
+		// Match the fixture's HTTP budget while keeping the shared test
+		// deadline and the separate stream revocation check unchanged.
+		dial := net.Dialer{Timeout: 4 * time.Second}
+		c, err := dial.DialContext(ctx, "tcp", proxy.Listener.Addr().String())
 		if err != nil {
 			t.Fatal(err)
 		}

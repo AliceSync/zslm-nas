@@ -14,6 +14,18 @@ const serverPackages = {
   arm64:['linux-arm64.tar.gz','下载 arm64']
 }
 
+// Only the validated stamp is displayed. Ignore free-form release text.
+function buildID(body) {
+  if (typeof body !== 'string' || body.length > 65536) return ''
+  const marker = '<!-- zslm-nas-build='
+  const parts = body.trim().split(marker)
+  if (parts.length !== 2) return ''
+  const m = /^(\d{1,10})\.(?:[0-9a-f]{40}|[0-9a-f]{64})\.([0-9a-f]{64}) -->$/.exec(parts[1])
+  if (!m) return ''
+  const utc = new Date(Number(m[1]) * 1000).toISOString().slice(0,19)
+  return utc.replace(/[-:]/g,'').replace('T','.') + '-' + m[2].slice(0,12)
+}
+
 function releaseFiles(repo, releases, server = false) {
   const prefix = server ? 'zslm-nas-server-' : 'zslm-nas-'
   const kindSet = server ? serverPackages : packages
@@ -35,13 +47,14 @@ function releaseFiles(repo, releases, server = false) {
     }
     if (!asset('SHA256SUMS')) continue
     if (server && !Object.values(kindSet).every(([suffix]) => asset(prefix + version + '-' + suffix))) continue
+    const build = server ? '' : buildID(r.body)
     for (const [kind, [suffix]] of Object.entries(kindSet)) {
       const name = prefix + version + '-' + suffix
       const file = asset(name)
       if (!file) continue
       const order = version.split('.').map(n => n.padStart(9, '0')).join('')
       if (result[kind] && order <= result[kind].order) continue
-      result[kind] = {order, version, size:file.size, url:base+name, checksums:base+'SHA256SUMS'}
+      result[kind] = {order, version, build, size:file.size, url:base+name, checksums:base+'SHA256SUMS'}
     }
   }
   return result
@@ -71,6 +84,11 @@ async function downloads() {
       link.textContent = (server ? serverPackages : packages)[kind][1] + ' ↓'
       const mb = item.size / 1048576
       card.querySelector('.release-info').textContent = 'v' + item.version + ' · ' + mb.toFixed(mb >= 100 ? 0 : 1) + ' MiB · GitHub'
+      if (item.build) {
+        const build = document.createElement('span')
+        build.textContent = '构建 ' + item.build
+        card.querySelector('.release-info').append(build)
+      }
       const sha = document.createElement('a')
       sha.href = item.checksums
       sha.textContent = 'SHA256SUMS ↗'

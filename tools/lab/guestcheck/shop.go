@@ -100,7 +100,31 @@ func (g *guest) store(online bool) error {
 	if e = do("install", map[string]any{"approval": review.Approval, "accept": true}); e != nil {
 		return e
 	}
+	// The offline run has a dedicated override. The online run follows
+	// the global pool after the administrator clears that override.
+	expectedPool := "lake"
+	if online {
+		expectedPool = "stone"
+	}
+	if len(state.Packages) != 1 || review.Location != state.Packages[0].Location || !review.Location.Valid() || review.Location.Pool != expectedPool {
+		return fmt.Errorf("unexpected private data location: got %q, expected %q", review.Location.Pool, expectedPool)
+	}
 	if e = do("start", map[string]any{}); e != nil {
+		return e
+	}
+	poolAction := func(op string) error {
+		var reply map[string]any
+		return g.call("host", map[string]any{"request": map[string]any{"op": op, "name": expectedPool}}, &reply)
+	}
+	denied := func(op string) error {
+		err := poolAction(op)
+		var bad *responseError
+		if !errors.As(err, &bad) || bad.status != 400 {
+			return fmt.Errorf("wrong response to %s on in-use app data: %v", op, err)
+		}
+		return nil
+	}
+	if e = denied("unmount"); e != nil {
 		return e
 	}
 	grant := model.Instance{App: id, User: "labadmin", Digest: digest, Enabled: true, Network: netcfg.AppNetwork{Mode: "off", Route: netcfg.Route{Mode: "inherit"}}}
@@ -164,6 +188,17 @@ func (g *guest) store(online bool) error {
 	}
 	if e = do("uninstall", map[string]any{"accept": true}); e != nil {
 		return e
+	}
+	if !online {
+		if e = poolAction("unmount"); e != nil {
+			return fmt.Errorf("offline retained app: %w", e)
+		}
+		if e = denied("delete-plan"); e != nil {
+			return e
+		}
+		if e = poolAction("mount"); e != nil {
+			return fmt.Errorf("remount retained app: %w", e)
+		}
 	}
 	if !state.Packages[0].Retained {
 		return errors.New("private state lost")

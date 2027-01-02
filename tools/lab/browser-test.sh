@@ -2,7 +2,28 @@
 # Local browser and QEMU under the same ordinary account. Use a dedicated
 # driver, a disposable home and the Chromium sandbox. No public endpoints.
 set -euo pipefail
-[[ $EUID != 0 && $# -ge 1 ]] || { echo "usage: browser-test.sh --entry|--raid1|--vm|--rebuild|--autotask|--maintenance|--nested IMAGE SHA256 LAB [AUTOTASK_TAR_GZ | ISO_SHA256 | ISO ISO_SHA256 [--reference DIR] | --package-mirror ARCHIVE | --zfs-mirror ARCHIVE]" >&2; exit 1; }
+usage() {
+    echo 'usage: browser-test.sh --relay-ui' >&2
+    echo '       browser-test.sh --desktop full|directories|large-lists|file-jobs|website TRUSTED_LOCAL_BINARY [SITE]' >&2
+    echo "       browser-test.sh --entry|--raid1|--vm|--rebuild|--replace|--xfs|--program|--autotask|--maintenance|--nested IMAGE SHA256 LAB [AUTOTASK_TAR_GZ | ISO_SHA256 | ISO ISO_SHA256 [--reference DIR] | --package-mirror ARCHIVE | --zfs-mirror ARCHIVE]" >&2
+    exit 1
+}
+[[ $EUID != 0 && $# -ge 1 ]] || usage
+if [[ $1 == --desktop ]]; then
+    [[ ($# == 3 || $# == 4) && -f $3 && -x $3 ]] || usage
+    [[ $# == 3 || -d $4 ]] || usage
+    unset TEST_SHOP_ONLY TEST_DOCKER_ONLY TEST_DIRECTORY_ONLY TEST_LARGE_LISTS_ONLY TEST_FILE_JOBS_ONLY TEST_WEBSITE_ONLY TEST_ENTRY_ONLY
+    case "$2" in
+        full) ;;
+        directories) export TEST_DIRECTORY_ONLY=1 ;;
+        large-lists) export TEST_LARGE_LISTS_ONLY=1 ;;
+        file-jobs)
+            [[ -x /usr/bin/bsdtar ]] || { echo 'Debian libarchive-tools is required for 7z tests' >&2; exit 1; }
+            export TEST_FILE_JOBS_ONLY=1 ;;
+        website) [[ $# == 4 ]] || usage; export TEST_WEBSITE_ONLY=1 ;;
+        *) usage ;;
+    esac
+fi
 umask 077
 ulimit -c 0
 bin=$(command -v node)
@@ -19,6 +40,16 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
+if [[ $1 == --relay-ui ]]; then
+    [[ $# == 1 ]] || usage
+    tmp=$(realpath -e -- "$tmp")
+    (
+        cd "$here/../.."
+        . ./scripts/offline.sh
+        check_source
+        go build -trimpath -o "$tmp/relay-lab" ./tools/lab/relay
+    )
+fi
 export HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/config" XDG_CACHE_HOME="$tmp/cache"
 mkdir -m700 "$HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
 export DRIVER_PORT
@@ -69,14 +100,22 @@ else:
     raise SystemExit("private ChromeDriver unavailable")
 PY
 kill -0 "$driver"
-if [[ $1 == --rebuild ]]; then
+if [[ $1 == --desktop ]]; then
+    "$bin" "$here/../../tests/desktop.mjs" "$3" "${@:4}"
+elif [[ $1 == --relay-ui ]]; then
+    "$bin" "$here/../../tests/relay.mjs" "$tmp/relay-lab"
+elif [[ $1 == --rebuild || $1 == --replace || $1 == --xfs ]]; then
     [[ $# == 4 || ( $# == 7 && $5 == --candidate-deb ) ]] || exit 1
     export ZSLMNAS_UI_LAB=1 ZSLMNAS_UI_SHOTS="$4"
-    python3 -I -u "$here/smoke-storage.py" "$2" "$3" --rebuild "${@:5}"
+    python3 -I -u "$here/smoke-storage.py" "$2" "$3" "$1" "${@:5}"
 elif [[ $1 == --autotask ]]; then
     [[ $# == 5 || ( $# == 8 && $6 == --candidate-deb ) ]] || exit 1
     export ZSLMNAS_UI_LAB=1 ZSLMNAS_UI_SHOTS="$4"
     python3 -I -u "$here/smoke-storage.py" "$2" "$3" --autotask "${@:5}"
+elif [[ $1 == --program ]]; then
+    [[ $# == 6 || ( $# == 9 && $7 == --candidate-deb ) ]] || exit 1
+    export ZSLMNAS_UI_LAB=1 ZSLMNAS_UI_SHOTS="$4"
+    python3 -I -u "$here/smoke-storage.py" "$2" "$3" --program "${@:5}"
 elif [[ $1 == --nested ]]; then
     [[ $# == 6 || ( $# == 8 && $7 == --reference ) ||
        ( $# == 9 && $7 == --candidate-deb ) || ( $# == 11 && $7 == --reference && $9 == --candidate-deb ) ]] || exit 1

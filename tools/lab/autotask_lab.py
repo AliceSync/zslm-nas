@@ -73,10 +73,6 @@ def test(g, archive, require, wait_for):
     member.api(BASE, dict(action="install", version=VERSION, token=initial["token"]), 403)
     g.api("host", dict(request=dict(op="autotask", action="start", token=initial["token"])), 403)
     g.api(BASE, dict(action="install", version="latest", token=initial["token"]), 400)
-    g.api(BASE, raw[:-1]+bytes([raw[-1] ^ 1]), 400, addon=(VERSION, initial["token"]))
-    require(not g.api(BASE)["status"]["data"], "tamper created filesystem")
-    print("OK release catalog, tamper, invalid versions, non-admin access and generic API rejection")
-
     def state():
         return g.api(BASE)["status"]
 
@@ -94,11 +90,26 @@ def test(g, archive, require, wait_for):
         require(reply["status"] == expected, "unexpected upstream status "+str(reply["status"])+" for "+path)
         return reply
 
+    current = g.inventory()["appStorage"]
+    require(not current.get("pool") and not current["available"] and state().get("storageError"),
+            "unexpected initial data disk")
+    denied = g.api(BASE, raw, 400, addon=(VERSION, state()["token"]))
+    require("存储池" in denied.get("error", ""), "missing storage guidance on offline upload")
+    g.host("app-storage", action="addon:autotask", name="scratch", token=current["token"])
+    g.host("app-storage", 400, name="scratch", token=current["token"])
+    require(state().get("pool") == "scratch", "selected pool not reflected in status")
+    g.api(BASE, raw[:-1]+bytes([raw[-1] ^ 1]), 400, addon=(VERSION, state()["token"]))
+    require(not state()["data"], "tamper created filesystem")
+    print("OK release catalog, missing pool refusal, tamper, invalid versions, non-admin and generic API rejection")
     if g.ui_dir:
         g.browser_view("autotask", archive=str(archive.absolute()), version=VERSION)
     else:
         install()
-    require(state()["running"], "not running")
+    require(state()["running"] and state().get("pool") == "scratch", "not running on selected pool")
+    current = g.inventory()["appStorage"]
+    require(any(b["id"] == "AutoTask" and b["pool"] == "scratch" for b in current["bindings"]), "missing binding")
+    g.host("app-storage", action="addon:autotask", name="", token=current["token"])
+    g.host("unmount", 400, name="scratch")
     member.api(BASE+"/request", dict(method="GET", path="/api/state"), 403)
     member.api(FRAME, expected=403)
     g.api(BASE, dict(action="uninstall", token=initial["token"]), 400)
@@ -126,7 +137,10 @@ test "$(wc -l < "$root/etc/passwd")" = 2
 test -S /run/zslm-nas-autotask/api.sock
 test "$(stat -c %u "$root/state/private")" = "$uid"
 test -f "$root/state/private/vault.key"
-test "$(stat -c %s:%a:%u /var/lib/zslm-nas-agent/autotask/private.ext4)" = "1073741824:600:0"
+file=$(readlink -e /run/zslm-nas-agent/autotask.ext4)
+test "$(dirname "$file")" = /srv/zslm-nas/scratch/system/addons/autotask
+test "$(stat -c %s:%a:%u "$file")" = "1073741824:600:0"
+test ! -e /var/lib/zslm-nas-agent/autotask/private.ext4
 test "$(stat -c %a:%u /var/lib/zslm-nas-agent/autotask/autotask)" = "555:0"
 grep -q '^NoNewPrivs:[[:space:]]*1$' "/proc/$pid/status"
 test "$(readlink /proc/$pid/ns/net)" != "$(readlink /proc/1/ns/net)"
@@ -164,8 +178,21 @@ if printf '%s' "$messages" | grep -Eq '(#login=|Bearer |[A-Z2-7]{52})'; then exi
     stopped = control("stop")
     require(stopped["installed"] and not stopped["running"] and stopped["enabled"], "stop changed autostart")
     require(not control("disable")["enabled"], "could not disable autostart")
-    require(control("snapshot").get("checkpoint")==VERSION, "missing rollback point")
-    require(control("rollback")["version"]==VERSION, "rollback")
+    require(control("snapshot").get("checkpoint") == VERSION, "missing rollback point")
+
+    def check_backup(online):
+        rows = g.api("host?op=inventory&name=bindings")["appStorage"]["bindings"]
+        require(any(b["id"] == "AutoTask · 还原点" and b["pool"] == "scratch"
+                    and b["available"] is online for b in rows), "wrong checkpoint location or state")
+
+    check_backup(True)
+    g.host("unmount", name="scratch")
+    require(state().get("storageError"), "offline data pool ignored")
+    check_backup(False)
+    g.host("delete-plan", 400, name="scratch")
+    g.host("mount", name="scratch")
+    require(control("rollback")["version"] == VERSION, "rollback")
+    check_backup(True)
     g.api(BASE+"/request", dict(method="GET", path="/api/state"), 503)
     g.api(FRAME, expected=503)
     require(control("start")["running"], "failed to restart")
@@ -185,3 +212,12 @@ if printf '%s' "$messages" | grep -Eq '(#login=|Bearer |[A-Z2-7]{52})'; then exi
     control("uninstall")
     require(g.api("session")["role"] == "admin", "NAS stopped with add-on")
     print("OK corrupt program refused, repaired without losing data, NAS available")
+    require(not control("purge")["data"], "data left after purge")
+    g.sudo('test -z "$(ls -A /srv/zslm-nas/scratch/system/addons/autotask)"')
+    require(not state().get("pool") and state().get("storageError"), "unexpected fallback after purge")
+    g.host("app-storage", name="scratch", token=g.inventory()["appStorage"]["token"])
+    install()
+    g.sudo('test "$(dirname "$(readlink -e /run/zslm-nas-agent/autotask.ext4)")" = /srv/zslm-nas/scratch/system/addons/autotask')
+    require(control("uninstall")["data"], "lost inherited data disk")
+    control("purge")
+    print("PASS  AutoTask override, pinning, atomic checkpoint, purge and new install on global pool")

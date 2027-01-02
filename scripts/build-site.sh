@@ -20,5 +20,5 @@ for name in index install cloud; do
 done
 install -m644 website/{site.js,releases.js,site.css} LICENSE "$out/"
 install -m644 internal/web/static/{logo.svg,coast.png} \
-    docs/images/{desktop,storage,health,transfers,routes,memory,updates,file-jobs,shop,docker,addon-catalog,install-confirm,night,shortcuts,storage-tools,directory-access,trash,web-ssh,addon-install,autotask,autotask-night,network,ups,firewall,install-member,protection,appearance,profile,notifications,system,progress,sharing,homes,events,hardware,linux-guest,install-disk,install-finish,install-wifi,install-network,console-login,first-run,cloud-server,cloud-portal,cloud-remote,cloud-network}.png "$out/assets/"
+    docs/images/{desktop,storage,health,app-data,pool-quotas,packages,replace-preview,transfers,routes,memory,updates,file-jobs,shop,docker,docker-storage,addon-catalog,install-confirm,night,shortcuts,storage-tools,tool-pages,directory-access,directory-pages,permission-pages,trash,web-ssh,addon-install,autotask,autotask-night,network,ups,firewall,install-member,protection,appearance,profile,notifications,system,progress,sharing,homes,events,hardware,linux-guest,install-disk,install-finish,install-wifi,install-network,console-login,first-run,cloud-server,cloud-portal,cloud-remote,cloud-network}.png "$out/assets/"
 printf 'Site %s · https://github.com/%s/releases\n' "$out" "$repo"

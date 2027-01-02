@@ -303,7 +303,11 @@ func (g *guest) create(name, disk, password string) error {
 			Level, Phrase, Token string
 		}
 	}
-	if e := g.call("host", map[string]any{"request": map[string]any{"op": "plan", "name": name, "level": "single", "disks": []string{disk}}}, &resp); e != nil {
+	fs := "ext4"
+	if name == "stone" {
+		fs = "xfs"
+	}
+	if e := g.call("host", map[string]any{"request": map[string]any{"op": "plan", "name": name, "level": "single", "filesystem": fs, "disks": []string{disk}}}, &resp); e != nil {
 		return e
 	}
 	p := resp.Plan

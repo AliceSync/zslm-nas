@@ -45,6 +45,23 @@ BROWSER_BINARY=/usr/bin/chromium DRIVER_PORT=9515 DESKTOP=1 ./scripts/check.sh
 
 可设置 `DESKTOP_CAPTURE=routes,memory` 等逗号分隔的名称只保存指定截图。`tests/desktop.mjs` 启动独立的演示子进程，`tests/relay.mjs` 通过 `tools/lab/relay` 验证中继面板、设备审批、网络试用和远程登录。两者只连接回环环境。按需将 `DESKTOP_SHOTS`、`RELAY_SHOTS` 和 `SITE_SHOTS` 设为不同的空目录，分别保存演示桌面、中继和官网截图。官网分别拍摄 1280 与 390 像素布局，使用空的发行列表。更新前检查画面不含密钥、密码或 Token。测试不接受任意 NAS 地址。不得把测试指向真实部署。浏览器测试与虚拟机验收的分工见[验证记录](docs/VALIDATION.md)。
 
+### 单独复测桌面与中继
+
+在 Debian 13 开发机上可让脚本启动独立驱动并自动回收临时目录。使用自己的构建，普通账户运行。`directories` 创建 154 个真实目录并复测分页编辑和删除 81 条规则中的末条，`large-lists` 使用只读测试数据核对长目录、账户、容器、256 条专属设置和 8,192 条位置记录的筛选与跳页，`file-jobs` 需要 Debian 的 `libarchive-tools`。`--relay-ui` 从本地源码离线编译测试程序并在回环地址启动临时中继。不需要安装 NAS 服务或准备磁盘镜像。
+
+```sh
+./scripts/build.sh dist/dev
+./tools/lab/browser-test.sh --desktop full dist/dev/zslm-nas
+./tools/lab/browser-test.sh --desktop directories dist/dev/zslm-nas
+./tools/lab/browser-test.sh --desktop large-lists dist/dev/zslm-nas
+./tools/lab/browser-test.sh --desktop file-jobs dist/dev/zslm-nas
+./tools/lab/browser-test.sh --relay-ui
+```
+
+要复现长列表截图，先设置 `DESKTOP_SHOTS` 指向空目录。`directories` 生成 `directory-pages.png`，`large-lists` 生成 `permission-pages.png` 和 `tool-pages.png`。后两项使用模拟的账户、规则和目录，与实际文件操作分开测试。
+
+使用 `full` 运行桌面主流程，使用 `website` 时在可执行文件后追加构建好的静态站点目录。可另设 `ZSLM_TEST_FULL_SCAN=1` 运行[大目录扫描专项](docs/VALIDATION.md#存储与软件管理)。
+
 ## 代码入口
 
 | 路径 | 内容 |
@@ -74,6 +91,7 @@ BROWSER_BINARY=/usr/bin/chromium DRIVER_PORT=9515 DESKTOP=1 ./scripts/check.sh
 - 保持前端无 CDN、后端无未审查依赖。新功能同时说明演示和正式服务的行为。禁止从请求接受 shell、任意系统路径、任意单元名或原始虚拟机 XML。
 - 文件能力必须覆盖用户、组、显式拒绝、不可浏览祖先、设备令牌和插件路径。验证并发撤权、链接、挂载、无空间、写入失败、重试与中断残留。批量处理需限制资源。
 - 存储变更必须有隔离的正反例，覆盖身份不明、盘名变化、降级、重复确认和交互中断。数据完整性优先于自动恢复。不要在开发机上调用真实的组阵、格式化或挂载操作。
+- 新服务和附加组件按[应用数据定位](docs/ARCHITECTURE.md#应用数据定位)登记私有数据。验证全局和独立选池、改选后旧数据留在原池、离线不回退、卸载占用与重装。
 - 更改持久化格式时写明备份、迁移和失败时的退出策略。更新部署脚本时验证新装、升级、手动停服后升级、卸载重装和保留数据。参照 [Debian 维护脚本说明](https://www.debian.org/doc/debian-policy/ch-maintainerscripts.html)。
 - 涉及受管系统时在独立虚拟机中测试，核对首次启动凭据唯一性、首次注册、个人 SSH 登录、禁用管理员、更新失败和重装。共享变更须覆盖目录隔离、撤权、异常重启、客户端实测与卸载后文件保留。
 - 变更网卡和防火墙时，需在隔离系统中验证管理端口回退、SSH、外部规则保留和重启。电源策略必须检查市电、测试状态、过期样本、断联、低电量和恢复。虚拟网络要同时验证连接成功、删除后停止监听和不能绑定的地址。

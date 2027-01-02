@@ -270,7 +270,7 @@ func (s *Server) event(v Event) {
 		} else if name == "安装虚拟机" || op == "vm" {
 			ev.App, ev.Title = "vm", "虚拟机变更"
 		}
-		if title := (map[string]string{"commit": "创建存储池", "mount": "核验并挂载存储池", "delete": "删除空存储池", "destroy": "销毁存储池及文件", "adopt": "接管已有存储池", "reclaim": "复用已卸载的成员盘", "force-unmount": "中止传输并卸载存储池", "unmount": "卸载存储池", "smart-scan": "扫描磁盘健康", "smart-settings": "调整磁盘健康计划", "disk-settings": "调整磁盘休眠", "disk-test": "磁盘自检", "pool-maintenance": "存储池一致性检查与修复"})[op]; title != "" {
+		if title := (map[string]string{"fs-check": "提交文件系统离线检查", "fs-repair": "提交文件系统离线修复", "replace": "更换存储池成员", "recovery-open": "开启存储池恢复检查", "recovery-check": "重建后一致性检查", "app-storage": "更改应用数据默认位置", "pool-label": "编辑存储池名称", "commit": "创建存储池", "mount": "核验并挂载存储池", "delete": "删除空存储池", "destroy": "销毁存储池及文件", "adopt": "接管已有存储池", "reclaim": "复用已卸载的成员盘", "force-unmount": "中止传输并卸载存储池", "unmount": "卸载存储池", "smart-scan": "扫描磁盘健康", "smart-settings": "调整磁盘健康计划", "disk-settings": "调整磁盘休眠", "disk-test": "磁盘自检", "pool-maintenance": "存储池一致性检查与修复"})[op]; title != "" {
 			ev.Category, ev.App, ev.Title = "storage", "storage", title
 			if op == "commit" || op == "smart-scan" {
 				ev.Detail = "请求已受理。请在存储管理中查看最新状态。"
@@ -329,6 +329,9 @@ func (s *Server) watchAlerts(ctx context.Context) {
 			}
 			var rows []notify.Event
 			for _, a := range s.notices(ctx, volumes, "") {
+				if a.updateKey != "" {
+					continue
+				}
 				cat := map[string]string{"storage": "storage", "files": "storage", "system": "update", "events": "update", "settings": "security", "plugins": "app", "market": "app", "shares": "service"}[a.App]
 				if cat == "" || a.Tab == "ups" {
 					cat = "system"

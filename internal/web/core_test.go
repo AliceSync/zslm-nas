@@ -1,7 +1,10 @@
 package web
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +12,7 @@ import (
 
 	"github.com/AliceSync/zslm-nas/internal/host"
 	"github.com/AliceSync/zslm-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 func coreFixture(t *testing.T) (*Server, *httptest.Server, *browser) {
@@ -33,6 +37,72 @@ func configuredCoreFixture(t *testing.T, managed bool) (*Server, *httptest.Serve
 	b := makeBrowser(t, ts)
 	b.csrf = parse(t, b.call(200, "POST", "/api/setup", credential{User: "tester", Password: testPW}))["csrf"].(string)
 	return s, ts, b
+}
+
+func TestPolicyCompactAndPagedRules(t *testing.T) {
+	s, ts, b := coreFixture(t)
+	b.call(200, "POST", "/api/policy?view=compact", map[string]any{"action": "addUser", "name": "reader", "role": "member", "newPassword": testPW, "revision": s.store.Snapshot().Revision})
+	peer := makeBrowser(t, ts)
+	peer.csrf = parse(t, peer.call(200, "POST", "/api/login", credential{User: "reader", Password: testPW}))["csrf"].(string)
+	if err := s.store.Update(func(d *model.State) error {
+		d.Groups = []string{"team"}
+		for i := 0; i < 4096; i++ {
+			pool := "local"
+			if i == 4095 {
+				pool = "backup"
+			}
+			d.Rules = append(d.Rules, model.Rule{Subject: "group:team", Path: fmt.Sprintf("/%s/%s/2027/Record-%04d", pool, strings.Repeat("归档", 30), i), Allow: model.Browse})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	prefix := fmt.Sprintf("/api/policy?view=rules&revision=%d&start=", s.store.Snapshot().Revision)
+	for _, q := range []string{"/api/policy?view=compact", "/api/policy?view=subjects", prefix + "0", strings.Replace(prefix, "rules", "homes", 1) + "0"} {
+		peer.call(403, "GET", q, nil)
+	}
+	summary := parse(t, b.call(200, "GET", "/api/policy?view=compact", nil))
+	if summary["rules"] != nil || summary["ruleCount"] != float64(4096) || summary["groupRules"].(map[string]any)["group:team"] != float64(4096) {
+		t.Fatal("compact policy is not a count-only summary")
+	}
+	subjects := string(b.call(200, "GET", "/api/policy?view=subjects", nil))
+	if strings.Contains(subjects, "Record-") || strings.Contains(subjects, "homes") || !strings.Contains(subjects, "reader") {
+		t.Fatal("subject picker fetched unrelated fields")
+	}
+	check := func(query string, start, size, count, index int) {
+		t.Helper()
+		body := b.call(200, "GET", prefix+query, nil)
+		page := parse(t, body)
+		items := page["items"].([]any)
+		if len(items) != size || page["total"] != float64(count) || page["start"] != float64(start) || len(body) > 8000 {
+			t.Fatalf("page %q: %v, %v, len %d (%d bytes)", query, page["total"], page["start"], len(items), len(body))
+		}
+		if size > 0 {
+			item := items[0].(map[string]any)
+			rule := item["rule"].(map[string]any)
+			if item["index"] != float64(index) || !strings.HasSuffix(rule["path"].(string), fmt.Sprintf("/Record-%04d", index)) {
+				t.Fatal("wrong original row")
+			}
+		}
+	}
+	check("0", 0, 16, 4096, 0)
+	check("16&q="+url.QueryEscape("组 · team"), 16, 16, 4096, 16)
+	check("4096", 4080, 16, 4096, 4080)
+	check("16&q=rECORD-4095", 0, 1, 1, 4095)
+	check("0&q="+url.QueryEscape("备份盘")+"&pool=backup", 0, 1, 1, 4095)
+	check("0&q=no-match", 0, 0, 0, 0)
+	for _, q := range []string{"-1", "1", "4097", "0&pool=..", "0&q=%FF"} {
+		b.call(400, "GET", prefix+q, nil)
+	}
+	last := s.store.Snapshot().Rules[4095]
+	change := map[string]any{"action": "removeRule", "rule": last, "revision": s.store.Snapshot().Revision}
+	b.call(400, "POST", "/api/policy?view=rules", change)
+	out := parse(t, b.call(200, "POST", "/api/policy?view=compact", change))
+	if out["rules"] != nil || out["ruleCount"] != float64(4095) {
+		t.Fatal("write reply sent all paths or wrong count")
+	}
+	b.call(400, "GET", prefix+"0", nil)
+	b.call(400, "POST", "/api/policy?view=compact", change)
 }
 
 func TestCoreApplicationBoundary(t *testing.T) {
@@ -163,7 +233,7 @@ func TestFileViewsAndHomeGrants(t *testing.T) {
 	m.call(200, "GET", "/api/content?view=personal&path=/local/user/reader/note", nil)
 	m.call(507, "PUT", "/api/files?view=personal&path=/local/user/reader/over", "1")
 	m.call(507, "POST", "/api/uploads", map[string]any{"action": "begin", "path": "/local/user/reader/new", "size": 1})
-	change(200, map[string]any{"action": "quota", "name": "reader", "quota": 7})
+	change(200, map[string]any{"action": "quota", "name": "reader", "pool": "local", "quota": 7})
 	m.call(200, "PUT", "/api/files?view=personal&path=/local/user/reader/new", "ok")
 	if parse(t, m.call(200, "GET", "/api/quota", nil))["used"] != float64(7) {
 		t.Fatal("wrong usage")
@@ -190,5 +260,80 @@ func TestFileViewsAndHomeGrants(t *testing.T) {
 	m.call(403, "GET", "/api/content?path=/local/user/reader/note", nil)
 	if string(b.call(200, "GET", "/api/content?view=admin&path=/local/user/reader/note", nil)) != "hello" {
 		t.Fatal("old files lost")
+	}
+}
+
+func TestPolicyHomesAtCapacity(t *testing.T) {
+	store, e := model.Open(filepath.Join(t.TempDir(), "policy"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if err := store.Update(func(s *model.State) error {
+		pw := secure.Password{Sum: secure.Random(32), Salt: secure.Random(16), Iterations: 600000}
+		names := []string{}
+		for i := 0; i < 512; i++ {
+			name := fmt.Sprintf("pilot%03d", i)
+			role := "member"
+			if i == 0 {
+				role = "admin"
+			}
+			names = append(names, name)
+			s.Users[name] = model.Account{Role: role, Revision: 1, Password: pw, Quota: 250, PoolQuotas: map[string]int64{"pool255": 999}}
+		}
+		s.HomePool = "pool000"
+		s.PoolUsers = map[string][]string{}
+		for i := 0; i < 256; i++ {
+			s.PoolUsers[fmt.Sprintf("pool%03d", i)] = names
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s := Server{store: store}
+	raw, e := json.Marshal(s.policyInfo("compact"))
+	if e != nil || len(raw) > 140000 || strings.Contains(string(raw), "pool255") {
+		t.Fatal(e, len(raw))
+	}
+	t.Log("compact account response bytes", len(raw))
+	d := store.Snapshot()
+	path := fmt.Sprintf("/api/policy?view=homes&revision=%d&start=", d.Revision)
+	for _, v := range []struct {
+		q               string
+		index, n, count int
+		home            string
+		limit           int
+	}{
+		{"0", 0, 16, 512, "pool000", 250}, {"512", 496, 16, 512, "pool000", 250}, {"16&q=备份池&pool=pool255", 16, 16, 512, "pool255", 999},
+		{"16&q=/pool255/user/pilot511", 511, 1, 1, "pool255", 999}, {"0&q=PILOT301", 301, 1, 1, "pool000", 250},
+	} {
+		r := httptest.NewRequest("GET", path+v.q, nil)
+		out, e := policyPage(d, r)
+		if e != nil {
+			t.Fatal(e)
+		}
+		raw, e = json.Marshal(out)
+		if e != nil || len(raw) > 4800 {
+			t.Fatal(e, len(raw))
+		}
+		t.Log("home page", v.q, "bytes", len(raw))
+		page := parse(t, raw)
+		items := page["items"].([]any)
+		if page["total"] != float64(v.count) || len(items) != v.n {
+			t.Fatal(v, page["total"], len(items))
+		}
+		row := items[0].(map[string]any)
+		if row["index"] != float64(v.index) || row["count"] != 256.0 {
+			t.Fatal("wrong user", v, row)
+		}
+		preview := row["preview"].([]any)
+		p := preview[0].(map[string]any)
+		if len(preview) > 2 || p["path"] != "/"+v.home+"/user/"+row["name"].(string) || p["limit"] != float64(v.limit) {
+			t.Fatal("wrong preview", row)
+		}
+	}
+	for _, q := range []string{"-1", "1", "528", "0&pool=..", "0&q=%FF"} {
+		if _, err := policyPage(d, httptest.NewRequest("GET", path+q, nil)); err == nil {
+			t.Fatal("accepted", q)
+		}
 	}
 }

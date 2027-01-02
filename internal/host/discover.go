@@ -62,7 +62,7 @@ func mdOrigin(raw string, a Array, name string) bool {
 	return n == "gn_"+name
 }
 
-func (m *Machine) existingExt(ctx context.Context, a *Array, ds []Disk) (FoundPool, error) {
+func (m *Machine) existingBlock(ctx context.Context, a *Array, ds []Disk) (FoundPool, error) {
 	f := FoundPool{Volume: Volume{Disks: ds, Level: "single"}}
 	if len(ds) == 0 {
 		return f, errIdentity
@@ -90,10 +90,10 @@ func (m *Machine) existingExt(ctx context.Context, a *Array, ds []Disk) (FoundPo
 		return f, errIdentity
 	}
 	info, e := m.probe(ctx, f.Device)
-	if e != nil || info["TYPE"] != "ext4" || !uuid.MatchString(info["UUID"]) || info["PTTYPE"] != "" || !importName(info["LABEL"]) {
-		return f, errors.New("缺少可验证的作死Nas ext4 标签或 UUID")
+	if e != nil || !blockFormat(info["TYPE"]) || validFormat(f.Level, info["TYPE"], info["LABEL"]) != nil || !uuid.MatchString(info["UUID"]) || info["PTTYPE"] != "" || !importName(info["LABEL"]) {
+		return f, errors.New("缺少可验证的作死Nas 文件系统标签或 UUID")
 	}
-	f.Name, f.FSID = info["LABEL"], info["UUID"]
+	f.Name, f.FSID, f.Filesystem = info["LABEL"], info["UUID"], info["TYPE"]
 	if a != nil {
 		detail, e := m.r.run(ctx, 15*time.Second, nil, mdadm, "--detail", "--export", "/dev/"+a.Device)
 		if e != nil || !mdOrigin(string(detail), *a, f.Name) {
@@ -129,7 +129,7 @@ func (m *Machine) foundPools(ctx context.Context) ([]FoundPool, error) {
 		}
 		switch d.candidate {
 		case "single":
-			f, err := m.existingExt(ctx, nil, []Disk{d})
+			f, err := m.existingBlock(ctx, nil, []Disk{d})
 			if err != nil {
 				f.Issue = err.Error()
 			}
@@ -147,7 +147,7 @@ func (m *Machine) foundPools(ctx context.Context) ([]FoundPool, error) {
 			if !ok {
 				i = len(found)
 				zset[key] = i
-				found = append(found, FoundPool{Volume: Volume{Name: name, UUID: id, Level: "zfs-auto"}, Device: label})
+				found = append(found, FoundPool{Volume: Volume{Name: name, UUID: id, Level: "zfs-auto", Filesystem: "zfs"}, Device: label})
 			}
 			found[i].Disks = append(found[i].Disks, d)
 			if !zfsAvailable() {
@@ -161,7 +161,7 @@ func (m *Machine) foundPools(ctx context.Context) ([]FoundPool, error) {
 		if len(md[a.Device]) == 0 {
 			continue
 		}
-		f, err := m.existingExt(ctx, &a, md[a.Device])
+		f, err := m.existingBlock(ctx, &a, md[a.Device])
 		if err != nil {
 			f.Issue = err.Error()
 		}
@@ -251,7 +251,7 @@ func (m *Machine) adoptPool(ctx context.Context, f FoundPool) (err error) {
 			return
 		}
 		if _, mounted := mountInfo(dir); mounted {
-			kind, source := "ext4", "/dev/"+f.Device
+			kind, source := v.format(), "/dev/"+f.Device
 			if imported {
 				kind, source = "zfs", poolName(v.Name)
 			}

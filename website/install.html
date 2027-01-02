@@ -105,7 +105,7 @@
           </li>
           <li><h3>设置系统容量</h3>
             <p>单盘建议至少 64 GiB，系统分区建议 32 GiB 或更多。自定义时输入至少 16 GiB 的整数，另需约 304 MiB 引导空间和至少 1 GiB 数据空间。安装器显示可用于建池的剩余容量。留空将整盘用于系统。</p>
-            <figure><img src="assets/install-confirm.png" alt="系统盘容量、预留数据区与设备名确认" width="1280" height="800" loading="lazy"></figure>
+            <figure><img src="assets/install-confirm.png" alt="系统盘容量、预留数据区与设备名确认" width="1024" height="768" loading="lazy"></figure>
             <p>输入设备名，勾选备份确认，选择「清空并安装」。等待写入和检查结束。</p>
           </li>
           <li><h3>移除安装介质</h3><p>检查完成后移除 U 盘，选择「立即重启」或「关机」。从系统盘启动，然后<a href="#setup">创建管理员</a>。</p>
@@ -140,8 +140,12 @@ cat START.txt</code></pre></div>
             <figure><img src="assets/first-run.png" alt="首次设置管理员和可选 SSH 公钥的网页" loading="lazy"></figure>
           </li>
           <li><h3>开始使用</h3><p>在「个人设置」配置自己的 SMTP 发信服务器并验证收件邮箱。启用邮箱验证码或 TOTP 二步验证，离线保存恢复码。在「系统设置 → 关于系统」设置名称。用头像菜单中的「系统操作」关机，再接回数据盘。</p></li>
-          <li><h3>准备存储池</h3><p>首次登录没有存储池。在「存储管理」手动建池，可用安装时预留的数据区或已备份的独立空盘。预留区仅支持单分区 ext4。重装后若要保留原作死Nas 数据，进入「存储池 → 扫描已有池」，核对身份后接管。<b>销毁会丢失原文件。</b></p></li>
-          <li><h3>分配目录与权限</h3><p>每个池都有应用目录 <code>system/</code> 和个人目录 <code>user/登录ID/</code>。在「用户管理」添加用户、设置配额。打开「我的文件」按池切换。管理员在「系统设置 → 共享协议」单独授权设备。请核对<a href="https://github.com/@REPO@/blob/HEAD/docs/SHARING.md">协议权限与连接示例</a>。</p></li>
+          <li><h3>准备存储池</h3><p>首次登录没有存储池。在「存储管理」手动建池，可用安装时预留的数据区或已备份的独立空盘。预留区可单独建 ext4 或 XFS 池。建池时可用中文名称。重装后若要保留原作死Nas 数据，进入「存储池 → 扫描已有池」，核对身份后接管。<b>销毁会丢失原文件。</b></p></li>
+          <li><h3>指定应用数据池</h3><p>打开「存储管理 → 应用数据」，保存全局池。虚拟机、Docker、存储工具、附加组件和商店应用可单独选池。没有可用池时暂停新增私有数据。更改位置后已有数据保留在原池。</p>
+            <figure><img src="assets/app-data.png" alt="应用数据的全局池与组件专属设置" loading="lazy"></figure>
+            <details><summary>使用 Docker</summary><p>从桌面打开 Docker，点「安装组件」。完成后到「运行库」核对存储池并启用。镜像、容器和下载暂存共用一个库，专属卷可另选池。切换前先停容器、结束下载，再停用并保留原库。<a href="https://github.com/@REPO@/blob/HEAD/docs/DOCKER.md">查看 Docker 指南</a></p></details>
+          </li>
+          <li><h3>分配目录与权限</h3><p>文件管理显示的 <code>system/</code> 用于显式授权，与应用的私有目录分开。每个池都有个人目录 <code>user/登录ID/</code>。在「用户管理 → 个人目录」为每个用户按池限额。打开「我的文件 → 容量限制」查看用量。管理员在「系统设置 → 共享协议」单独授权设备。请核对<a href="https://github.com/@REPO@/blob/HEAD/docs/SHARING.md">协议权限与连接示例</a>。</p></li>
         </ol>
       </section>
       <section id="network">
@@ -156,7 +160,8 @@ cat START.txt</code></pre></div>
         <details><summary>安装界面黑屏或看不到网卡怎么办？</summary><p>黑屏时重启，尝试启动菜单中的兼容显示模式。无线设备需要内核驱动和对应固件。未识别时，先使用受支持的有线网卡与 DHCP。</p></details>
         <details><summary>系统盘无法选择怎么办？</summary><p>安装介质、USB 和可移动设备、只读盘、容量不足或正在使用的盘始终不可选。确认可丢弃旧数据时，可主动允许选择未占用的存储池成员盘，核对签名后再次确认。</p></details>
         <details><summary>安装 OpenZFS 后仍不能建池？</summary><p>先到「存储管理」检查模块与导入保护，再确认所选磁盘没有被旧阵列占用。保留数据时选择「扫描已有池」。已有独立备份且确定放弃旧池时，可在离线池选择「格式化与复用」，无需先挂载。未登记的闲置盘可从「物理磁盘」复用。</p></details>
-        <details><summary>怎样核对软件安装进度？</summary><p>在「系统设置 → 软件包」展开「执行详情」。从「日志中心 → 维护记录」可查之前的任务。强制停止安装会等候当前 dpkg 操作安全结束。</p></details>
+        <details><summary>怎样核对构建号和检查更新？</summary><p>「系统设置 → 关于系统」显示版本和构建号。在「系统设置 → 更新」分别安排操作系统更新和作死Nas 版本检查。NAS 安装程序须经管理员核验签名并确认。详见<a href="https://github.com/@REPO@/blob/HEAD/docs/SYSTEM.md">更新与软件包指南</a>。</p></details>
+        <details><summary>怎样核对软件安装进度？</summary><p>在功能页面预览安装计划，进入「系统设置 → 软件包 → 任务记录」查看详情。从「日志中心 → 维护记录」可查之前的任务。强制停止安装会等候当前 dpkg 操作安全结束。</p></details>
         <details><summary>还没有注册，页面却要求登录？</summary><p>立即隔离机器，检查是否打开了正确设备。如设备已被陌生人注册，请将其视为可能已被接管，使用可信介质重装并更换相关凭据。</p></details>
         <details><summary>如何安装在 Proxmox VE？</summary><p>新建独立 QEMU 虚拟机，建议 Q35、2 核、4 GiB 内存、32 GiB 系统盘和 VirtIO 网卡。挂载安装 ISO 完成图形安装，关机移除 ISO，再从系统盘启动。为数据盘设置唯一序列号。不要在 PVE 宿主机执行专用安装脚本。详见<a href="https://github.com/@REPO@/blob/HEAD/docs/INSTALL.md#proxmox-ve-虚拟机">虚拟机安装说明</a>。</p></details>
         <details><summary>怎样先在虚拟机试装？</summary><p>仓库提供 BIOS 与 UEFI 两套 QEMU 启动方式。按<a href="https://github.com/@REPO@/blob/HEAD/docs/QEMU.md">本地测试指南</a>创建独立虚拟盘，完成安装后从虚拟盘启动。</p></details>

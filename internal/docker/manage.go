@@ -56,9 +56,17 @@ func (m *Manager) Pulling() bool {
 	return m.jobs.abort != nil
 }
 
+func (m *Manager) ResetJobs() {
+	m.jobs.mu.Lock()
+	defer m.jobs.mu.Unlock()
+	if m.jobs.abort == nil {
+		m.jobs.recent = nil
+	}
+}
+
 func (s registry) status(h Host) Status {
 	list, _ := registries(s.Custom)
-	out := Status{Sources: list, Locked: len(defaults), Token: s.token()}
+	out := Status{Sources: list, Locked: len(defaults), Token: h.token(s)}
 	for name := range h.Pools {
 		out.Pools = append(out.Pools, name)
 	}
@@ -140,9 +148,9 @@ func (h Host) create(ctx context.Context, e engine, s *registry, spec Spec) erro
 		return err
 	}
 	defer allocation.Close()
-	space, err := appliance.SystemVolume(h.DB)
+	space, err := StorageSpace()
 	if err != nil || space.Available < 64<<20 {
-		return errors.New("系统盘空间不足，须保留维护空间")
+		return errors.New("Docker 存储池空间不足，请保留至少 1 GiB 空间")
 	}
 	paths, err := h.paths(s, spec, true)
 	if err != nil {
@@ -243,7 +251,7 @@ func (m *Manager) Do(ctx context.Context, h Host, action, token string, r Reques
 	if err != nil {
 		return Status{}, err
 	}
-	if action != "" && action != "logs" && action != "inspect" && action != "cancel" && !secure.Same(token, s.token()) {
+	if action != "" && action != "logs" && action != "inspect" && action != "cancel" && !secure.Same(token, h.token(s)) {
 		return Status{}, ErrChanged
 	}
 	e := connect()
@@ -271,6 +279,11 @@ func (m *Manager) Do(ctx context.Context, h Host, action, token string, r Reques
 		out.Notice = err.Error()
 		out.Jobs = m.jobs.list()
 		return out, nil
+	}
+	if h.Library != "" {
+		if err = e.checkLibrary(ctx, h.Driver); err != nil {
+			return Status{}, err
+		}
 	}
 	switch action {
 	case "", "sources", "cancel":

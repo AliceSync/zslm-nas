@@ -48,20 +48,32 @@ func (m *Machine) taskStatus(ctx context.Context) (addon.Status, error) {
 	} else if !os.IsNotExist(e) {
 		return st, e
 	}
-	if f, e := os.Lstat(filepath.Join(dir, taskData)); e == nil {
+	image, disk, imgErr := m.taskImage(dir)
+	st.Pool = disk.Pool
+	dataID = disk.Registration + "/" + disk.Key
+	if imgErr != nil {
+		st.StorageError = true
+		st.Data = disk.Pool != ""
+		st.Warning = "专用数据盘未通过核验，请检查存储池和备份"
+	} else if f, e := os.Lstat(image); e == nil {
 		st.Data = true
 		st.Allocated = f.Sys().(*syscall.Stat_t).Blocks * 512
-		dataID = fmt.Sprintf("%x/%x", f.Sys().(*syscall.Stat_t).Dev, f.Sys().(*syscall.Stat_t).Ino)
-		if !f.Mode().IsRegular() || f.Size() != addon.Quota || f.Mode().Perm() != 0600 || int(f.Sys().(*syscall.Stat_t).Uid) != os.Geteuid() || f.Sys().(*syscall.Stat_t).Nlink != 1 {
+		dataID += fmt.Sprintf("/%x/%x", f.Sys().(*syscall.Stat_t).Dev, f.Sys().(*syscall.Stat_t).Ino)
+		if !validTaskImage(f) {
 			st.StorageError = true
 			st.Warning = "专用数据盘大小或权限异常，请恢复备份"
 		}
 	} else if !os.IsNotExist(e) {
 		return st, e
-	}
-	if st.Installed && !st.Data {
+	} else if st.Installed || disk.Pool != "" {
 		st.StorageError = true
 		st.Warning = "专用数据盘缺失，请恢复备份"
+	} else if loc, e := m.appLocation(scopeTask); e != nil {
+		st.StorageError = true
+		st.Warning = e.Error()
+	} else {
+		st.Pool = loc.Pool
+		dataID = loc.Registration
 	}
 	out, e := m.r.run(ctx, 8*time.Second, nil, systemctl, "show", addon.Unit, "-p", "LoadState", "-p", "ActiveState", "-p", "UnitFileState")
 	if e != nil || !strings.Contains(string(out), "LoadState=loaded") {
@@ -85,7 +97,7 @@ func (m *Machine) taskStatus(ctx context.Context) (addon.Status, error) {
 		st.Warning = "服务启动失败，请查看日志中心的 AutoTask 服务日志"
 	}
 	st.Inactive = active == "inactive" || active == "failed"
-	checkpoint, identity, problem := checkTaskSlot(m.restorePoint())
+	checkpoint, identity, problem := m.checkTaskSlot(m.restorePoint())
 	if problem == nil {
 		st.Checkpoint = checkpoint
 	} else if !os.IsNotExist(problem) && st.Warning == "" {
@@ -105,6 +117,10 @@ func (m *Machine) taskUnit(ctx context.Context, op string) error {
 	return nil
 }
 func (m *Machine) taskStart(ctx context.Context) error {
+	if e := m.publishTaskDisk(); e != nil {
+		_ = m.taskUnit(ctx, "stop")
+		return e
+	}
 	// Keep automatic retries bounded. A deliberate repair or manual restart
 	// should not inherit a previous startup failure's rate limit.
 	_ = m.taskUnit(ctx, "reset-failed") // idle units can be garbage-collected
@@ -120,6 +136,8 @@ func (m *Machine) taskStart(ctx context.Context) error {
 	return nil
 }
 func (m *Machine) controlAutoTask(ctx context.Context, v Request) (addon.Status, error) {
+	m.appDataMu.RLock()
+	defer m.appDataMu.RUnlock()
 	if v.Action == "status" {
 		// Hash only one on-disk program at a time. A passive desktop
 		// check must not veto a reboot while no installation is running.
@@ -163,6 +181,7 @@ func (m *Machine) controlAutoTask(ctx context.Context, v Request) (addon.Status,
 			return st, e
 		}
 		defer allocation.Close()
+		_ = os.Remove(m.taskRuntimeImage())
 		if v.Action == "snapshot" {
 			err = m.checkpointTask(tx)
 		} else {
@@ -172,6 +191,7 @@ func (m *Machine) controlAutoTask(ctx context.Context, v Request) (addon.Status,
 		if !st.Inactive || st.Installed || st.Enabled || st.StorageError || !st.Data {
 			return st, errors.New("请先卸载组件，并核对私有数据盘")
 		}
+		_ = os.Remove(m.taskRuntimeImage())
 		err = m.purgeTask()
 	case "enable", "disable":
 		if v.Action == "enable" && (st.Version == "" || st.StorageError || !st.Data) {
@@ -180,6 +200,9 @@ func (m *Machine) controlAutoTask(ctx context.Context, v Request) (addon.Status,
 		err = m.taskUnit(tx, v.Action)
 	case "stop", "uninstall":
 		err = m.taskUnit(tx, "stop")
+		if err == nil {
+			_ = os.Remove(m.taskRuntimeImage())
+		}
 		if err == nil && v.Action == "uninstall" {
 			err = m.taskUnit(tx, "disable")
 		}
@@ -224,16 +247,19 @@ func taskIDs() (string, error) {
 	return fmt.Sprintf("%d:%d", uid, gid), nil
 }
 
-// This is a file in the root agent's 0700 directory, never a caller-
-// supplied device. The image is mounted only in the unit's own namespace.
+// The image is mounted only in the unit’s own namespace.
 func (m *Machine) createTaskDisk(ctx context.Context, owner string) error {
-	dir := m.taskDir()
-	var fs syscall.Statfs_t
-	if err := syscall.Statfs(dir, &fs); err != nil {
-		return err
+	loc, e := m.appLocation(scopeTask)
+	if e != nil {
+		return e
 	}
-	if fs.Bavail*uint64(fs.Bsize) < uint64(addon.Quota+addon.MaxBinary)+(4<<30) {
-		return errors.New("首次安装需 1 GiB 并为系统维护保留 4 GiB")
+	path, d, e := m.allocateTaskPath(loc)
+	if e != nil {
+		return e
+	}
+	dir := filepath.Dir(path)
+	if e = taskSpace(m.db, dir, addon.Quota); e != nil {
+		return e
 	}
 	f, err := os.CreateTemp(dir, ".data-")
 	if err != nil {
@@ -250,18 +276,28 @@ func (m *Machine) createTaskDisk(ctx context.Context, owner string) error {
 	if _, err = m.r.run(ctx, 40*time.Second, nil, mkfs, "-q", "-F", "-m", "0", "-E", "nodiscard,root_owner="+owner, f.Name()); err != nil {
 		return errors.New("无法创建 AutoTask 专用数据盘")
 	}
-	if err = os.Link(f.Name(), filepath.Join(dir, taskData)); err != nil {
+	if err = os.Link(f.Name(), path); err != nil {
 		return err
 	}
 	if err = os.Remove(f.Name()); err != nil {
 		return err
 	}
-	return syncTaskDir(dir)
+	if err = recordTaskDisk(m.taskDir(), path, d); err != nil {
+		if d.Pool != "" {
+			if _, statErr := os.Lstat(filepath.Join(m.taskDir(), taskReference)); os.IsNotExist(statErr) {
+				_ = os.Remove(path)
+			}
+		}
+		return err
+	}
+	return nil
 }
 
 // The root process receives only the bounded standard executable. It
 // independently checks the pinned digest; it never parses a network archive.
 func (m *Machine) InstallAutoTask(ctx context.Context, version, token string, src io.Reader) (addon.Status, error) {
+	m.appDataMu.RLock()
+	defer m.appDataMu.RUnlock()
 	var empty addon.Status
 	v, err := addon.Select(version)
 	if err != nil {
@@ -282,6 +318,9 @@ func (m *Machine) InstallAutoTask(ctx context.Context, version, token string, sr
 		return empty, errTaskChanged
 	}
 	if before.StorageError {
+		if !before.Data && before.Warning == errNoAppPool.Error() {
+			return empty, errNoAppPool
+		}
 		return empty, errors.New(before.Warning)
 	}
 	if before.Installed && before.Version != "" && before.Version != version {
@@ -388,7 +427,7 @@ func (m *Machine) InstallAutoTask(ctx context.Context, version, token string, sr
 		} else if m.taskUnit(tx, "disable") != nil {
 			failed = true
 		}
-		if before.Running && before.Version != "" && m.taskUnit(tx, "start") != nil {
+		if before.Running && before.Version != "" && m.taskStart(tx) != nil {
 			failed = true
 		}
 		if failed {

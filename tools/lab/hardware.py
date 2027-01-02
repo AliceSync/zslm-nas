@@ -12,6 +12,12 @@ def test(g, require, wait_for):
     spec = dict(name="trial", cpus=1, memory=512, disks=[dict(size=4, image="系统/引导盘")], tablet=True)
     image = g.api("host?op=vms")
     require(image["features"]["libvirt"] and not image.get("vms"), "need fresh lab host with libvirt")
+    g.api("install", dict(vm=spec, path=path), 400)
+    g.api("install", dict(vm=dict(spec, disks=[dict(size=4, pool="local")]), path=path), 400)
+    old = g.inventory()["appStorage"]["token"]
+    g.host("app-storage", action="vm", name="scratch", token=old)
+    g.api("install", dict(vm=dict(spec, allocation=old), path=path), 400)
+    spec["allocation"] = g.inventory()["appStorage"]["token"]
     g.api("install", dict(vm=dict(spec, disks=[dict(size=4, image="../outside")]), path=path), 400)
     require(not g.api("host?op=vms").get("vms"), "unsafe path left guest behind")
     def network():
@@ -67,7 +73,13 @@ def test(g, require, wait_for):
     control("destroy")
     v = wait_for(lambda: current("shut off"), "guest off")
     require(v["disks"][0]["format"] == "raw" and v["revision"] == 1, "defaults")
-    print("OK ISO digest measured internally, live edit rejected")
+    require(v["disks"][0]["pool"] == "scratch", "failed to inherit VM location")
+    bindings = g.api("host?op=inventory&name=bindings")["appStorage"]["bindings"]
+    require(any("trial" in d["id"] and d["pool"] == "scratch" and d["available"] for d in bindings),
+            "missing VM media and disk registration")
+    base = "/srv/zslm-nas/scratch/system/vm/"+v["uuid"]
+    g.sudo('test -f '+base+'/boot.iso; test -f '+base+'/系统/引导盘.raw')
+    print("OK VM policy required, ISO and system disk pinned to scratch, digest measured internally, live edit rejected")
 
     devices = ["vda", "vdb", "vdc"]
     g.create("vmdata", "5", devices)
@@ -82,7 +94,8 @@ def test(g, require, wait_for):
     control("configure", hardware=cfg)
     control("configure", 400, hardware=v)
     changed = current()
-    require(len(changed["disks"]) == 3 and changed["disks"][1]["fsid"] == g.pool("vmdata")["fsid"],
+    require(len(changed["disks"]) == 3 and changed["disks"][2]["pool"] == "scratch"
+            and changed["disks"][1]["fsid"] == g.pool("vmdata")["fsid"],
             "pool not bound")
     xml = g.sudo("virsh dumpxml zslmnas-trial --inactive")
     for token in ["virtio-scsi", "系统/引导盘.raw", "project/office/data 02.qcow2", "系统/归档/临时盘.qcow2",
@@ -94,6 +107,12 @@ def test(g, require, wait_for):
         require("OVMF_CODE_4M.fd" in xml and "_VARS.fd" in xml, "OVMF and NVRAM not in domain")
     control("start")
     wait_for(lambda: current("running"), "start after edits")
+    g.host("unmount", 400, name="vmdata")
+    g.sudo("virsh suspend zslmnas-trial")
+    wait_for(lambda: current("paused"), "paused on data disk")
+    g.host("unmount", 400, name="vmdata")
+    g.sudo("virsh resume zslmnas-trial")
+    wait_for(lambda: current("running"), "resumed on data disk")
     require(network()["ports"] == 1, "guest did not attach to default network")
     change("stop", 400)
     require(network()["active"], "busy guest network went offline")
@@ -107,11 +126,25 @@ def test(g, require, wait_for):
         control("delete-disk", expected, slot=2, revision=v["revision"], token=v["uuid"],
                 confirm="DELETE trial/2")
 
+    # A freshly shut down domain with external autostart is not idle.
+    # A truly stopped domain can go offline, but its images must survive.
     remove_disk(v, 400)
+    g.sudo("virsh autostart zslmnas-trial")
     g.host("unmount", 400, name="vmdata")
+    g.sudo("virsh autostart --disable zslmnas-trial")
+    g.host("unmount", name="vmdata")
+    g.host("delete-plan", 400, name="vmdata")
+    control("start", 400)
+    require(current("shut off"), "offline pool allowed startup")
+    g.host("mount", name="vmdata")
     detached = dict(v, disks=[v["disks"][0], dict(v["disks"][1], detached=True), v["disks"][2]])
     control("configure", hardware=detached)
-    g.host("unmount", 400, name="vmdata")
+    g.host("unmount", name="vmdata")
+    g.host("delete-plan", 400, name="vmdata")
+    control("start", 400)
+    remove_disk(current(), 400)
+    g.host("mount", name="vmdata")
+    print("PASS  running, paused and autostart guests block unmount; attached and detached disks survive offline maintenance")
     require("data 02.qcow2" not in g.sudo("virsh dumpxml zslmnas-trial --inactive"), "detach")
     remove_disk(v, 400)
     control("configure", hardware=dict(current(), disks=v["disks"], iso=True))

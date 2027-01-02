@@ -91,6 +91,7 @@ type Request struct {
 	Driver    string    `json:"driver,omitempty"`
 }
 type Status struct {
+	BootID          string          `json:"bootId,omitempty"`
 	History         []Report        `json:"history,omitempty"`
 	Clock           string          `json:"clock,omitempty"`
 	TrialID         string          `json:"trialId,omitempty"`
@@ -145,7 +146,7 @@ func execute(ctx context.Context, timeout time.Duration, in io.Reader, cmd strin
 	defer cancel()
 	p, _ := ctx.Value(progressKey{}).(*aptProgress)
 	var c *exec.Cmd
-	if cmd == aptGet && p != nil {
+	if (cmd == aptGet || cmd == dpkg) && p != nil {
 		c = exec.Command(cmd, args...)
 	} else {
 		c = exec.CommandContext(ctx, cmd, args...)
@@ -157,7 +158,7 @@ func execute(ctx context.Context, timeout time.Duration, in io.Reader, cmd strin
 	c.Stdout = out
 	c.Stderr = se
 	c.WaitDelay = 3 * time.Second
-	if cmd == aptGet && p != nil {
+	if (cmd == aptGet || cmd == dpkg) && p != nil {
 		return p.run(ctx, c, out, se)
 	}
 	e := c.Run()
@@ -312,6 +313,7 @@ func (m *Engine) systemHealth(ctx context.Context, out Status) (Status, error) {
 	if out.Report, e = m.currentReport(ctx); e != nil {
 		return out, e
 	}
+	out.BootID = bootID()
 	out.TrustedSources = m.trusted()
 	out.Clock = time.Now().Format("Mon 15:04 MST (UTC-07:00)")
 	out.Timer, _ = m.quick(ctx, systemctl, "show", "--property=ActiveState", "--value", timerUnit)

@@ -19,10 +19,13 @@ import (
 	"github.com/AliceSync/zslm-nas/internal/docker"
 	"github.com/AliceSync/zslm-nas/internal/model"
 	"github.com/AliceSync/zslm-nas/internal/secure"
+	"github.com/AliceSync/zslm-nas/internal/shop"
 )
 
 type Demo struct {
-	docker         docker.Demo
+	appDefault     placement
+	docker         map[string]*docker.Demo
+	dockerActive   string
 	swapStatus     SwapStatus
 	ups            *UPSStatus
 	linkDemo       *Interfaces
@@ -59,16 +62,19 @@ func NewDemo(base string) *Demo {
 	}
 	d.disks = append(d.disks, Disk{Name: "nvme0n1", Model: "ZSLM System", Size: 512110190592, Serial: "DEMO-SYS", Sector: 512, Mounts: []string{"/", "/boot"}, Bus: "nvme", Device: "259:0", Blocked: "系统盘"})
 	d.arrays = []Array{{Device: "md0", UUID: newID(), Level: "raid1", State: "clean", Disks: []string{"sda", "sdb"}, Size: 4000000000000, Sync: "idle"}}
-	d.volumes = []Volume{{Name: "ocean", Level: "1", Disks: append([]Disk(nil), d.disks[:2]...), UUID: d.arrays[0].UUID, Stage: "ready", Mounted: true, Created: time.Now().Add(-36 * time.Hour)}}
+	d.volumes = []Volume{{Name: "ocean", DisplayName: "海洋存储", Level: "1", Disks: append([]Disk(nil), d.disks[:2]...), UUID: d.arrays[0].UUID, Stage: "ready", Mounted: true, Created: time.Now().Add(-36 * time.Hour)}}
 	other := Disk{Name: "sdg", Size: 512110190592, Model: "ZSLM Data", Serial: "DEMO-PEARL", Device: "8:96", Sequence: "8", Sector: 512, Blocked: "已加入存储池", FSType: "ext4", Bus: "sata", Mounts: []string{"/srv/zslm-nas/pearl"}}
 	d.disks = append(d.disks, other)
 	d.volumes = append(d.volumes, Volume{Name: "pearl", Level: "single", Disks: []Disk{other}, Stage: "ready", Mounted: true, Active: true, FSID: newID(), Created: time.Now().Add(-20 * time.Hour)})
 	for _, n := range services {
 		d.units = append(d.units, Service{Name: n, Description: "演示服务", Active: "active", Enabled: "enabled", Load: "loaded"})
 	}
+	d.dockerActive = "ocean"
+	d.docker = map[string]*docker.Demo{"ocean": {}}
+	d.appDefault.Default = shop.Location{Pool: "ocean", Registration: d.volumes[0].RegistrationID()}
 	d.units[2].Active = "inactive"
 	d.units[2].Enabled = "disabled"
-	guest, _, _ := (VM{Engine: "qemu", State: "shut off"}).configure(VM{Name: "debian-lab", CPUs: 2, Memory: 2048, Disks: []VMDisk{{Size: 32}}, Tablet: true}, true)
+	guest, _, _ := (VM{Engine: "qemu", State: "shut off"}).configure(VM{Name: "debian-lab", CPUs: 2, Memory: 2048, Disks: []VMDisk{{Size: 32, Pool: "ocean"}}, Tablet: true}, true)
 	d.customNets = map[string]VMNetwork{}
 	d.vmNet = VMNetwork{Name: "default", Mode: "nat", Gateway: "192.168.122.1", Start: "192.168.122.2", End: "192.168.122.254", UUID: newID(), Bridge: "virbr0", Subnet: "192.168.122.0/24", Token: newID()}
 	d.vms = []VM{guest}
@@ -80,12 +86,15 @@ func (d *Demo) Do(ctx context.Context, r Request) (Reply, error) {
 	defer d.mu.Unlock()
 	if slices.Contains([]string{"unmount", "unmount-check", "reclaim", "reclaim-plan", "delete", "delete-plan", "destroy", "destroy-plan"}, r.Op) {
 		for _, v := range d.vms {
+			if (r.Op == "unmount" || r.Op == "unmount-check") && v.State == "shut off" {
+				continue
+			}
 			if e := guestUses(v, r.Name); e != nil {
 				return Reply{}, e
 			}
 		}
 	}
-	f := &Features{Single: true, ZFS: true, ZFSTools: true, ZFSModule: true, RAID: true, SMART: true, Libvirt: true, UEFI: true}
+	f := &Features{XFS: true, Passt: true, DHCP: true, Single: true, ZFS: true, ZFSTools: true, ZFSModule: true, RAID: true, SMART: true, Libvirt: true, UEFI: true}
 	switch r.Op {
 	case "exports":
 		if !model.NativeShare(r.Name) {
@@ -158,6 +167,22 @@ func (d *Demo) Do(ctx context.Context, r Request) (Reply, error) {
 		report := d.health
 		reply.Health = &report
 		reply.Space = demoSpace()
+		placement := appChoice(d.appDefault, d.volumes)
+		for _, v := range d.volumes {
+			if d.docker[v.Name] != nil {
+				name := "Docker · 已停用"
+				if d.dockerActive == v.Name {
+					name = "Docker · 当前库"
+				}
+				placement.Bindings = append(placement.Bindings, AppBinding{ID: name, Pool: v.Name, Directory: "system/docker", Available: v.Mounted})
+			}
+		}
+		if r.Name == "bindings" {
+			for _, v := range d.vms {
+				placement.addVM(v, d.volumes, true)
+			}
+		}
+		reply.AppStorage = &placement
 		if err != nil {
 			return Reply{}, err
 		}
@@ -208,6 +233,18 @@ func (d *Demo) Do(ctx context.Context, r Request) (Reply, error) {
 			return Reply{}, errPlan
 		}
 		return reply, nil
+	case "app-storage":
+		choice, e := chooseLocation(d.appDefault, d.volumes, r)
+		if e == nil {
+			d.appDefault = choice
+		}
+		return Reply{}, e
+	case "pool-label":
+		i, e := checkPoolLabel(d.volumes, r)
+		if e == nil {
+			d.volumes[i].DisplayName = r.DisplayName
+		}
+		return Reply{}, e
 	case "plan":
 		for _, v := range d.volumes {
 			if v.Name == r.Name {
@@ -215,10 +252,16 @@ func (d *Demo) Do(ctx context.Context, r Request) (Reply, error) {
 			}
 		}
 		p, e := d.plans.preview(r, d.disks, time.Now())
+		if e == nil {
+			e = distinctPoolLabel(d.volumes, p.Name, p.DisplayName, false)
+		}
 		return Reply{Plan: &p}, e
 	case "commit":
 		p, e := d.plans.consume(r, d.disks, time.Now())
 		if e != nil {
+			return Reply{}, e
+		}
+		if e = distinctPoolLabel(d.volumes, p.Name, p.DisplayName, false); e != nil {
 			return Reply{}, e
 		}
 		if e = os.Mkdir(filepath.Join(d.base, p.Name), 0700); e != nil {
@@ -241,7 +284,7 @@ func (d *Demo) Do(ctx context.Context, r Request) (Reply, error) {
 				}
 			}
 		}
-		vol := Volume{Name: p.Name, Level: p.Level, Stage: "ready", Disks: p.Disks, Mounted: true, UUID: a.UUID, FSID: newID(), Created: time.Now()}
+		vol := Volume{Filesystem: p.Filesystem, Name: p.Name, DisplayName: p.DisplayName, Level: p.Level, Stage: "ready", Disks: p.Disks, Mounted: true, UUID: a.UUID, FSID: newID(), Created: time.Now()}
 		if p.Level == "single" || isZFS(p.Level) {
 			if p.Level == "single" {
 				vol.UUID = ""
@@ -250,7 +293,7 @@ func (d *Demo) Do(ctx context.Context, r Request) (Reply, error) {
 			}
 			for i, disk := range d.disks {
 				if slices.Contains(a.Disks, disk.Name) {
-					d.disks[i].FSType = "ext4"
+					d.disks[i].FSType = p.Filesystem
 					if isZFS(p.Level) {
 						d.disks[i].FSType = "zfs_member"
 					}
@@ -401,9 +444,22 @@ func (d *Demo) Do(ctx context.Context, r Request) (Reply, error) {
 				names = append(names, v.Name)
 			}
 		}
-		st, e := d.docker.Do(r.Action, r.Token, opts, names)
-		space := demoSpace()
-		return Reply{Docker: &st, Space: space}, e
+		st, e := d.demoDocker(r, opts, names)
+		var space *appliance.SystemSpace
+		if st.Storage != nil && st.Storage.Ready {
+			total, percent := int64(4000787030016), int64(42)
+			if st.Storage.Pool == "pearl" {
+				total, percent = 512110190592, 17
+			}
+			if st.Storage.Pool == "ocean" || st.Storage.Pool == "pearl" {
+				used := total * percent / 100
+				space = &appliance.SystemSpace{Total: total, Used: used, Free: total - used, Reserved: 1 << 30, Available: total - used - 1<<30}
+			}
+		}
+		if st.Storage != nil {
+			st.Storage.Space = space
+		}
+		return Reply{Docker: &st}, e
 	case "swap":
 		return d.swap(r)
 	case "firewall":
@@ -497,6 +553,61 @@ func (d *Demo) Do(ctx context.Context, r Request) (Reply, error) {
 	}
 	return Reply{}, errors.New("演示模式不支持此操作")
 }
+func (d *Demo) demoDocker(r Request, opts docker.Request, names []string) (docker.Status, error) {
+	loc := d.appDefault.target(scopeDocker)
+	state := func() docker.Storage {
+		s := docker.Storage{Pool: d.dockerActive, Target: loc.Pool, Ready: d.dockerActive != "" && slices.Contains(names, d.dockerActive), Driver: "overlay2"}
+		for k := range d.docker {
+			s.Libraries = append(s.Libraries, k)
+		}
+		slices.Sort(s.Libraries)
+		s.Token = secure.Digest(appChoice(d.appDefault, d.volumes).Token + "/" + s.Pool + "/" + fmt.Sprint(s.Libraries))
+		return s
+	}
+	s := state()
+	if slices.Contains([]string{"library-on", "library-off", "library-release"}, r.Action) {
+		if r.Token != s.Token {
+			return docker.Status{}, docker.ErrChanged
+		}
+		if r.Action == "library-on" {
+			if r.Name != s.Target || s.Pool != "" || !locationReady(loc, d.volumes) {
+				return docker.Status{}, errAppLocation
+			}
+			if d.docker[loc.Pool] == nil {
+				d.docker[loc.Pool] = docker.NewEmptyDemo()
+			}
+			d.dockerActive = loc.Pool
+		} else {
+			if s.Pool == "" || r.Name != s.Pool {
+				return docker.Status{}, docker.ErrChanged
+			}
+			view, _ := d.docker[s.Pool].Do("", "", docker.Request{}, names)
+			for _, c := range view.Containers {
+				if c.State == "running" || c.State == "paused" {
+					return docker.Status{}, errDockerBusy
+				}
+			}
+			if r.Action == "library-release" {
+				if r.Confirm != "RELEASE "+s.Pool || len(view.Volumes)+len(view.Containers)+len(view.Images) > 0 {
+					return docker.Status{}, errDockerBusy
+				}
+				delete(d.docker, s.Pool)
+			}
+			d.dockerActive = ""
+		}
+		s = state()
+		r.Action = ""
+	}
+	if !s.Ready {
+		if r.Action != "" {
+			return docker.Status{}, errAppLocation
+		}
+		return docker.Status{Installed: true, Fetch: true, Storage: &s, Pools: names}, nil
+	}
+	st, e := d.docker[s.Pool].Do(r.Action, r.Token, opts, names)
+	st.Storage = &s
+	return st, e
+}
 func (d *Demo) demoStorage(v VM) error {
 	if v.Network {
 		list := d.demoNetworks()
@@ -515,7 +626,7 @@ func (d *Demo) demoStorage(v VM) error {
 		}
 	}
 	for _, disk := range v.Disks {
-		if disk.Pool != "local" && !slices.ContainsFunc(d.volumes, func(p Volume) bool { return p.Mounted && p.Name == disk.Pool }) {
+		if !slices.ContainsFunc(d.volumes, func(p Volume) bool { return p.Mounted && p.Name == disk.Pool }) {
 			return errors.New("目标池未挂载")
 		}
 	}

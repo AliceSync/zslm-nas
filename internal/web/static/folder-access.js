@@ -1,3 +1,4 @@
+import {mountList} from './pages.js'
 import {$,api,esc,tool,action,icon,pathURL,select,check,hint,empty,notice,attempt,loading,badge} from './core.js'
 
 const bits={1:'浏览',2:'读取',4:'新建',8:'修改',16:'删除'}
@@ -5,17 +6,19 @@ export const modes=n=>Object.entries(bits).filter(([bit])=>n&Number(bit)).map(x=
 const label=s=>s==='*'?'所有用户':s.replace(/^user:/,'用户 · ').replace(/^group:/,'组 · ')
 const human=u=>u.name+(u.disabled?'（已停用）':u.role==='admin'?'（管理员的个人视图）':'')
 const ruleBits=r=>`<div class="access-flags">${r.allow?badge('允许 '+modes(r.allow),'green'):''}${r.deny?badge('拒绝 '+modes(r.deny),'red'):''}</div>`
-function rules(list,direct=false){
- if(!list.length)return empty(direct?'未单独授权':'没有继承的规则','shield')
- return `<div class="access-rules">${list.map((r,i)=>`<article class="access-row" data-entry="${i}">
+function rules(list){
+ if(!list.length)return empty('没有继承的规则','shield')
+ return '<div class="access-rules inherited"></div>'
+}
+const entryRow=(r,i,direct=true)=>`<article class="access-row" data-entry="${i}">
    <div class="stack-info grow"><strong>${esc(label(r.subject))}</strong>
    <small class="selectable">${direct?(r.selfOnly?'允许仅限本级，拒绝向下生效':'本级和下级'):esc(r.path)}</small>
    ${ruleBits(r)}</div>
-   ${direct?`<div class="toolbar">${tool('edit','修改','edit-entry')}${tool('trash','移除','remove-entry')}</div>`:''}</article>`).join('')}</div>`
-}
+   ${direct?`<div class="toolbar">${tool('edit','修改','edit-entry')}${tool('trash','移除','remove-entry')}</div>`:''}</article>`
 async function editRule(w,data,list,old){
  const candidates=['*',...data.groups.map(g=>'group:'+g),...data.users.map(u=>'user:'+u.name)]
- const choices=Object.fromEntries(candidates.filter(name=>!list.some(r=>r.subject===name)).map(v=>[v,label(v)]))
+ const used=new Set(list.map(r=>r.subject))
+ const choices=Object.fromEntries(candidates.filter(name=>!used.has(name)).map(v=>[v,label(v)]))
  if(!old&&!Object.keys(choices).length){notice('已为全部对象设置了本级权限');return}
  const subject=old?`<strong>${esc(label(old.subject))}</strong>`:select('授权对象','subject',choices,Object.keys(choices).find(k=>k!=='*'))
  const body=subject+
@@ -60,6 +63,7 @@ export async function folderAccess(w,item){
  const data=await api('folder-access?path='+pathURL(item.path))
  if(w.closed)return
  if(item.etag!==data.etag){notice('目录已变化，请刷新后再设置权限',true);return}
+ const searchState={}
  const direct=data.rules.map(({path,...r})=>r)
  const policy={...data.policy}
  let tab='rules',user=data.user,generation=0,dirty=false
@@ -86,6 +90,8 @@ export async function folderAccess(w,item){
     target.innerHTML=tab==='preview'?decision(d):
       `<small>当前归属 · ${esc(d.folder.owner||'系统管理')}${d.folder.ownerPath?'　来源 · '+esc(d.folder.ownerPath):''}</small>
        <strong>生效的上级规则</strong>${rules(d.inherited)}`
+    const items=tab==='preview'?d.decision.matches:d.inherited
+    if(items?.length)mountList($('.access-rules.inherited',target),{items,search:r=>label(r.subject)+' '+r.path,size:8,label:'搜索路径或授权对象',render:(r,i)=>entryRow(r,i,false)})
    }catch(e){if(ticket===generation&&target.isConnected)target.innerHTML=hint(e.message,'warning')}
   }
   function draw(){
@@ -94,7 +100,10 @@ export async function folderAccess(w,item){
    if(tab==='rules'){
     panel.innerHTML=`<div class="space-between wrap"><div class="stack-info"><strong>本级规则 · ${direct.length}</strong>
       <small>允许项叠加，拒绝优先。用户组的权限对全组成员生效。</small></div>
-      ${action('添加规则','add-entry','plus','primary compact')}</div>${rules(direct,true)}`
+      ${action('添加规则','add-entry','plus','primary compact')}</div><div class="access-rules"></div>`
+    const target=$('.access-rules',panel)
+    if(!direct.length)target.innerHTML=empty('未单独授权','shield')
+    else mountList(target,{items:direct,search:r=>label(r.subject),size:8,label:'搜索授权对象',state:searchState,render:entryRow})
     return
    }
    if(tab==='inherit'){
@@ -128,7 +137,7 @@ export async function folderAccess(w,item){
    const entry=await editRule(w,data,direct,act==='edit-entry'?direct[i]:null)
    if(entry&&form.isConnected){
     if(act==='edit-entry')direct[i]=entry
-    else direct.push(entry)
+    else {direct.push(entry);searchState.query='';searchState.start=Math.floor((direct.length-1)/8)*8}
     mark();draw()
    }
   })

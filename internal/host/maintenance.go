@@ -57,7 +57,7 @@ func (m *Machine) maintenanceFor(v Volume, inv Reply) Maintenance {
 		return disabled("RAID 0 没有冗余，无法检查或修复副本。任意一盘故障都会影响全池。")
 	}
 	if v.Level == "single" {
-		return disabled("单盘 ext4 没有冗余校验。文件系统检查须卸载后离线进行。")
+		return disabled("单盘没有冗余校验。文件系统检查须卸载后离线进行。")
 	}
 	if !volumeName.MatchString(v.Name) || v.Name == "local" || v.UUID == "" || !v.Mounted || v.Stage != "ready" || v.IdentityIssue != "" || v.Protection != "" {
 		return disabled("请先核验并挂载，等待初始同步完成。")
@@ -152,12 +152,15 @@ func (m *Machine) poolMaintenance(ctx context.Context, req Request) (Reply, erro
 		return Reply{}, err
 	}
 	source := "/dev/" + a.Device
-	if fsid, err := m.ext4ID(ctx, source); err != nil || fsid != v.FSID {
+	if fsid, err := m.filesystemID(ctx, source, v.format()); err != nil || fsid != v.FSID {
 		return Reply{}, errFSID
 	}
-	if !mountSource(dir, "ext4", source, false) || !generationUnchanged(members) {
+	if !mountSource(dir, v.format(), source, false) || !generationUnchanged(members) {
 		return Reply{}, errIdentity
 	}
+	return m.submitMDCheck(req, v, a, members)
+}
+func (m *Machine) submitMDCheck(req Request, v Volume, a Array, members []Disk) (Reply, error) {
 	// Pin the sysfs directory and recheck values there. Only literal actions may
 	// cross this boundary. No device path or array index comes from the request.
 	root, err := os.OpenRoot(filepath.Join("/sys/block", a.Device, "md"))

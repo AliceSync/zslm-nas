@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/AliceSync/zslm-nas/internal/model"
+	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
 // Pages follow the filesystem's native order. The cursor is made from a
@@ -49,6 +50,16 @@ func (fs *FS) List(who, p string) ([]Entry, error) {
 }
 
 func (fs *FS) Page(ctx context.Context, who, p, cursor string, limit int) (Page, error) {
+	return fs.PickPage(ctx, who, p, cursor, limit, "", "")
+}
+
+// PickPage scans only entries visible to who. A sparse filter may return an
+// empty batch and a continuation. An anchor is scoped to the chosen filter.
+func (fs *FS) PickPage(ctx context.Context, who, p, cursor string, limit int, kind, query string) (Page, error) {
+	if kind != "" && kind != "dir" && kind != "iso" && kind != "any" || len(query) > 255 || strings.ContainsAny(query, "/\x00") {
+		return Page{}, ErrPath
+	}
+	word := strings.ToLower(strings.TrimSpace(query))
 	if limit < 1 || limit > 1000 {
 		return Page{}, ErrLimit
 	}
@@ -58,6 +69,10 @@ func (fs *FS) Page(ctx context.Context, who, p, cursor string, limit int) (Page,
 	}
 	if !start.Dir {
 		return Page{}, ErrPath
+	}
+	tagKey := start.ETag
+	if word != "" || kind != "" {
+		tagKey = secure.Digest(tagKey + "\x00" + kind + "\x00" + word)
 	}
 	var anchor string
 	if cursor != "" {
@@ -72,20 +87,25 @@ func (fs *FS) Page(ctx context.Context, who, p, cursor string, limit int) (Page,
 		if !ok || name == "" || strings.ContainsAny(name, "/\x00") {
 			return Page{}, ErrPath
 		}
-		if tag != start.ETag {
+		if tag != tagKey {
 			return Page{}, ErrChanged
 		}
 		anchor = name
 	}
 	page := Page{Current: start, Items: make([]Entry, 0, limit)}
 	filled := errors.New("page full")
+	scanned, last := 0, ""
 	err = fs.scan(ctx, who, start, anchor, func(item Entry) error {
-		if len(page.Items) >= limit {
-			last := page.Items[len(page.Items)-1].Name
-			page.Next = base64.RawURLEncoding.EncodeToString([]byte(start.ETag + "\x00" + last))
+		match := (item.Dir || kind == "" || kind == "any" || kind == "iso" && strings.HasSuffix(strings.ToLower(item.Name), ".iso")) && (word == "" || strings.Contains(strings.ToLower(item.Name), word))
+		if scanned >= 4096 || match && len(page.Items) >= limit {
+			page.Next = base64.RawURLEncoding.EncodeToString([]byte(tagKey + "\x00" + last))
 			return filled
 		}
-		page.Items = append(page.Items, item)
+		scanned++
+		last = item.Name
+		if match {
+			page.Items = append(page.Items, item)
+		}
 		return nil
 	})
 	if err != nil && err != filled {

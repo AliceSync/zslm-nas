@@ -170,16 +170,18 @@ func (s *Server) taskView(v *addOnView, a session) {
 }
 
 type componentInput struct {
-	Version  string          `json:"version"`
-	Action   string          `json:"action"`
-	Token    string          `json:"token"`
-	Revision uint64          `json:"revision"`
-	Grant    *model.Instance `json:"grant"`
-	Folder   string          `json:"folder"`
-	Cursor   string          `json:"cursor"`
-	File     string          `json:"file"`
-	Task     string          `json:"task"`
-	Accept   bool            `json:"accept"`
+	Version     string          `json:"version"`
+	Action      string          `json:"action"`
+	Token       string          `json:"token"`
+	Revision    uint64          `json:"revision"`
+	Grant       *model.Instance `json:"grant"`
+	Folder      string          `json:"folder"`
+	Cursor      string          `json:"cursor"`
+	Query       string          `json:"query"`
+	FoldersOnly bool            `json:"foldersOnly"`
+	File        string          `json:"file"`
+	Task        string          `json:"task"`
+	Accept      bool            `json:"accept"`
 }
 type taskChoice struct {
 	ID   string `json:"id"`
@@ -268,7 +270,11 @@ func (s *Server) componentAction(r *http.Request, a session, in componentInput) 
 	}
 	defer leave()
 	if in.Action == "browse" {
-		return s.files.Page(ctx, g.Principal(), in.Folder, in.Cursor, 100)
+		kind := "any"
+		if in.FoldersOnly {
+			kind = "dir"
+		}
+		return s.files.PickPage(ctx, g.Principal(), in.Folder, in.Cursor, 100, kind, in.Query)
 	}
 	name := in.Folder + "/" + in.File
 	if !in.Accept || !model.Clean(name) || path.Base(name) != in.File || !strings.HasSuffix(strings.ToLower(in.File), ".json") {

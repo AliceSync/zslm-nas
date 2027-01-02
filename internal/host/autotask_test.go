@@ -27,7 +27,7 @@ func TestAutoTaskAgentRejectsUnapprovedInput(t *testing.T) {
 	if _, e := m.InstallAutoTask(ctx, version, strings.Repeat("d", 64), bytes.NewBuffer(nil)); !errors.Is(e, errTaskChanged) {
 		t.Fatal(e)
 	}
-	if _, e := m.InstallAutoTask(ctx, version, st.Token, bytes.NewBufferString("not an executable")); !errors.Is(e, addon.ErrDigest) {
+	if _, e := m.InstallAutoTask(ctx, version, st.Token, bytes.NewBufferString("not an executable")); !errors.Is(e, errNoAppPool) {
 		t.Fatal(e)
 	}
 	if _, e := os.Lstat(m.taskDir()); !os.IsNotExist(e) {
@@ -91,6 +91,7 @@ func TestAutoTaskStorageAndUninstall(t *testing.T) {
 
 func TestManualPowerWaitsForDetachedInstall(t *testing.T) {
 	m := NewMachine(0, 0)
+	m.db = t.TempDir()
 	m.r = &recorder{}
 	m.addonMu.Lock()
 	defer m.addonMu.Unlock()
@@ -107,6 +108,7 @@ func TestManualPowerWaitsForDetachedInstall(t *testing.T) {
 
 func TestPowerCanCheckDuringReadOnlyDiscovery(t *testing.T) {
 	m := NewMachine(0, 0)
+	m.db = t.TempDir()
 	// This fixture always reports a running VM. It must never reach power dispatch.
 	check := &recorder{data: "active-test-guest\n"}
 	m.r = check

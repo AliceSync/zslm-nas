@@ -72,6 +72,31 @@ if [ -f /etc/zslm-nas/appliance ]; then
         [ ! -L "$path" ] && [ -f "$path" ] && [ "$(stat -c '%u:%g:%a' "$path")" = 0:0:644 ] &&
             skip_on_appliance | cmp -s - "$path" || fail "check ZFS policy $path"
     done
+    # All Docker writes, including containerd and pull staging, require
+    # the verified binds. Installing packages never starts an empty local
+    # library. Debian docker.io reads DOCKER_OPTS from its environment.
+    docker_policy() {
+        printf '%s\n' '[Unit]' 'ConditionPathExists=/run/zslm-nas-docker/ready' \
+           'ConditionPathIsMountPoint=/var/lib/docker' 'ConditionPathIsMountPoint=/var/lib/containerd' \
+           'ConditionPathIsMountPoint=/var/cache/zslm-nas-pull'
+        if [ "$1" = docker.service ]; then
+            printf '%s\n' '[Service]' 'EnvironmentFile=/run/zslm-nas-docker/ready'
+        elif [ "$1" = docker.socket ]; then
+            # Library shutdown stops both the engine and its listener. Let
+            # systemd retire its own socket, never unlink a foreign one.
+            printf '%s\n' '[Socket]' 'RemoveOnStop=yes'
+        fi
+    }
+    for unit in docker.service docker.socket containerd.service; do
+        folder=/etc/systemd/system/$unit.d
+        path=$folder/90-zslm-nas.conf
+        need_dir "$folder" 755 root
+        if [ ! -e "$path" ] && [ ! -L "$path" ]; then
+            (umask 022; set -C; docker_policy "$unit" >"$path")
+        fi
+        [ ! -L "$path" ] && [ -f "$path" ] && [ "$(stat -c '%u:%g:%a' "$path")" = 0:0:644 ] &&
+            docker_policy "$unit" | cmp -s - "$path" || fail "check Docker policy $path"
+    done
     # Only NAS-scoped, explicitly enabled listeners may accept clients.
     # Package postinst and future boots must skip the distribution defaults.
     # The NAS NFSv4 server does not require an RPC port mapper.

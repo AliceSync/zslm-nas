@@ -15,6 +15,14 @@ import (
 func forgetPool(d *model.State, name string) {
 	delete(d.PoolUsers, name)
 	delete(d.PoolIDs, name)
+	for key, plan := range d.Tools {
+		if plan.Storage.Pool == name {
+			delete(d.Tools, key)
+		}
+	}
+	for _, u := range d.Users {
+		delete(u.PoolQuotas, name)
+	}
 	if d.HomePool == name {
 		d.HomePool = ""
 	}

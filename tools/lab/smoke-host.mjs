@@ -288,7 +288,7 @@ async function nestedVM({js,send,shot,click,show,until,session}) {
     const error = await js('return document.querySelector("dialog[open] .form-error")?.innerText')
     if (error) throw Error(error)
   }
-  await fill({name:'labguest',path:'/scratch/lab.iso',cpus:1,memory:512,disk:4,format0:'raw',net:'none'})
+  await fill({name:'labguest',path:'/scratch/lab.iso',cpus:1,memory:512,disk:4,pool0:'scratch',format0:'raw',net:'none'})
   await completed()
   await show('.app-vm [data-act=console]')
   const running = (await inventory()).vms
@@ -430,17 +430,15 @@ async function verify(reboot) {
       await click('dialog[open] input[value=vda]')
       await js('document.querySelector("dialog[open] input[name=name]").value="scratch"')
       await click('dialog[open] button[type=submit]')
-      await show('dialog[open] [name=confirm]')
-      const phrase = await js('return document.querySelector("dialog[open] .mono").innerText')
-      assert.match(phrase,/^ERASE scratch [0-9A-F]{6}$/)
+      await show('dialog[open] [name=password]')
+      assert(!await js('return !!document.querySelector("dialog[open] [name=confirm]")'))
       assert.deepEqual(await certificate(port),identity)
       assert.equal(monitor('status'),'running')
       blank()
       await js(`const f=document.querySelector("dialog[open] form")
-        f.elements.confirm.value=arguments[0]
-        f.elements.password.value=arguments[1]
+        f.elements.password.value=arguments[0]
         f.elements.accept.checked=true
-        f.requestSubmit()`,phrase,web)
+        f.requestSubmit()`,web)
       await show('.app-storage [data-pool=scratch]')
       await click('.app-storage [data-act=prepareZFS]')
       await show('dialog[open] [name=names]')
@@ -448,7 +446,7 @@ async function verify(reboot) {
         'linux-headers-amd64 zfs-dkms zfsutils-linux')
       await click('dialog[open] footer [data-act=close]')
       await until('return !document.querySelector("dialog[open]")')
-      await click('.app-system [data-act=closeWin]')
+      assert(await js('return !document.querySelector(".app-system")'))
       await click('.app-storage [data-act=closeWin]')
       console.log('OK OpenZFS setup from storage, three package names and cancellation without installation')
       return nestedVM({js,send,shot,click,show,until,session})
@@ -479,9 +477,8 @@ async function verify(reboot) {
       console.log('OK disk-first layout choices on two '+dataSize+' GiB blank drives')
       await js('document.querySelector("dialog[open] [name=name]").value="testmd"')
       await click('dialog[open] button[type=submit]')
-      await show('dialog[open] [name=confirm]')
-      const phrase = await js('return document.querySelector("dialog[open] .mono").innerText')
-      assert.match(phrase,/^ERASE testmd [0-9A-F]{6}$/)
+      await show('dialog[open] [name=password]')
+      assert(!await js('return !!document.querySelector("dialog[open] [name=confirm]")'))
       const txt = await js('return document.querySelector("dialog[open]").innerText')
       assert(txt.includes('ZSLMNAS-DATA-1') && txt.includes('ZSLMNAS-DATA-2') &&
         !txt.includes('ZSLMNAS-QEMU') && txt.includes('RAID 1'))
@@ -489,10 +486,9 @@ async function verify(reboot) {
       assert.equal(monitor('status'),'running')
       blank()
       await js(`const f=document.querySelector("dialog[open] form")
-        f.elements.confirm.value=arguments[0]
-        f.elements.password.value=arguments[1]
+        f.elements.password.value=arguments[0]
         f.elements.accept.checked=true
-        f.requestSubmit()`,phrase,web)
+        f.requestSubmit()`,web)
       await until('return !!document.querySelector(".app-storage [data-pool=testmd]")',240)
       console.log('OK RAID 1 created through the guest UI, waiting for synchronization')
     }

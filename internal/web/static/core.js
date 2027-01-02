@@ -38,9 +38,29 @@ export const admin=()=>state.me.role==='admin'
 export const demo=()=>!!state.me.demo
 export const roleName=role=>({admin:'管理员',member:'用户'}[role]||role)
 export const needsPass=()=>!(demo()&&state.me.user==='alice')
-export const humanPath=p=>p==='/'?'我的文件':p==='/ocean'&&demo()?'海洋存储':p.split('/').pop()
+export const poolName=id=>{
+ const names=state.overview?.poolNames
+ return names&&Object.hasOwn(names,id)?names[id]:id
+}
+export const poolTitle=id=>poolName(id)===id?id:poolName(id)+' · '+id
+// A missing or unavailable default must never select the first unrelated pool.
+export function appLocations(settings,names,scope=''){
+ const pools=Object.fromEntries(names.map(n=>[n,poolTitle(n)]))
+ const selected=settings?.overrides?.[scope]||settings,wanted=selected?.pool
+ if(!selected?.available||!wanted||!Object.hasOwn(pools,wanted))return {'':wanted?'默认位置不可用，请手动选择':'请选择存储池',...pools}
+ return {[wanted]:pools[wanted]+(selected===settings?'（全局）':'（专属）'),...Object.fromEntries(Object.entries(pools).filter(([k])=>k!==wanted))}
+}
+export const humanPath=p=>p==='/'?'我的文件':p.lastIndexOf('/')===0?poolName(p.slice(1)):p.split('/').pop()
 export const paths=()=>state.overview?.volumes||[]
 export const defaultDir=()=>paths().find(v=>v.name==='ocean')?.path||paths()[0]?.path||'/'
+export function aboutHeader(){
+ const b=state.me.build
+ return `<div class="about"><img src="/logo.svg" alt=""><h2>${esc(state.me.systemName)}</h2>
+  <p>作死Nas · v${esc(state.me.version)} · MIT License</p>
+  <p class="selectable">构建 ${esc(b?.id||'local')}</p>
+  <p>非盈利组织作死联萌 · <a href="https://zslm.org/" target="_blank" rel="noopener noreferrer">zslm.org ↗</a></p>
+  <p><a href="https://github.com/AliceSync/zslm-nas" target="_blank" rel="noopener noreferrer">github.com/AliceSync/zslm-nas ↗</a></p></div>`
+}
 export const roleLabels={admin:'管理员',member:'用户'}
 
 let background=new AbortController()
@@ -124,8 +144,29 @@ export function field(label,name,value='',type='text',extra=''){
   return `<label class="field"><span>${esc(label)}</span><input name="${name}" type="${type}" value="${esc(value)}" ${auto} ${extra}></label>`
 }
 export function select(label,name,choices,selected='',extra=''){
-  return `<label class="field"><span>${esc(label)}</span><select name="${name}" ${extra}>${Object.entries(choices).map(([k,v])=>`<option value="${esc(k)}" ${selected===k?'selected':''}>${esc(v)}</option>`).join('')}</select></label>`
+  const entries=Object.entries(choices)
+  const field=`<label class="field"><span>${esc(label)}</span><select name="${name}" ${extra}>${entries.map(([k,v])=>`<option value="${esc(k)}" ${selected===k?'selected':''}>${esc(v)}</option>`).join('')}</select></label>`
+  if(entries.length<=16)return field
+  return `<div class="filter-select"><div class="line"><input type="search" data-filter-select autocomplete="off" maxlength="255" placeholder="筛选${esc(label)}" aria-label="筛选${esc(label)}"><small aria-live="polite">${entries.length} 项</small></div>${field}</div>`
 }
+// Filtering a list must never select a different user, path or storage pool.
+function filterChoices(e){
+ const input=e.target
+ if(!input.matches?.('[data-filter-select]'))return
+ e.stopPropagation()
+ if(e.isComposing)return
+ if(e.type==='keydown'){if(e.key==='Enter')e.preventDefault();return}
+ const field=input.closest('.filter-select'),select=$('select',field)
+ const word=input.value.trim().toLowerCase()
+ let count=0
+ for(const option of select.options){
+  const match=!word||(option.label+' '+option.value).toLowerCase().includes(word)
+  option.hidden=!match
+  if(match)count++
+ }
+ $('small',field).textContent=word?`匹配 ${count} 项 · 请从下方选择`:`${count} 项`
+}
+for(const type of ['keydown','input','change','compositionend'])document.addEventListener(type,filterChoices,true)
 export const check=(text,name,on=false,value='yes',extra='')=>`<label class="check"><input type="checkbox" name="${name}" value="${esc(value)}" ${on?'checked':''} ${extra}>${esc(text)}</label>`
 export const passField=()=>needsPass()?`<input hidden type="text" autocomplete="username" value="${esc(state.me.user)}"><label class="field"><span>确认当前账户密码</span><input type="password" name="password" autocomplete="current-password" required maxlength="256"></label>`:''
 export const strongField=(label='设置密码')=>field(label,'newPassword','','password','required minlength="8" maxlength="256" placeholder="至少 8 个字符"')

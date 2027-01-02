@@ -177,8 +177,13 @@ case "$bus" in
     nvme) osdev=nvme ;;
     *) fail 'unknown VM disk type';;
 esac
+# A recovery lab may leave one existing disposable drive disconnected on
+# cold boot. Keep its image untouched so the original member can be examined.
+missing=${ZSLMNAS_VM_MISSING:-0}
+[[ $missing == 0 || ( $mode == boot && $missing =~ ^([1-9]|10)$ && $missing -le $count ) ]] || fail 'invalid missing test disk'
 for ((i=1;i<=count;i++)); do
     regular "data$i.img" || fail 'invalid data disk'
+    if [[ $i == "$missing" ]]; then continue; fi
     device=virtio-blk-pci
     if [[ $data_bus == sata ]]; then device="ide-hd,bus=ide.$((i+1)),rotation_rate=7200"; fi
     args+=(-drive "if=none,id=d$i,file=data$i.img,format=raw,discard=unmap"

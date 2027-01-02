@@ -182,7 +182,7 @@ func TestInventorySafety(t *testing.T) {
 func TestDomainAndISO(t *testing.T) {
 	data := make([]byte, 65536)
 	copy(data[32769:], "CD001")
-	v := VM{Name: "lab", CPUs: 2, Memory: 2048, Disks: []VMDisk{{Slot: 1, Size: 20, Bus: "virtio", Pool: "local", Format: "raw", Cache: "none"}}, NIC: "virtio", Video: "vga", CPUModel: "default", Engine: "qemu", SHA256: secure.Digest(string(data)), UUID: newID()}
+	v := VM{Name: "lab", CPUs: 2, Memory: 2048, Disks: []VMDisk{{Slot: 1, Size: 20, Bus: "virtio", Pool: "lake", Format: "raw", Cache: "none"}}, NIC: "virtio", Video: "vga", CPUModel: "default", Engine: "qemu", SHA256: secure.Digest(string(data)), UUID: newID()}
 	dir := t.TempDir()
 	if got, e := saveISO(filepath.Join(dir, "boot.iso"), bytes.NewReader(data), int64(len(data))); e != nil || got != v.SHA256 {
 		t.Fatal(e, got)

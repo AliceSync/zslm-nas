@@ -1,5 +1,7 @@
+import {pickGranted} from './files.js'
 import {editGrant,networkTitle,grantDetails} from './grants.js'
-import {$,$$,field,check,parent,hostInfo,admin,state,demo,api,readStatus,openApp,notice,action,esc,bytes,badge,hint,loading,empty,tile,select,pill} from './core.js'
+import {editPlacement} from './placement.js'
+import {$,$$,field,check,parent,admin,state,demo,api,readStatus,openApp,notice,action,esc,bytes,badge,hint,loading,empty,tile,select,pill,poolTitle} from './core.js'
 
 const endpoint='addons/autotask'
 const logs=()=>openApp('events',{tab:'journal',unit:'zslm-nas-autotask.service'})
@@ -29,15 +31,14 @@ const brief=(label,content)=>`<div class="space-between wrap"><span>${esc(label)
 const jump=(label,name,cls='compact')=>action(label,'addon-detail','',cls,`data-key="${name}"`)
 
 export function addonPane(w,refresh){
- let data,engine,serial=0,issue='',busy=false,current='',query='',filter='all'
+ let data,serial=0,issue='',busy=false,current='',query='',filter='all'
  const load=async()=>{
   const n=++serial
   try{
-   const [view,docker]=await Promise.all([readStatus(endpoint),state.me.managed&&!state.me.remote&&!data?.operation?hostInfo('docker').catch(()=>null):null])
+   const view=await readStatus(endpoint)
    if(w.closed||n!==serial)return
    issue=''
    data=view
-   if(docker)engine=docker.docker
    publish(view)
   }catch(e){
    if(w.closed||n!==serial)return
@@ -52,7 +53,6 @@ export function addonPane(w,refresh){
   const st=installed(),owner=data.grant?.user
   const list=[
    {id:'autotask',name:'AutoTask',source:'AliceSync · 已审核发行包',status:statusText(),version:st.version,installed:st.installed,warning:st.warning,update:updated(),info:'按时间或事件执行请求、订阅和通知。',meta:(st.data?'私有盘 1 GiB':'按需安装')+' · '+(data.grant?.enabled?networkTitle[data.grant.network.mode]+' · '+owner:'无目录和网络授权'),button:jump('管理','overview','primary compact')+(active(st)?action('打开','addon-open','grid','compact'):'')},
-   ...state.me.managed&&!state.me.remote?[{id:'docker',name:'Docker',source:'Debian · 系统软件包',info:'下载镜像、管理容器和持久卷。',meta:engine?.running?`${engine.images?.length||0} 个镜像 · ${bytes((engine.images||[]).reduce((sum,x)=>sum+x.bytes,0))} 逻辑总量 · 独立卷`:'系统服务 · 仅管理员',status:!engine?'无法读取':!engine.installed?'未安装':engine.running?'运行中':'已停止',version:engine?.version,installed:engine?.installed,warning:!engine||engine.notice,button:action('管理','addon-docker','docker','compact')}]:[]
   ]
   const filters={all:'全部',installed:'已安装',update:'可更新',warning:'需检查'}
   return `<div class="stack component-list"><div class="line wrap">${field('搜索组件','findAddon',query,'search','placeholder="名称或来源"')}${select('筛选','filterAddon',filters,filter)}</div>
@@ -87,6 +87,8 @@ export function addonPane(w,refresh){
   const locked=demo()||state.me.remote||st.storageError?'disabled':''
   return `<div class="card stack addon-installer">
    <div class="space-between wrap"><h3>${text} AutoTask</h3>${badge('手动选择版本','blue')}</div>
+   ${st.storageError?hint(st.warning||'请先选择数据池','warning'):''}
+   <div class="space-between wrap"><small>${st.data?'数据盘':'首次安装到'} · ${esc(st.pool?poolTitle(st.pool):'未选择')}</small>${state.me.remote?'':action('数据位置','addon-pool','disk','compact')}</div>
    <div class="addon-options">${select('发行版本','addon-version',choices)}
     <div class="line wrap">${action('下载并'+text,'addon-install','download','primary',locked)}${action('离线安装','addon-local','upload','',locked)}</div></div>
    <small>只接受已核对的 GitHub 官方包。首次安装分配 1 GiB 私有盘，并保留 4 GiB 系统维护空间。升级前先创建还原点，切换版本需先卸载程序。</small>
@@ -117,8 +119,8 @@ export function addonPane(w,refresh){
     <div class="toolbar wrap">${action('服务日志','addon-logs','log','compact')}${action('操作记录','addon-audit','events','compact')}</div></div>`
   if(current==='resources')return `<div class="card stack">
     ${brief('私有状态盘',st.data?'1 GiB':'未分配')}${brief('文件系统使用量',data.usage?bytes(data.usage.used)+' / '+bytes(data.usage.total):'运行时读取')}
-    ${brief('系统盘占用',bytes(st.allocated))}${brief('内存上限','384 MiB · 禁止交换')}${brief('CPU 上限','1.2 核')}${brief('任务线程上限','96')}${hint('组件使用独立身份、只读程序和独立网络空间。上限由系统服务强制执行。')}</div>`
-  const controls=(!st.installed&&local?jump('选择版本','versions','primary'):'')+
+    ${brief('私有数据占用',bytes(st.allocated))}${brief('内存上限','384 MiB · 禁止交换')}${brief('CPU 上限','1.2 核')}${brief('任务线程上限','96')}${hint('组件使用独立身份、只读程序和独立网络空间。上限由系统服务强制执行。')}</div>`
+  const controls=(local?action('数据位置','addon-pool','disk','compact'):'')+(!st.installed&&local?jump('选择版本','versions','primary'):'')+
     (ready?action('打开面板','addon-open','grid','primary'):'')+
     (local&&st.installed&&!st.running&&st.version&&!st.storageError?action('启动','addon-start','play','primary'):'')+
     (local&&st.running?action('停止','addon-stop','stop'):'')+
@@ -129,7 +131,7 @@ export function addonPane(w,refresh){
    <p>所有管理员共用任务和运行历史。禁止执行系统程序、访问宿主网络或局域网。</p>
    ${st.warning?hint(st.warning,'warning'):''}${brief('发行者','AliceSync · Linux amd64 标准版')}
    ${brief('自启',st.enabled?'已开启':'已关闭')}${brief('出站网络',data.grant?.enabled?networkTitle[data.grant.network.mode]:'禁止联网')}
-   ${brief('数据盘',st.data?'独立 1 GiB':'未分配')}<div class="toolbar wrap">${controls}</div></div>`
+   ${brief(st.data?'数据盘':'新装数据位置',(st.pool?poolTitle(st.pool):'未选择')+(st.data?' · 独立 1 GiB':''))}<div class="toolbar wrap">${controls}</div></div>`
  }
  function html(){
   if(issue)return `<div class="card stack">${hint(issue,'warning')}${action('重试','retry','refresh','compact')}</div>`
@@ -155,28 +157,18 @@ export function addonPane(w,refresh){
   const importing=op==='import'
   const roots=data.grant.directories.filter(v=>v.access&(importing?2:4))
   const title=importing?'导入任务定义':'导出任务定义'
-  const send=(action,extra={})=>api(endpoint,{action,revision:data.revision,token:data.status.token,...extra})
+  const send=(action,extra={},signal)=>api(endpoint,{action,revision:data.revision,token:data.status.token,...extra},{signal})
   const picks=importing?[]:(await send('tasks')).tasks||[]
   if(!importing&&!picks.length)return w.view(title,hint('当前没有可导出的任务。'))
   const root=await w.dialog(title,select('授权目录','folder',Object.fromEntries(roots.map(v=>[v.path,v.path])))+
     (importing?'':select('任务','task',Object.fromEntries(picks.map(v=>[v.id,v.name+' · '+v.id.slice(0,6)])))),{ok:'下一步'})
   if(!root)return
-  let folder=root.folder,cursor='',file=''
-  for(;;){
-   const page=await send('browse',{folder,cursor})
-   const items=(page.items||[]).filter(v=>v.dir||importing&&(v.rights&2)&&v.size<=2*1024*1024&&v.name.toLowerCase().endsWith('.json'))
-   const choices={...!importing&&{here:'导出到此目录'},...folder!==root.folder&&{up:'上一级'},...Object.fromEntries(items.map((v,i)=>['f'+i,(v.dir?'目录 · ':'文件 · ')+v.name])),...page.next&&{more:'下一页…'}}
-   if(!Object.keys(choices).length)return w.view(title,hint('此目录没有可读取的 JSON 任务定义，最大 2 MiB。'))
-   const step=await w.dialog(title,`<small class="selectable">${esc(folder)}</small>`+select('选择位置','entry',choices),{ok:'下一步'})
-   if(!step)return
-   if(step.entry==='more'){cursor=page.next;continue}
-   cursor=''
-   if(step.entry==='up'){folder=parent(folder);continue}
-   if(step.entry==='here')break
-   const f=items[+step.entry.slice(1)]
-   if(f.dir){folder=f.path;continue}
-   file=f.name;break
-  }
+  const entries=(folder,cursor,query,signal)=>send('browse',{folder,cursor,query,foldersOnly:!importing},signal)
+  const item=await pickGranted(w,root.folder,root.folder,entries,{title,foldersOnly:!importing,fileOnly:importing,
+   accept:v=>(v.rights&2)&&v.size<=2*1024*1024&&v.name.toLowerCase().endsWith('.json'),
+   help:importing?'选择可读取的 JSON 任务定义，最大 2 MiB。':'请选择允许新建文件的目录。',need:importing?0:4})
+  if(!item||w.closed)return
+  const folder=importing?parent(item.path):item.path,file=importing?item.name:''
   const result=await w.dialog(title,`<small class="selectable">${esc(folder)}</small>`+
    (importing?brief('文件',file):field('新文件名','file','autotask-'+root.task.slice(0,8)+'.json','text','required maxlength="200"'))+
    hint(importing?'只导入已审阅的任务。导入后保持停用，请在组件面板核对再运行。':'任务定义可能包含自定义参数和地址。请确保目标目录权限合适。已有同名文件将拒绝写入。','warning'),
@@ -187,9 +179,9 @@ export function addonPane(w,refresh){
   if(op==='addon-open')return openApp('autotask')
   if(op==='addon-logs')return logs()
   if(op==='addon-audit')return openApp('events')
-  if(op==='addon-docker')return openApp('docker')
   if(op==='addon-detail'){current=b.dataset.key;refresh();return}
   if(busy||!data||data.operation||state.me.remote)return
+  if(op==='addon-pool'){if(await editPlacement(w,'addon:autotask'))await load();return}
   if(op==='addon-grant'||op==='addon-revoke')return authorize(op==='addon-revoke')
   if(op==='addon-import'||op==='addon-export')return transfer(op.slice(6))
   const st=installed()

@@ -91,7 +91,7 @@ func driveBlock(d Disk, inv Reply, root string) string {
 		}
 	}
 	if v.Level == "single" {
-		if len(v.Disks) != 1 || d.FSType != "ext4" {
+		if len(v.Disks) != 1 || d.FSType != v.format() {
 			return "非托管单盘"
 		}
 		if _, state := resolveMember(v.Disks[0], inv.Disks); state != "matched" {
@@ -209,7 +209,7 @@ func (m *Machine) applyDrive(ctx context.Context, d Disk, inv Reply, req Request
 			}
 			dev = "/dev/" + a.Device
 		}
-		if !mountSource(filepath.Join(m.volumes, v.Name), "ext4", dev, false) {
+		if !mountSource(filepath.Join(m.volumes, v.Name), v.format(), dev, false) {
 			return Reply{}, errIdentity
 		}
 	}

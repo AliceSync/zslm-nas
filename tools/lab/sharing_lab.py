@@ -78,7 +78,7 @@ def portal(g, require):
     require("client ok" in probe(g,"webdav",cfg),"WebDAV client")
     require(person.api("quota")["used"]==10,"wrong home quota")
     g.api("files?view=admin&path=/scratch/user/reader/extra",b"1",507)
-    policy("quota",name="reader",quota=15)
+    policy("quota",name="reader",pool="scratch",quota=15)
     person.api("files?path=/scratch/user/reader/extra",b"1")
     require(person.api("quota")["used"]==11,"quota after change")
     dav("delete",id=first["id"])

@@ -27,6 +27,9 @@ func (m *Engine) power(ctx context.Context, action string) error {
 		return e
 	}
 	defer lock.Close()
+	if j, err := m.programState(ctx); err != nil || j.busy() {
+		return errors.New("请先核对程序更新任务并等待完成")
+	}
 	if _, e = os.Stat(m.file("enrolled")); e != nil {
 		return os.ErrPermission
 	}

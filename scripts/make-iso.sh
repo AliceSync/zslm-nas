@@ -52,6 +52,7 @@ if compgen -G "$root/etc/ssh/ssh_host_*" >/dev/null; then fail 'unexpected SSH i
 version=$(cat "$kit/VERSION")
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'invalid version'
 grep -Fxq $'zslm-nas\t'"$version" "$root/usr/share/doc/zslm-nas/DEBIAN-PACKAGES" || fail 'installer and target versions differ'
+cmp -s "$kit/BUILD-INFO" "$root/usr/share/doc/zslm-nas/BUILD-INFO" || fail 'installer and system build IDs differ'
 grep -q $'^busybox-static\t' "$root/usr/share/doc/zslm-nas/DEBIAN-PACKAGES" &&
     [[ -f $root/usr/bin/busybox && ! -L $root/usr/bin/busybox ]] || fail 'expected static BusyBox for the RAM installer'
 kernel=$(realpath -e -- "$root/vmlinuz")

@@ -22,6 +22,7 @@ func (a *app) render() {
 	a.box(0, 0, width, height, 0, paper)
 	draw.Draw(a.RGBA, a.side.Bounds(), a.side, image.Point{}, draw.Src)
 	a.logo(30, 33, true)
+	a.text(191, 44, 15, 0xe0efff, "v"+version.Number)
 	step := map[page]int{adapters: 1, wifi: 1, addressing: 1, storage: 2, memberWarning: 3, confirm: 3, writing: 4, failure: 4, success: 5}[a.page]
 	for i, title := range []string{"网络连接", "选择系统盘", "确认安装", "写入系统", "安装完成"} {
 		y := 454 + i*52
@@ -36,7 +37,12 @@ func (a *app) render() {
 		a.centered(32, y, 32, 32, 15, fg, fmt.Sprintf("%02d", i+1))
 		a.text(80, y+4, 20, white, title)
 	}
-	a.text(32, 726, 15, 0xcde5ff, "v"+version.Number+"    /    Debian 13    /    amd64")
+	// Keep the complete ID on the dark portion of the 302 px sidebar.
+	build := version.Current().ID
+	if a.measure(15, "构建  "+build) <= 252 {
+		build = "构建  " + build
+	}
+	a.text(32, 728, 15, 0xcde5ff, build)
 	a.text(348, 46, 17, blue, fmt.Sprintf("安装 作死Nas    /    %02d   —   05", step))
 	a.text(746, 48, 15, mute, "Tab 切换    Enter 确认    Esc 返回")
 	switch a.page {
@@ -66,6 +72,7 @@ func (a *app) intro() {
 	a.centered(383, 100, 120, 34, 15, blue, "v"+version.Number)
 	a.text(96, 190, 42, ink, "欢迎安装 作死Nas")
 	a.text(96, 256, 20, soft, "基于 Debian 13 的个人存储系统")
+	a.text(96, 287, 15, mute, "构建  "+version.Current().ID)
 	for i, line := range []struct{ title, detail string }{
 		{"准备系统盘", "至少 16 GiB，已备份盘上全部数据"},
 		{"连接网络", "支持有线或 Wi-Fi，也可离线安装"},

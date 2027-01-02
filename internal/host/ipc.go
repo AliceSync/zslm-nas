@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/AliceSync/zslm-nas/internal/addon"
+	"github.com/AliceSync/zslm-nas/internal/appliance"
 	"github.com/AliceSync/zslm-nas/internal/local"
 	"github.com/AliceSync/zslm-nas/internal/model"
 	"github.com/AliceSync/zslm-nas/internal/secure"
@@ -165,6 +166,15 @@ func Handler(api API, uid int) http.Handler {
 					log.Printf("agent op=%q name=%q action=%q ok=%v", v.Op, v.Name, v.Action, err == nil)
 				}
 			}
+		case "/program/preview":
+			backend, ok := api.(appliance.ProgramFiles)
+			if !ok {
+				err = ErrUnavailable
+				break
+			}
+			var info appliance.ProgramPreview
+			info, err = backend.PrepareProgram(r.Context(), r.Header.Get("X-Program-Owner"), r.Header.Get("Content-Type"), http.MaxBytesReader(w, r.Body, appliance.MaxProgramUpload))
+			result.ProgramPreview = &info
 		case "/autotask/install":
 			backend, ok := api.(addon.Installer)
 			if !ok {

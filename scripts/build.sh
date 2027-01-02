@@ -19,7 +19,8 @@ trap 'exit 1' HUP INT TERM
 root=$stage/package
 version=$(./scripts/version.sh)
 [ -n "$version" ]
-go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o "$stage/zslm-nas" ./cmd/zslm-nas
+stamp=$(./scripts/source.sh --build-info)
+go build -mod=readonly -trimpath -buildvcs=false -ldflags="-s -w -buildid= -X github.com/AliceSync/zslm-nas/internal/version.stamp=$stamp" -o "$stage/zslm-nas" ./cmd/zslm-nas
 install -Dm755 "$stage/zslm-nas" "$root/usr/bin/zslm-nas"
 docs=$root/usr/share/doc/zslm-nas
 install -dm755 "$docs" "$root/usr/lib/zslm-nas"
@@ -33,6 +34,7 @@ install -m644 packaging/tty1.conf "$root/usr/lib/zslm-nas/getty.conf"
 install -m755 scripts/preflight.sh "$root/usr/lib/zslm-nas/preflight"
 # Keep one terminal-readable recovery guide on the appliance. The offline
 # installer and source archives carry the full illustrated documentation.
+printf '%s\n' "$stamp" >"$docs/BUILD-INFO"
 install -m644 docs/CONSOLE.md "$docs/README.Debian"
 for unit in packaging/*.service packaging/*.socket packaging/*.slice packaging/*.timer; do
     [ -f "$unit" ] || continue
@@ -56,6 +58,7 @@ for script in preinst postinst prerm postrm; do
     install -m755 "packaging/$script" "$root/DEBIAN/$script"
 done
 sed -e "s/@VERSION@/$version/" -e "s/@ARCH@/$GOARCH/" packaging/control >"$root/DEBIAN/control"
+printf 'X-ZSLM-Build: %s\n' "$stamp" >>"$root/DEBIAN/control"
 find "$root" -print0 | xargs -0 touch --no-dereference --date="@$SOURCE_DATE_EPOCH"
 deb=zslm-nas_${version}_${GOARCH}.deb
 dpkg-deb --build --root-owner-group -Zxz -z6 --threads-max=1 "$root" "$out/$deb"

@@ -53,7 +53,7 @@ export async function events(w,params={}){
   const notice=job&&!match?hint('该任务已不在保留的维护记录内。请按时间核对服务日志。','warning'):''
   const list=filtered.map((j,i)=>{
    const running=['running','queued'].includes(j.status)
-   const label=jobLabel[j.kind]||'系统维护'
+   const label=jobLabel(j),software=['package-plan','package-apply','driver'].includes(j.kind)
    const trace=liveReport(j,false)
    return `<details class="card log-job" ${!i?'open':''} data-job="${esc(j.id)}">
    <summary class="line wrap">${pill(stages[j.status]||j.status,j.status==='error'?'red':running?'blue':j.status==='ok'?'green':'gray')}
@@ -61,7 +61,7 @@ export async function events(w,params={}){
     <div class="stack"><p class="selectable">${esc(j.message||j.current)}</p>
     <small class="mono selectable">${esc(j.id)} ${j.finished?' · 结束于 '+date(j.finished):''}</small>
     ${match?trace.replace('<details ','<details open '):trace}
-    <div class="toolbar">${action(running?'查看实时进度':'打开系统更新','manageJob','system','compact')}${action('查看服务日志','jobJournal','log','compact',`data-unit="zslm-nas-maintain@${j.kind==='daily'?'daily':'manual'}.service"`)}</div></div></details>`
+    <div class="toolbar">${action(running?'查看实时进度':software?'打开软件包':'打开操作系统更新','manageJob','system','compact',`data-target="${software?'software':'patch'}"`)}${action('查看服务日志','jobJournal','log','compact',`data-unit="zslm-nas-maintain@${j.kind==='daily'?'daily':'manual'}.service"`)}</div></div></details>`
   }).join('')
   w.html(`<div class="page">${heading()}<div class="space-between wrap"><small>最近 32 项维护结果与当前任务</small>${controls()}</div>
    ${job?action('全部维护记录','allJobs','left','compact'):''}${notice}${list||empty('暂无维护记录','log')}</div>`)
@@ -75,7 +75,7 @@ export async function events(w,params={}){
     if(n!==serial||w.closed)return
     if(!sources.includes(unit))unit=sources[0]
     const names={kernel:'当前启动 · 内核警告','zfs-load-module.service':'OpenZFS 模块加载','mdmonitor.service':'MD 阵列监控',
-     'zslm-nas-maintain@manual.service':'手动维护','zslm-nas-maintain@daily.service':'自动维护'}
+     'zslm-nas-maintain@manual.service':'手动更新与软件包','zslm-nas-maintain@daily.service':'操作系统计划更新'}
     const options=Object.fromEntries(sources.map(k=>[k,k==='kernel'?names[k]:names[k]?names[k]+' · '+k:k]))
     w.html(`<div class="page">${heading()}<div class="space-between wrap">${select('日志来源','logUnit',options,unit)}${controls()}</div>
      <small>最近 100 行，自动隐藏可能含凭据的内容。</small><div class="journal">${loading()}</div></div>`)
@@ -111,7 +111,7 @@ export async function events(w,params={}){
    case 'logTab':return navigate({tab:b.dataset.tab})
    case 'allJobs':return navigate({tab:'maintenance'})
    case 'jobJournal':return navigate({tab:'journal',unit:b.dataset.unit})
-   case 'manageJob':return openApp('system',{tab:'software'})
+   case 'manageJob':return openApp('system',{tab:b.dataset.target})
    case 'refreshLogs':return load()
    case 'export':return localDownload('zslm-nas-'+tab+'.json',JSON.stringify(tab==='journal'?{unit,text}:filtered,null,2))
    case 'prevLog':page=Math.max(0,page-1);return filter()

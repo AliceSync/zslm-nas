@@ -8,16 +8,17 @@
 | --- | --- |
 | 用户数据 | 备份每个已验证的 `/srv/zslm-nas/<卷>/data`，包括 `user/`、`system/` 和其他受管目录。系统分区不提供用户卷。确认源卷已经挂载。不能把离线时的空目录当作有效的新版本 |
 | 回收站和暂存 | 需要保留回收项时将 `.zslmnas-trash` 连同元数据一起备份。排除 `.zslmnas-staging` 中未完成的传输。网页 ZIP 不包含内部目录或整个策略 |
-| 账户、权限和密钥 | `/var/lib/zslm-nas` 整个目录，尤其是 `policy.json` 和 `policy.json.initialized`、证书私钥、`reports/` 下每位用户的报告与基线标记、`themes/` 与 `shortcuts/`。初始化标记须与策略一同备份。含头像、邮件与推送配置、解密密钥，备份需单独加密 |
-| 附加组件 | 安装过 [AutoTask](AUTOTASK.md#备份和排查) 时，包含 `/var/lib/zslm-nas-agent` 的冷备必须先停用组件。`autotask/private.ext4` 内有任务和密钥。卸载后仍要保护这份数据 |
-| 应用商店 | 记录公钥指纹、版本和包摘要，保存已审核的签名包，单独导出实例配置。不要把私钥打入备份共享目录 |
-| Docker | 停止写入后备份 `/srv/zslm-nas/<卷>/docker` 的专属卷、应用数据库导出、容器参数和镜像摘要，镜像可从可信来源重新拉取 |
+| 账户、权限和密钥 | `/var/lib/zslm-nas` 整个目录，尤其是 `policy.json` 和 `policy.json.initialized`、证书私钥、`reports/` 下的完整性基线标记、`themes/` 与 `shortcuts/`。初始化标记须与策略一同备份。含头像、邮件与推送配置、解密密钥，备份需单独加密 |
+| 附加组件 | 在[停止 AutoTask](AUTOTASK.md#备份和排查)后冷备程序登记和还原点。专用盘和还原点在 `/srv/zslm-nas/<池>/system/addons/autotask/`。按 `disk.json` 逐项核对原盘和还原点 |
+| 应用商店 | 记录信任指纹、版本和包摘要，保存已审核的签名包和实例配置导出。冷备代理登记及 `/srv/zslm-nas/<池>/system/apps/`。发布私钥不得进入 NAS |
+| 存储工具 | `/srv/zslm-nas/<池>/system/tools/` 的个人报告与基线、系统盘上的计划和完整性标记必须匹配。恢复后重新核验目录身份，标记丢失时检查可信备份 |
+| Docker | 先按应用导出数据库、容器参数、专属卷和镜像摘要。停容器并停用运行库，冷备各池 `system/docker-volumes/` 和 `system/docker/`，保留代理的 `docker-libraries.json` 与各库登记。不要将临时绑定路径当作第二份备份。目录身份改变后不能直接替换运行库，应按应用从导出数据恢复 |
 | 虚拟内存 | 系统盘冷备排除 `paging.swap` 和 `paging.json`，交换内容可能含机密。恢复后从「虚拟内存」重新建立 |
-| 阵列和 VM 身份 | `/var/lib/zslm-nas-agent`，同时保存卷名、MD UUID、ext4 UUID、初始盘序列号、WWN 与机箱槽位的离线清单 |
+| 阵列和 VM 身份 | `/var/lib/zslm-nas-agent`，同时保存卷名、MD UUID、ext4 或 XFS UUID、ZFS 池与数据集 GUID、初始盘序列号、WWN 与机箱槽位的离线清单 |
 | 共享 | `policy.json` 中的授权和验证数据，`/var/lib/zslm-nas-agent/ftps` 中的专用证书密钥及 SFTP 主机密钥。不要备份 `/run/zslm-nas-exports` 的临时绑定 |
 | 专用系统 | `/etc/zslm-nas`、`/var/lib/zslm-nas-agent`、`/etc/ssh`、受管 sudo 配置、用户与组记录、管理员家目录和使用的系统软件包版本。保留 `/var/backups/zslm-nas-before-install`，并另备系统盘 |
 | 中继与联网 | `/var/lib/zslm-nas/remote.json` 含网页入口私钥，`/var/lib/zslm-nas-link` 含配对密钥，`/var/lib/zslm-nas-agent` 可能含代理密码。冷备要加密，换设备优先重新绑定，不要让两台机器使用同一身份。独立中继请用离线 `backup` 导出设备清单 |
-| 虚拟机 | 关闭客户机后备份 `/var/lib/libvirt/images/zslm-nas` 和各池的 `/srv/zslm-nas/<卷>/vm-images`，包括断开的镜像。同时保存对应 libvirt 域 XML、网络配置和必要的受信介质校验信息。运行中的虚拟磁盘直接复制可能不一致 |
+| 虚拟机 | 关闭客户机后备份各池的 `/srv/zslm-nas/<卷>/system/vm/`，包括安装介质副本与断开的镜像。同时保存对应 libvirt 域 XML、网络配置和受信介质校验信息。UEFI 虚拟机还要按域 XML 的 `nvram` 路径备份固件变量文件，默认位于系统盘 `/var/lib/libvirt/qemu/nvram/zslmnas-<UUID>_VARS.fd`。运行中的虚拟磁盘直接复制可能不一致 |
 | 主机配置 | Debian 软件包版本、服务账户 UID 与 GID、systemd 覆盖、额外证书、受管 SSH 主机密钥及网络配置。应用不会备份其他系统服务的配置 |
 
 所有含身份记录、TOTP 种子、SSH 主机密钥、路径或审计信息的备份都要加密保管，并独立管理解密凭据。保留原始模式和所有者。不要把备份放进同一 WebDAV 共享，也不要提交到 Git 仓库。
@@ -65,7 +66,7 @@ systemctl status zslm-nas-agent.service zslm-nas.service --no-pager
 sudo journalctl -b -u zslm-nas-agent.service -u zslm-nas.service --no-pager -n 120
 cat /proc/mdstat
 lsblk --bytes --output NAME,TYPE,SIZE,MODEL,SERIAL,WWN,FSTYPE,UUID,MOUNTPOINTS
-findmnt -t ext4 -o TARGET,SOURCE,FSTYPE,OPTIONS
+findmnt -t ext4,xfs,zfs -o TARGET,SOURCE,FSTYPE,OPTIONS
 sudo mdadm --detail --scan
 ```
 
@@ -91,10 +92,12 @@ sudo mdadm --detail --scan
 | --- | --- | --- |
 | creating | 保留全部成员和记录，确认 MD 元数据究竟是否写入 | 不重新提交创建，不清除签名 |
 | assembled | 先检查 MD 成员、同步情况和实际文件系统签名。写入阶段可能已超前于记录 | 不因记录里还没有 FSID 就重新格式化 |
-| formatted | 核实原盘全部在线、MD 和 ext4 UUID、未遮盖的挂载点及空初始化目录。满足条件后网页可请求挂载 | 不把已有资料移动到初始化目录来绕过检查 |
+| formatted | 核实原盘全部在线、MD 身份与文件系统 UUID、未遮盖的挂载点及空初始化目录。满足条件后网页可请求挂载 | 不把已有资料移动到初始化目录来绕过检查 |
 | syncing | 等待内核完成初次同步，核对进度和原始成员。无降级且身份一致后自动开放 | 不要跳过初次同步，不强制组装 |
 | offline | 保留原盘和记录，在网页手动申请挂载 | 不重复导入或重新建池 |
 | ready | 由 Debian 自动组装，代理验证挂载。若启动时盘未就绪，恢复原盘后可在网页重试挂载 | 不通过改 UUID 或删除记录来强制上线 |
+
+**单盘刚格式化，设备列表暂时没有类型**　[lsblk](https://manpages.debian.org/trixie/util-linux/lsblk.8.en.html) 使用的设备信息可能晚于文件系统写入。系统保留 `formatted` 记录，在未挂载、成员身份相符时用 [blkid -p](https://manpages.debian.org/trixie/util-linux/blkid.8.en.html) 直接核对类型和 UUID，限时[等待设备事件](https://manpages.debian.org/trixie/udev/udevadm.8.en.html)，最多再读三次列表。设备代次、盘号、身份或格式冲突时停止。若仍缺少信息，先只读检查，确认一致后在原池点「挂载」。不要再次创建或格式化。
 
 网页超时不能证明操作失败。代理在确认提交后会继续执行有时限的初始化。不要通过关机、杀进程或重复点击来中断格式化。出现 I/O 错误或阵列成员不明时优先保护原件，必要时交给有经验的存储人员在离线副本上分析。
 
@@ -103,10 +106,35 @@ sudo mdadm --detail --scan
 - **仅盘序改变**时，系统会重新比对当前成员的序列号、WWN、容量和扇区，核实 MD 和文件系统 UUID。恢复后抽查不同卷上的已知文件。
 - **已挂载的阵列运行中发生故障**时，内核可能继续提供降级读写。代理会撤销受管卷的发布，记录保护原因并尝试只读重挂载。检查实际挂载状态，网页告警不保证文件系统已冻结。请立刻减少写入，核实可恢复的独立备份并保存现场信息。
 - **重启时降级或身份不匹配**会停止该卷的正常挂载与发布。即使底层 MD 能找到相同 UUID，这也不足以允许新硬件。若只是原盘未被识别，先按硬件运维流程恢复原设备，核对序列号和阵列事件，然后在网页点击「挂载」并确认。
-- **永久更换成员盘**需要有计划的离线维护。当前版本不提供自动替换、强制组装、在线扩容或重写成员身份的接口。不要盲目复制旧盘标识或修改代理 JSON。保留原始盘与记录，在独立环境核实恢复结果。一条保守的迁移路径是在一组全新的可清空盘上创建新卷，从已验证的备份恢复用户数据，逐一重建并验收新路径授权，最后再切换业务。
+- **永久更换成员盘**按下方步骤逐项核验。没有可靠备份或无法识别故障位置时先停止操作。不要编辑代理 JSON、伪造磁盘标识或强制组装。
 - 若怀疑底层设备正在损坏，请先评估继续读取的风险。不要在唯一副本上运行自动修复、清签名、强制装配或格式化命令。
 
-单盘还要核对 ext4 UUID，ZFS 要核对池和数据集 GUID、成员路径及 `zpool status -LP`。有保护记录时，重启不会重新开放。排除故障、确认同步完成并复查 SMART 后在存储管理中申请核验挂载。对于 ZFS 镜像，同时查看成员列表与 `scan` 行。成员恢复在线后，仍须等待重建结束。参考 [OpenZFS 成员状态](https://manpages.debian.org/trixie/zfsutils-linux/zpool-offline.8.en.html)和[维护任务](https://manpages.debian.org/trixie/zfsutils-linux/zpool-wait.8.en.html)。删除中断时请保留登记与错误日志，不要反复确认删除或擦除签名。存在未核实的设备或数据时，先使用只读副本离线恢复。
+单盘还要核对 ext4 或 XFS 的 UUID，ZFS 要核对池和数据集 GUID、成员路径及 `zpool status -LP`。有保护记录时，重启不会重新开放。排除故障、确认同步完成并复查 SMART 后在存储管理中申请核验挂载。对于 ZFS 镜像，同时查看成员列表与 `scan` 行。成员恢复在线后，仍须等待重建结束。参考 [OpenZFS 成员状态](https://manpages.debian.org/trixie/zfsutils-linux/zpool-offline.8.en.html)和[维护任务](https://manpages.debian.org/trixie/zfsutils-linux/zpool-wait.8.en.html)。删除中断时请保留登记与错误日志，不要反复确认删除或擦除签名。存在未核实的设备或数据时，先使用只读副本离线恢复。
+
+### 单盘故障与重建
+
+| 换盘前核对身份 | 重建后检查结果 |
+| --- | --- |
+| ![MD 临时测试盘的故障成员与替换盘预览](images/replace-preview.png) | ![ZFS 临时测试盘完成重建和校验，等待管理员核验并恢复读写](images/replace-ready.png) |
+
+适用于已登记的 MD 冗余阵列及 ZFS Mirror / RAIDZ。单盘、Stripe 和 RAID 0 没有冗余。多处故障、身份冲突、不可恢复的读错或剩余成员也出现严重 SMART 异常时，停止网页换盘，优先在独立环境恢复备份。保留原盘、替换盘、原始台账和日志。
+
+1. 停止写入，保存日志，核对独立备份。在「存储管理 → 检查与修复」点「诊断与重建」。确认池的内部标识、阵列及文件系统身份。仅因掉线导致的异常先恢复原设备连接。
+2. 重启后尚未组装时按提示选择「仅激活，不挂载」。系统按登记成员、阵列 UUID 或池 GUID 检查和激活，继续关闭文件服务。遇到事件计数冲突、未知成员或需要强制导入时请停止。
+3. 根据硬件是否支持热插拔安排关机。接入独立空白整盘。容量不得小于故障盘，逻辑扇区大小相同，不得已有签名、占用或其他存储池登记。更大的盘不会自动扩容。
+4. 按序列号和 WWN 选盘，点「检查替换盘」。核对原成员和新盘、勾选备份确认、输入当前管理员密码。预览两分钟内有效。设备代次、阵列状态或成员有变化时重新诊断。
+5. 系统先保存替换关系。对 MD 只移除内核已明确标为 faulty 的成员，然后加盘。对 ZFS 按故障叶设备 GUID 替换。可查 [Linux MD 状态](https://docs.kernel.org/admin-guide/md.html)、[mdadm 管理选项](https://manpages.debian.org/trixie/mdadm/mdadm.8.en.html)和 [zpool replace](https://manpages.debian.org/trixie/zfsutils-linux/zpool-replace.8.en.html)。若网页中断，返回「查看重建」核实内核进度，保留两块磁盘，避免再次初始化。原故障位置未变且登记的新盘仍为空时才允许重试同一块盘。
+6. 同步完成后点「开始一致性检查」。确认 MD 没有不一致扇区，或查看 [ZFS Scrub 结果与错误计数](https://manpages.debian.org/trixie/zfsutils-linux/zpool-status.8.en.html)。重启后按提示重新检查。发现异常时保留保护并核查备份。
+7. 确认硬件和健康状态正常后点「核验并恢复读写」。重新检查磁盘身份、文件系统、权限、原始文件摘要和服务状态。核验完成前不开启共享和应用。
+
+### 文件系统离线维护
+
+适用于已登记的单盘或健康 MD 上的 ext4 和 XFS。阵列异常时先处理成员和一致性问题。ZFS 使用 Scrub。
+
+1. 停止依赖该池的服务，关闭虚拟机，确认没有文件打开，按[卸载说明](USER-GUIDE.md#卸载接管和重新建池)临时卸载。已停止的虚拟机还会核对登记身份、存储位置和 [libvirt 自启状态](https://www.libvirt.org/manpages/virsh.html)。
+2. 在「检查与修复」点「离线检查」。系统重新核对设备和挂载状态，分别用 [e2fsck](https://manpages.debian.org/trixie/e2fsprogs/e2fsck.8.en.html) 的 `-f -n` 或 [xfs_repair](https://manpages.debian.org/trixie/xfsprogs/xfs_repair.8.en.html) 的 `-n` 检查，不写入文件系统。打开「检查报告」核对输出。
+3. 只有本次启动明确发现异常才会提供「修复文件系统」。先备份，再确认并输入管理员密码。修复可能造成文件丢失。系统先复查，仍有问题时 ext4 只执行 `-f -p` 可自动处理的修复。XFS 不强制清空日志。工具错误或未能通过复查会保留挂载限制。不要手动清除维护记录。
+4. 复查通过后手动挂载，抽查文件、权限和备份。检查任务在独立服务中执行，关闭浏览器不会取消操作。
 
 ### ZFS 自动导入保护
 

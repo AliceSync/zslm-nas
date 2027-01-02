@@ -11,6 +11,11 @@ on:
           - source
         default: full
         required: true
+      development:
+        description: "开发构建（使用独立构建标签，标为预发布，不占用正式版标签）"
+        type: boolean
+        required: true
+        default: true
       publish:
         description: "直接公开发布（不勾选则生成 Release 草稿）"
         type: boolean
@@ -100,4 +105,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           MODE: ${{ inputs.package }}
           PUBLISH: ${{ inputs.publish }}
-        run: ./tools/ci/publish.sh "$MODE" dist/release "$PUBLISH"
+          DEVELOPMENT: ${{ inputs.development }}
+        run: ./tools/ci/publish.sh "$MODE" dist/release "$PUBLISH" "$DEVELOPMENT"

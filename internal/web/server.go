@@ -15,6 +15,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -44,7 +45,7 @@ const Version = version.Number
 //go:embed static/*.html static/*.css static/*.svg static/*.png
 //go:embed static/docker.js static/shop.js static/grants.js static/autotask.js static/accounts.js static/appliance.js static/chunks.js static/console.js static/controls.js static/core.js static/desktop.js
 //go:embed static/transfers.js static/file-jobs.js static/firewall.js static/files.js static/folder-access.js static/icons.js static/logs.js static/network.js static/memory.js static/overview.js static/ports.js
-//go:embed static/profile.js static/protection.js static/reboot.js static/remote.js static/rfb-input.js
+//go:embed static/feature-packages.js static/package-ui.js static/pages.js static/placement.js static/program.js static/profile.js static/quota.js static/recovery.js static/protection.js static/reboot.js static/remote.js static/rfb-input.js
 //go:embed static/shares.js static/shortcuts.js static/storage-members.js static/storage.js static/system.js static/theme.js static/ups.js static/virtual.js static/vm-networks.js
 var desktop embed.FS
 
@@ -229,7 +230,7 @@ func New(cfg Config) (*Server, error) {
 		}
 	}
 	s.media = media.New(s.store, s.files, s.demo)
-	s.audit.system("web", "管理服务启动", "版本 "+Version, "", true)
+	s.audit.system("web", "管理服务启动", "版本 "+Version+" · 构建 "+version.Current().ID, "", true)
 	s.loops.Go(func() { s.media.Watch(ctx) })
 	s.loops.Go(func() { s.monitor(ctx) })
 	if s.shop.service != nil && !s.demo {
@@ -533,7 +534,19 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) (any, error) {
 		if e != nil {
 			return nil, e
 		}
-		result := map[string]any{"homes": s.files.VisibleHomes(a.User), "home": s.store.Snapshot().Home(a.User), "quota": s.store.Snapshot().Users[a.User].Quota, "volumes": volumes, "host": s.store.Snapshot().DeviceName(), "events": s.audit.list(a.User, a.Admin, 8)}
+		d := s.store.Snapshot()
+		home := d.Home(a.User)
+		_, limit := d.Capacity(home)
+		result := map[string]any{"homes": s.files.VisibleHomes(a.User), "home": home, "quota": limit, "volumes": volumes, "host": d.DeviceName(), "events": s.audit.list(a.User, a.Admin, 8)}
+		names := map[string]string{}
+		if h, offline := s.health.snapshot(r.Context(), s.host); !offline {
+			for _, v := range h.Volumes {
+				if v.DisplayName != "" && (a.Admin || d.HasHome(v.Name, a.User) || d.Can(a.User, "/"+v.Name, model.Browse)) && s.files.Registered(v.Name, v.RegistrationID()) {
+					names[v.Name] = v.DisplayName
+				}
+			}
+		}
+		result["poolNames"] = names
 		if tag := s.shortcutTag(a); tag != "" {
 			result["shortcutTag"] = tag
 		}
@@ -566,6 +579,9 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) (any, error) {
 		}
 		d := s.store.Snapshot()
 		home := d.Home(target)
+		if r.URL.Query().Get("view") == "pools" {
+			return map[string]any{"home": home, "homes": d.Homes(target), "limits": d.Limits(target), "revision": d.Revision}, nil
+		}
 		if pool := r.URL.Query().Get("pool"); pool != "" {
 			if !d.HasHome(pool, target) {
 				return nil, os.ErrNotExist
@@ -579,7 +595,8 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) (any, error) {
 		if s.store.Snapshot() != d {
 			return nil, vault.ErrChanged
 		}
-		return map[string]any{"home": home, "quota": d.Users[target].Quota, "used": used, "reserved": reserved}, nil
+		_, limit := d.Capacity(home)
+		return map[string]any{"home": home, "quota": limit, "used": used, "reserved": reserved}, nil
 	case "GET /api/logs":
 		switch r.URL.Query().Get("view") {
 		case "", "user":
@@ -607,10 +624,57 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) (any, error) {
 			return nil, errToolsOffline
 		}
 		if p == "/api/report" {
-			return s.plugins.Report(a.User, r.URL.Query().Get("id"))
+			q := r.URL.Query()
+			if q.Get("view") == "page" {
+				offset, e := strconv.Atoi(q.Get("offset"))
+				if e != nil {
+					return nil, os.ErrInvalid
+				}
+				return s.plugins.Page(r.Context(), a.User, q.Get("id"), q.Get("scan"), q.Get("q"), q.Get("flag"), offset)
+			}
+			return s.plugins.Export(r.Context(), a.User, q.Get("id"), q.Get("scan"))
 		}
 		if method == "GET" {
-			return s.plugins.Status(a.User), nil
+			if r.URL.Query().Get("view") == "folders" {
+				q := r.URL.Query()
+				dir := q.Get("path")
+				st := s.store.Snapshot()
+				if !st.ScanOwned(a.User, dir) {
+					return nil, os.ErrPermission
+				}
+				page, e := s.files.PickPage(r.Context(), "personal:"+a.User, dir, q.Get("cursor"), 150, "dir", q.Get("q"))
+				if e != nil {
+					return nil, e
+				}
+				// Recheck ownership for each candidate. A readable share is
+				// not necessarily owned by the account using this picker.
+				items := page.Items[:0]
+				for _, v := range page.Items {
+					if st.ScanOwned(a.User, v.Path) {
+						items = append(items, v)
+					}
+				}
+				page.Items = items
+				if s.store.Snapshot() != st {
+					return nil, vault.ErrChanged
+				}
+				return page, nil
+			}
+			rows := s.plugins.Status(a.User)
+			if r.URL.Query().Get("view") == "compact" {
+				var roots []string
+				for i := range rows {
+					roots = rows[i].Homes
+					rows[i].Homes = nil
+				}
+				tag := secure.Digest(strings.Join(roots, "\x00"))
+				out := map[string]any{"tools": rows, "tag": tag}
+				if tag != r.URL.Query().Get("tag") {
+					out["roots"] = roots
+				}
+				return out, nil
+			}
+			return rows, nil
 		}
 		return s.configure(w, r, a)
 	case "GET /api/uploads", "POST /api/uploads", "PUT /api/uploads":
@@ -664,6 +728,8 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) (any, error) {
 		return s.mediaAPI(w, r, a)
 	case "POST /api/power":
 		return s.power(w, r, a)
+	case "GET /api/program", "PUT /api/program", "POST /api/program":
+		return s.programAPI(w, r, a)
 	case "GET /api/release", "POST /api/release":
 		return s.releaseAPI(w, r, a)
 	case "GET /api/system", "POST /api/system":
@@ -695,6 +761,9 @@ func (s *Server) hostAPI(w http.ResponseWriter, r *http.Request, a session) (any
 			if !s.managed || a.Scope != "" || remoteLease(r) != nil {
 				return nil, os.ErrPermission
 			}
+			return s.host.Do(r.Context(), req)
+		case "fs-result", "recovery-status":
+			req.Owner = a.ID
 			return s.host.Do(r.Context(), req)
 		case "inventory", "monitor":
 			reply, err := s.host.Do(r.Context(), req)
@@ -756,11 +825,11 @@ func (s *Server) hostAPI(w http.ResponseWriter, r *http.Request, a session) (any
 		if err := s.alive(a); err != nil {
 			return nil, err
 		}
-	case "plan", "reclaim-plan", "delete-plan", "destroy-plan", "discover", "adopt", "unmount", "force-unmount", "force-unmount-plan", "mount", "service", "vm", "vm-network", "smart-settings", "smart-scan", "disk-settings", "disk-test", "pool-maintenance":
+	case "fs-check", "recovery-open", "recovery-check", "replace-plan", "app-storage", "pool-label", "plan", "reclaim-plan", "delete-plan", "destroy-plan", "discover", "adopt", "unmount", "force-unmount", "force-unmount-plan", "mount", "service", "vm", "vm-network", "smart-settings", "smart-scan", "disk-settings", "disk-test", "pool-maintenance":
 		if err := s.alive(a); err != nil {
 			return nil, err
 		}
-	case "commit", "reclaim", "delete", "destroy":
+	case "fs-repair", "replace", "commit", "reclaim", "delete", "destroy":
 		if e := s.confirm(a, in.Password); e != nil {
 			s.audit.result(a.User, ip(r), "主机 · "+v.Op, "存储操作未授权", e)
 			return nil, e
@@ -770,6 +839,12 @@ func (s *Server) hostAPI(w http.ResponseWriter, r *http.Request, a session) (any
 	}
 	v.Owner = a.ID
 	target := strings.TrimSpace(v.Name + " " + v.Action)
+	if v.Op == "replace" || v.Op == "replace-plan" {
+		target = v.Name + " → " + strings.Join(v.Disks, ",")
+	}
+	if v.Op == "pool-label" {
+		target = v.Name + " · " + v.DisplayName
+	}
 	if v.Op == "docker" && v.Docker != nil {
 		d := v.Docker
 		switch {
@@ -810,7 +885,7 @@ func (s *Server) hostAPI(w http.ResponseWriter, r *http.Request, a session) (any
 	} else {
 		out, e = s.host.Do(r.Context(), v)
 	}
-	if v.Op == "reclaim" || v.Op == "delete" || v.Op == "destroy" || v.Op == "adopt" || v.Op == "force-unmount" || v.Op == "unmount" || v.Op == "mount" || v.Op == "commit" || v.Op == "smart-settings" || v.Op == "smart-scan" || v.Op == "pool-maintenance" {
+	if v.Op == "fs-check" || v.Op == "fs-repair" || v.Op == "recovery-open" || v.Op == "replace" || v.Op == "recovery-check" || v.Op == "app-storage" || v.Op == "pool-label" || v.Op == "reclaim" || v.Op == "delete" || v.Op == "destroy" || v.Op == "adopt" || v.Op == "force-unmount" || v.Op == "unmount" || v.Op == "mount" || v.Op == "commit" || v.Op == "smart-settings" || v.Op == "smart-scan" || v.Op == "pool-maintenance" {
 		s.health.invalidate()
 	}
 	if out.Plan != nil {
@@ -849,12 +924,14 @@ func (s *Server) installVM(w http.ResponseWriter, r *http.Request, a session) (a
 }
 func (s *Server) configure(w http.ResponseWriter, r *http.Request, a session) (any, error) {
 	var in struct {
-		Token    string `json:"token"`
-		ID       string `json:"id"`
-		Scan     string `json:"scan"`
-		Action   string `json:"action"`
-		Interval int    `json:"interval"`
-		Confirm  string `json:"confirm"`
+		Token    string  `json:"token"`
+		ID       string  `json:"id"`
+		Scan     string  `json:"scan"`
+		Action   string  `json:"action"`
+		Interval int     `json:"interval"`
+		Confirm  string  `json:"confirm"`
+		Subtree  *string `json:"subtree"`
+		Reviewed bool    `json:"reviewed"`
 	}
 	if e := input(w, r, &in); e != nil {
 		return nil, e
@@ -868,14 +945,19 @@ func (s *Server) configure(w http.ResponseWriter, r *http.Request, a session) (a
 		return nil, errExpired
 	}
 	var e error
-	if in.Action == "accept" && in.ID == "verify" {
+	if (in.Action == "scope") != (in.Subtree != nil) || (in.Action != "scope" && in.Reviewed) || (in.Action == "scope" && in.Interval != 0) {
+		return nil, os.ErrInvalid
+	}
+	if in.Action == "scope" {
+		e = s.plugins.SetSubtree(r.Context(), a.User, in.ID, in.Token, *in.Subtree, in.Reviewed)
+	} else if in.Action == "accept" && in.ID == "verify" {
 		e = s.plugins.Accept(a.User, in.Scan)
 	} else if in.Action == "clear" && in.Confirm != "CLEAR" {
 		return nil, errors.New("请确认清除本人的报告、计划与基线")
 	} else {
 		e = s.plugins.Configure(r.Context(), a.User, in.ID, in.Action, in.Token, in.Interval)
 	}
-	op := map[string]string{"run": "开始扫描", "stop": "停止本次", "schedule": "扫描计划", "accept": "采纳新基线", "clear": "清除个人记录"}[in.Action]
+	op := map[string]string{"run": "开始扫描", "stop": "停止本次", "schedule": "扫描计划", "scope": "更改扫描范围", "accept": "采纳新基线", "clear": "清除个人记录"}[in.Action]
 	if op == "" {
 		op = "无效请求"
 	}

@@ -30,11 +30,13 @@ for doc in README.md SECURITY.md CONTRIBUTING.md website/README.md cloud/README.
     install -Dm644 "$doc" "$kit/help/$doc"
 done
 install -m644 LICENSE "$kit/help/"
+stamp=$(./scripts/source.sh --build-info)
 (
     cd "$kit"
     digest=$(sha256sum "$deb" | cut -d' ' -f1)
     cat >START.txt <<TEXT
 作死Nas  $version   |   Debian 13 amd64
+构建信息  $stamp
 
 先核对安装包来源。安装包外层的 SHA-256 必须从独立可信渠道取得。
 进入解压后的本目录，执行 sha256sum -c SHA256SUMS 核对内部文件。

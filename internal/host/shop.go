@@ -19,6 +19,8 @@ func (m *Machine) Shop(ctx context.Context, c shop.Command, in io.Reader) (shop.
 	if m.shop == nil {
 		return shop.Result{}, ErrUnavailable
 	}
+	m.appDataMu.RLock()
+	defer m.appDataMu.RUnlock()
 	return m.shop.Do(ctx, c, in)
 }
 func (c *Client) Shop(ctx context.Context, v shop.Command, in io.Reader) (shop.Result, error) {

@@ -50,6 +50,7 @@ if command -v node >/dev/null; then
         go build -trimpath -buildvcs=false -o "$tmp/zslm-nas" ./cmd/zslm-nas
         ./scripts/build-site.sh "$tmp/site" example/test-fork
         node tests/desktop.mjs "$tmp/zslm-nas" "$tmp/site"
+        TEST_DIRECTORY_ONLY=1 node tests/desktop.mjs "$tmp/zslm-nas"
         if [ -x /usr/bin/bsdtar ]; then
             TEST_FILE_JOBS_ONLY=1 node tests/desktop.mjs "$tmp/zslm-nas"
         else

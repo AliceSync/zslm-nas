@@ -115,7 +115,7 @@ func aptDetail(line string) string {
 		}
 		return r
 	}, line)), " ")
-	for _, prefix := range []string{"E: ", "W: ", "Err:", "Hit:", "Get:", "Ign:", "Fetched ", "Reading ", "Building ", "Waiting for ", "Could not ", "Failed to ", "Cannot ", "Unable to ", "Temporary failure", "Certificate verification failed", "Connection failed", "Connection timed out", "TLS handshake", "Hash Sum mismatch", "Sub-process ", "Error! ", "dpkg: ", "dpkg-deb: ", "dpkg-divert: ", "Selecting previously ", "Preparing to ", "Unpacking ", "Setting up ", "Processing triggers ", "update-initramfs: ", "Building initial module", "Building module", "Signing module", "Running depmod", "DKMS: ", "Errors were encountered", "Need to get ", "After this operation ", "Extracting ", "Generating grub", "Found linux image", "Installing ", "Configuring ", "Installed ", "Running dpkg", "Preparing for ", "Package ", "Waiting for cache lock:"} {
+	for _, prefix := range []string{"E: ", "W: ", "Err:", "Hit:", "Get:", "Ign:", "Fetched ", "Reading ", "Building ", "Waiting for ", "Could not ", "Failed to ", "Cannot ", "Unable to ", "Temporary failure", "Certificate verification failed", "Connection failed", "Connection timed out", "TLS handshake", "Hash Sum mismatch", "Sub-process ", "Error! ", "dpkg: ", "dpkg-deb: ", "dpkg-divert: ", "Selecting previously ", "Preparing to ", "Unpacking ", "Removing ", "dpkg:", "Setting up ", "Processing triggers ", "update-initramfs: ", "Building initial module", "Building module", "Signing module", "Running depmod", "DKMS: ", "Errors were encountered", "Need to get ", "After this operation ", "Extracting ", "Generating grub", "Found linux image", "Installing ", "Configuring ", "Installed ", "Running dpkg", "Preparing for ", "Package ", "Waiting for cache lock:"} {
 		if strings.HasPrefix(line, prefix) {
 			return line[:min(len(line), 280)]
 		}
@@ -294,7 +294,11 @@ func (p *aptProgress) run(ctx context.Context, c *exec.Cmd, stdout, stderr *sink
 	}
 	defer reader.Close()
 	c.ExtraFiles = []*os.File{writer}
-	c.Args = append([]string{c.Path, "-o", "APT::Status-Fd=3", "-o", "Dpkg::Use-Pty=0", "-o", "Dpkg::Progress-Fancy=0"}, c.Args[1:]...)
+	if c.Path == dpkg {
+		c.Args = append([]string{c.Path, "--status-fd=3"}, c.Args[1:]...)
+	} else {
+		c.Args = append([]string{c.Path, "-o", "APT::Status-Fd=3", "-o", "Dpkg::Use-Pty=0", "-o", "Dpkg::Progress-Fancy=0"}, c.Args[1:]...)
+	}
 	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	c.Stdout = io.MultiWriter(stdout, &lines{p: p})
 	c.Stderr = io.MultiWriter(stderr, &lines{p: p})
@@ -321,7 +325,7 @@ func (p *aptProgress) run(ctx context.Context, c *exec.Cmd, stdout, stderr *sink
 	done := ctx.Done()
 	var reason error
 	var sent time.Time
-	install := p.job.Phase == "install"
+	install := p.job.Phase == "install" || c.Path == dpkg
 	stop := func(why error) {
 		if reason != nil {
 			return
@@ -338,7 +342,9 @@ func (p *aptProgress) run(ctx context.Context, c *exec.Cmd, stdout, stderr *sink
 		p.job.add(p.job.Message)
 		p.mu.Unlock()
 		if install {
-			_ = c.Process.Signal(os.Interrupt)
+			if c.Path != dpkg {
+				_ = c.Process.Signal(os.Interrupt)
+			}
 		} else {
 			_ = syscall.Kill(-c.Process.Pid, syscall.SIGTERM)
 		}
@@ -369,7 +375,11 @@ func (p *aptProgress) run(ctx context.Context, c *exec.Cmd, stdout, stderr *sink
 				return "", reason
 			}
 			if e != nil {
-				msg := fmt.Sprintf("APT 执行失败（退出码 %d）", c.ProcessState.ExitCode())
+				tool := "APT"
+				if c.Path == dpkg {
+					tool = "dpkg"
+				}
+				msg := fmt.Sprintf("%s 执行失败（退出码 %d）", tool, c.ProcessState.ExitCode())
 				if p.job.Current != "" {
 					msg += " · " + p.job.Current
 				}

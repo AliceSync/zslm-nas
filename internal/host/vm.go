@@ -135,36 +135,14 @@ func privateImageDir(path string, gid int) error {
 	return f.Sync()
 }
 
-// Reserve the managed parent for root and the standard Debian QEMU group.
-// The Web process receives ISO bytes through the file service and has no
-// direct filesystem access to this directory.
-func (m *Machine) imageRoot(create bool) (int, error) {
-	gid, e := qemuGID()
-	if e != nil {
-		return 0, e
-	}
-	for _, dir := range []string{filepath.Dir(filepath.Dir(m.images)), filepath.Dir(m.images), m.images} {
-		if create {
-			mode := os.FileMode(0711)
-			if dir == m.images {
-				mode = 0700
-			}
-			if e := os.Mkdir(dir, mode); e != nil && !errors.Is(e, os.ErrExist) {
-				return 0, e
-			}
-		}
-		info, err := os.Lstat(dir)
-		if err != nil {
-			return 0, err
-		}
-		if !info.IsDir() || info.Mode().Perm()&0022 != 0 || info.Sys().(*syscall.Stat_t).Uid != 0 {
-			return 0, errors.New("虚拟机目录不受信任")
-		}
-	}
-	return gid, privateImageDir(m.images, gid)
-}
-
 func (m *Machine) Install(ctx context.Context, input VM, iso io.Reader) error {
+	if m.db != "" {
+		gate, e := appliance.LockPackageUse(m.db, false)
+		if e != nil {
+			return e
+		}
+		defer gate.Close()
+	}
 	if runtime.GOARCH != "amd64" || !available(virsh) {
 		return errors.New("需要 amd64 和 Debian libvirt/QEMU 套件")
 	}
@@ -175,6 +153,9 @@ func (m *Machine) Install(ctx context.Context, input VM, iso io.Reader) error {
 	engine := "qemu"
 	if features().KVM {
 		engine = "kvm"
+	}
+	if e := m.inheritDisks(&input); e != nil {
+		return e
 	}
 	v, slots, e := (VM{Engine: engine}).configure(input, true)
 	if e != nil {
@@ -191,7 +172,7 @@ func (m *Machine) Install(ctx context.Context, input VM, iso io.Reader) error {
 		return errors.New("同名虚拟机已存在")
 	}
 	if v.Firmware == "uefi" && !firmwareReady() {
-		return errors.New("请先从系统软件包安装 Debian ovmf 固件")
+		return errors.New("请在虚拟机中安装 UEFI 固件（ovmf）")
 	}
 	if e = m.networkReady(ctx, v); e != nil {
 		return e
@@ -199,24 +180,25 @@ func (m *Machine) Install(ctx context.Context, input VM, iso io.Reader) error {
 	if e = m.bindGuestPools(&v, slots); e != nil {
 		return e
 	}
-	dir := filepath.Join(m.images, v.Name)
+	dir := v.mediaDir(m.volumes)
 	if e = absent(m.vmRecord(v.Name), dir); e != nil {
 		return e
 	}
-	gid, e := m.imageRoot(true)
+	gid, e := qemuGID()
 	if e != nil {
 		return e
 	}
-	allocation, e := appliance.LockAllocation(m.db)
-	if e != nil {
-		return e
-	}
-	defer allocation.Close()
-	if e = imageCapacity(m.images, v.ISOSize, true); e != nil {
+	if e = checkImageMounts(v, dir, m.volumes); e != nil {
 		return e
 	}
 	plan := new(imagePlan)
 	defer plan.rollback()
+	if e = plan.mkdir(filepath.Dir(dir), gid, false); e != nil {
+		return e
+	}
+	if e = imageCapacity(filepath.Dir(dir), v.ISOSize); e != nil {
+		return e
+	}
 	if e = plan.mkdir(dir, gid, true); e != nil {
 		return e
 	}
@@ -256,7 +238,7 @@ func (m *Machine) Install(ctx context.Context, input VM, iso io.Reader) error {
 }
 
 func (m *Machine) defineVM(v VM) error {
-	doc, e := domainXML(v, filepath.Join(m.images, v.Name), m.volumes)
+	doc, e := domainXML(v, v.mediaDir(m.volumes), m.volumes)
 	if e != nil {
 		return e
 	}
@@ -277,7 +259,11 @@ func (m *Machine) changeHardware(ctx context.Context, v VM, r Request) error {
 	if r.Hardware == nil {
 		return errors.New("缺少虚拟硬件参数")
 	}
-	next, added, e := v.configure(*r.Hardware, false)
+	input := *r.Hardware
+	if e := m.inheritDisks(&input); e != nil {
+		return e
+	}
+	next, added, e := v.configure(input, false)
 	if e != nil {
 		return e
 	}
@@ -287,16 +273,9 @@ func (m *Machine) changeHardware(ctx context.Context, v VM, r Request) error {
 	if e = m.bindGuestPools(&next, added); e != nil {
 		return e
 	}
-	gid, e := m.imageRoot(false)
+	gid, e := qemuGID()
 	if e != nil {
 		return e
-	}
-	if slices.ContainsFunc(next.Disks, func(d VMDisk) bool { return d.Pool == "local" && slices.Contains(added, d.Slot) }) {
-		allocation, err := appliance.LockAllocation(m.db)
-		if err != nil {
-			return err
-		}
-		defer allocation.Close()
 	}
 	plan := new(imagePlan)
 	defer plan.rollback()
@@ -383,7 +362,7 @@ func (m *Machine) deleteDetached(v VM, req Request, folders imageFolders) error 
 		if e = dir.root.Remove(tmp); e != nil {
 			return e
 		}
-		local := filepath.Join(m.images, v.Name)
+		local := v.mediaDir(m.volumes)
 		remaining := guestFolders(next, local, m.volumes)
 		base := v.diskBase(d, local, m.volumes)
 		for p := dir.path; remaining[p] == nil; p = filepath.Dir(p) {
@@ -450,9 +429,6 @@ func (m *Machine) vmAction(ctx context.Context, req Request) (Reply, error) {
 	}
 	switch req.Action {
 	case "start":
-		if _, e = m.imageRoot(false); e != nil {
-			return Reply{}, e
-		}
 		folders, err := m.verifyGuest(v)
 		if err != nil {
 			return Reply{}, err
@@ -487,9 +463,6 @@ func (m *Machine) vmAction(ctx context.Context, req Request) (Reply, error) {
 		}
 		if req.Action == "delete" && req.Confirm != "DELETE "+v.Name {
 			return Reply{}, errors.New("删除虚拟机须输入正确确认短语")
-		}
-		if _, e = m.imageRoot(false); e != nil {
-			return Reply{}, e
 		}
 		folders, err := m.verifyGuest(v)
 		if err != nil {

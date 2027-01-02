@@ -69,10 +69,12 @@ class Guest:
         self.login()
 
     def browser_view(self, mode, cwd=None, **kwargs):
-        require(self.ui_dir is not None and mode in ("adopt", "destroy", "drain", "reuse", "compile", "stop", "nested", "autotask"), "unknown browser check")
+        require(self.ui_dir is not None and mode in ("program","replace", "restore", "repair", "adopt", "destroy", "drain", "reuse", "compile", "stop", "nested", "autotask"), "unknown browser check")
         self.live()
         self.sudo('test "$(lsblk -dn -o SERIAL /dev/nvme0n1)" = ZSLMNAS-QEMU-01')
-        view = "storage-view.mjs" if mode in ("adopt", "destroy", "drain", "reuse") else "maintenance-view.mjs"
+        view = "storage-view.mjs" if mode in ("replace", "restore", "repair", "adopt", "destroy", "drain", "reuse") else "maintenance-view.mjs"
+        if mode == "program":
+            view = "program-view.mjs"
         if mode == "nested":
             view = "nested-view.mjs"
         if mode == "autotask":
@@ -255,23 +257,42 @@ systemctl show -p After --value libvirt-guests.service | tr ' ' '\\n' | grep -Fx
     def pool(self, name):
         return next((v for v in self.inventory().get("volumes", []) if v["name"] == name), None)
 
-    def create(self, name, level, disks):
+    def create(self, name, level, disks, **options):
         inv = self.inventory()
         device = {d["name"]: d for d in inv["disks"]}
         serials = {"vd"+letter: f"ZSLMNAS-DATA-{n}" for n, letter in enumerate("abcdefghij", 1)}
         require(all(k in serials and device[k]["serial"] == serials[k] and
                     device[k]["size"] == DATA_GIB*2**30 and not device[k].get("blocked") for k in disks),
                 "not an idle QEMU test disk")
-        plan = self.host("plan", name=name, level=level, disks=disks)["plan"]
+        plan = self.host("plan", name=name, level=level, disks=disks, **options)["plan"]
         require([d["name"] for d in plan["disks"]] == disks and plan["level"] == level
                 and plan["phrase"].startswith("ERASE "+name+" "), "unexpected create plan")
         opts = dict(token=plan["token"], confirm=plan["phrase"])
         self.host("commit", expected=401, **opts)
-        self.host("commit", password=True, **opts)
+        try:
+            self.host("commit", password=True, **opts)
+        except SystemExit:
+            # Only read this disposable guest. Preserve the error and never
+            # retry a commit after an uncertain on-disk result.
+            with contextlib.suppress(Exception, SystemExit):
+                inv = self.inventory()
+                stage = next((v.get("stage") for v in inv.get("volumes", []) if v["name"] == name), "absent")
+                print("Create failed, record stage", stage)
+                for d in inv.get("disks", []):
+                    if d["name"] in disks:
+                        print("Test member", d["name"], "serial matches", d.get("serial") == serials[d["name"]],
+                              "filesystem", d.get("fstype") or "undetermined", "mounts", len(d.get("mounts") or []))
+            raise
         v = self.pool(name)
-        require(v["level"] == level and v["fsid"] and (v["mounted"] or
-                level in ("1", "4", "5", "6", "10") and v["stage"] == "syncing"), "pool creation failed")
-        if v["stage"] == "syncing":
+        # All new MD layouts wait for the agent's first identity check.
+        # RAID 0 has no parity work and can be published on the next tick.
+        pending = level in ("0", "1", "4", "5", "6", "10") and v["stage"] == "syncing"
+        require(v["level"] == level and v["fsid"] and (v["mounted"] or pending),
+                f"pool creation failed: level={level} stage={v.get('stage')} mounted={v.get('mounted')}")
+        if pending and level == "0":
+            require(not v["mounted"], "stripe published before first verification")
+            print("OK RAID 0 awaiting first verified mount")
+        elif pending:
             self.api("files?path=/"+name+"/early", b"blocked", (400, 403, 404, 409))
             self.host("delete-plan", 400, name=name)
             print("OK new array unavailable during initial sync")
@@ -546,6 +567,110 @@ udevadm settle --timeout=20
         require(not self.pool("plain"), "offline volume still registered")
         print("PASS  pending upload blocks normal detach, forced drain, stale UUID refusal and offline disk reuse")
 
+    def offline_check(self, pool, damaged=False):
+        v = self.pool(pool)
+        self.host("fs-check", 400, name=pool, token=v["labelTag"])
+        self.host("unmount", name=pool)
+        v = self.pool(pool)
+        if damaged:
+            # Only a private QEMU scratch image. Change one redundant counter.
+            require(pool == "plain" and v["stage"] == "offline" and not v.get("active")
+                    and v["disks"][0]["serial"] == "ZSLMNAS-DATA-1", "unexpected scratch disk")
+            self.sudo('test "$(lsblk -dn -o SERIAL /dev/nvme0n1)" = ZSLMNAS-QEMU-01; '
+                      'test "$(lsblk -dn -o SERIAL /dev/vda)" = ZSLMNAS-DATA-1; '
+                      'test "$(lsblk -dn -o FSTYPE /dev/vda)" = ext4; '
+                      'test -z "$(lsblk -no MOUNTPOINTS /dev/vda)" ; '
+                      'test -z "$(ls /sys/class/block/vda/holders)"; '
+                      'debugfs -w -R "set_super_value free_blocks_count 1" /dev/vda')
+        def complete(job, state):
+            def check():
+                result = self.api("host?op=fs-result&name="+pool)["fsResult"]
+                require(result.get("id") == job["id"], "offline report switched jobs")
+                if result["status"] in ("queued", "checking", "repairing", "verifying"):
+                    return False
+                require(result["status"] == state and result.get("text") and result["ended"],
+                        "offline job %s: %s" % (result["status"], result.get("text","")[-500:]))
+                return result
+            result = wait_for(check, "offline filesystem check", 180)
+            require(not self.pool(pool).get("mounted"), "offline check published the volume")
+            summary = self.inventory()["fsChecks"][pool]
+            require(not summary.get("text") and summary["status"] == state, "incorrect offline report")
+            return result["id"]
+        self.host("fs-check", 400, name=pool, token="stale")
+        job = self.host("fs-check", name=pool, token=v["labelTag"])["fsResult"]
+        token = complete(job, "damaged" if damaged else "clean")
+        self.host("fs-repair", 401, name=pool, token=token)
+        self.host("fs-repair", 400, password=True, name=pool, token="expired")
+        if damaged:
+            self.host("mount", 400, name=pool)
+            if self.ui_dir is not None:
+                self.browser_view("repair", pool=pool, identity=v["fsid"])
+                job = self.api("host?op=fs-result&name="+pool)["fsResult"]
+                require(job["id"] != token and job["repair"], "offline repair did not start")
+            else:
+                job = self.host("fs-repair", password=True, name=pool, token=token)["fsResult"]
+            complete(job, "clean")
+        self.host("fs-repair", 400, password=True, name=pool, token=token)
+        self.host("mount", name=pool)
+        print("OK offline", v.get("filesystem","ext4"), pool, "repair and recheck" if damaged else "read-only")
+
+    def delayed_single(self, filesystem, **options):
+        # Delay the filesystem notification for one disposable disk, leaving
+        # all other devices, the real superblock and all identities intact.
+        self.sudo(r"""
+test "$(lsblk -dn -o SERIAL /dev/vda)" = ZSLMNAS-DATA-1
+udevadm settle --timeout=15
+mkdir -p /run/udev/rules.d
+rule=/run/udev/rules.d/58-zslm-lab-delay.rules
+set -C
+echo 'SUBSYSTEM=="block", KERNEL=="vda", ACTION=="change", PROGRAM=="/usr/bin/sleep 1", ENV{ZSLM_LAB_CHANGE}="delayed"' >"$rule"
+udevadm control --reload
+""")
+        try:
+            result = self.create("plain", "single", ["vda"], filesystem=filesystem, **options)
+        finally:
+            state = self.sudo(r"""
+udevadm settle --timeout=15
+udevadm info -q property -n /dev/vda | grep -E '^(ZSLM_LAB_CHANGE|ID_FS_TYPE)=' || :
+unlink /run/udev/rules.d/58-zslm-lab-delay.rules
+udevadm control --reload
+""")
+            print("Observed after device notification:", state.splitlines())
+        require("ZSLM_LAB_CHANGE=delayed" in state and "ID_FS_TYPE="+filesystem in state,
+                "delayed disk event was not exercised")
+        return result
+
+    def test_xfs(self):
+        require(self.inventory()["features"].get("xfs"), "XFS utilities not available in standard image")
+        first = self.delayed_single("xfs", displayName="家庭归档")
+        require(first.get("displayName") == "家庭归档" and first.get("filesystem") == "xfs", "XFS or display label")
+        self.host("pool-label", 400, name="plain", displayName="照片同步", token="stale")
+        self.host("pool-label", name="plain", displayName="家庭归档（照片）", token=first["labelTag"])
+        require(self.pool("plain")["fsid"] == first["fsid"], "label edit changed identity")
+        name, payload = self.sample("plain")
+        require(self.sudo("findmnt -n -o FSTYPE /srv/zslm-nas/plain").strip() == "xfs", "unexpected kernel filesystem")
+        self.offline_check("plain")
+        self.simulate_reinstall("plain", name, payload)
+        require(self.pool("plain")["filesystem"] == "xfs", "observed type lost during import")
+        self.release_file(name)
+        self.remove("plain")
+        self.create("testmd", "1", ["vda", "vdb"], filesystem="xfs")
+        wait_for(lambda: self.healthy(name="testmd"), "XFS RAID1 sync", 240)
+        name, payload = self.sample("testmd")
+        self.cold_boot()
+        self.offline_check("testmd")
+        require(self.pool("testmd")["filesystem"] == "xfs" and self.api("content?path="+name, raw=True) == payload,
+                "XFS on MD data changed across reboot")
+        self.release_file(name)
+        self.remove("testmd")
+        self.delayed_single("ext4")
+        name, payload = self.sample("plain")
+        self.offline_check("plain", damaged=True)
+        require(self.api("content?path="+name, raw=True) == payload, "ext4 data after offline repair")
+        self.release_file(name)
+        self.remove("plain")
+        print("PASS  XFS single disk, Chinese label, offline checks, adoption, RAID1, reboot and ext4 repair")
+
     def test_md(self, level, count):
         devices = ["vd"+c for c in "abcd"[:count]]
         self.create("testmd", level, devices)
@@ -554,12 +679,13 @@ udevadm settle --timeout=20
         name, _ = self.sample("testmd")
         self.release_file(name)
         self.remove("testmd")
-        print("PASS  RAID", level, "initial sync, publication, readback and empty removal")
+        print("PASS  RAID", level, "publication, readback and empty removal" if level == "0" else
+              "initial sync, publication, readback and empty removal")
 
-    def cold_boot(self):
+    def cold_boot(self, missing=0):
         boot_id = "cat /proc/sys/kernel/random/boot_id"
         old = self.sudo(boot_id)
-        self.child = self.power_cycle()
+        self.child = self.power_cycle(missing)
         self.login()
         require(self.sudo(boot_id) != old, "boot ID unchanged")
 
@@ -580,7 +706,76 @@ udevadm settle --timeout=20
         else:
             print("OK cold boot restored healthy mirror and matched both GUIDs")
 
-    def test_raid(self):
+    def replacement(self, name, data, zfs=False, missing=False):
+        def status():
+            result = self.api("host?op=recovery-status&name=mirror")["recovery"]
+            step = result["step"]
+            if getattr(self, "_last_step", "") != step:
+                print("OK recovery step", step, result["detail"], flush=True)
+                self._last_step = step
+            return result
+
+        def step(wanted):
+            result = status()
+            if result["step"] == "working":
+                return None
+            require(result["step"] == wanted, "expected "+wanted+" got "+result["step"])
+            return result
+
+        if missing:
+            self.cold_boot(missing=2)
+            self.sudo('test ! -e /run/zslm-nas-agent/ready-mirror; '
+                      'test "$(lsblk -dn -o SERIAL /dev/vda)" = ZSLMNAS-DATA-1; '
+                      'test "$(lsblk -dn -o SERIAL /dev/vdb)" = ZSLMNAS-DATA-3; '
+                      'test ! -b /dev/vdc')
+            require(self.pool("mirror").get("protection"), "missing member after restart was made writable")
+            check = status()
+            if check["step"] == "open":
+                self.host("recovery-open", 400, name="mirror", token="stale")
+                self.host("recovery-open", name="mirror", token=check["token"])
+            print("OK missing member at boot, replacement serial moved from vdc to vdb")
+        got = step("select")
+        target = "vdb" if missing else "vdc"
+        require(got["failed"]["serial"] == "ZSLMNAS-DATA-2" and
+                any(d["serial"] == "ZSLMNAS-DATA-3" and d["name"] == target for d in got["candidates"]),
+                "incorrect replacement candidates")
+        for disk in ("vda", "vdc" if missing else "vdb", "nvme0n1"):
+            self.host("replace-plan", 400, name="mirror", disks=[disk])
+        plan = self.host("replace-plan", name="mirror", disks=[target])["recovery"]
+        opts = dict(name="mirror", token=plan["token"], disks=[target])
+        self.host("replace", 401, **opts)
+        self.host("replace", 400, password=True, **dict(opts, token="stale"))
+        if self.ui_dir is not None:
+            self.browser_view("replace", pool="mirror", identity=self.pool("mirror")["uuid"])
+        else:
+            self.host("replace", password=True, **opts)
+        self.host("replace", 400, password=True, **opts)
+        self.host("mount", 400, name="mirror")
+        self.api("files?path=/mirror/pending", b"blocked", (400, 403, 404, 409))
+        wait_for(lambda: step("verify"), "recovering array", 900)
+        self.boot_again(protected=True)
+        if zfs:
+            opened = step("open")
+            self.host("recovery-open", name="mirror", token=opened["token"])
+        checked = wait_for(lambda: step("verify"), "unpublished replacement after boot", 180)
+        self.host("recovery-check", 400, name="mirror", token="stale")
+        self.host("recovery-check", name="mirror", token=checked["token"])
+        wait_for(lambda: step("ready"), "post-rebuild consistency check", 900)
+        self.api("files?path=/mirror/pending", b"blocked", (400, 403, 404, 409))
+        if self.ui_dir is not None:
+            self.browser_view("restore", pool="mirror", identity=self.pool("mirror")["uuid"])
+        else:
+            self.host("mount", name="mirror")
+        final = self.pool("mirror")
+        require(final["mounted"] and not final.get("protection") and not final.get("replacement") and
+                sorted(d["serial"] for d in final["disks"]) == ["ZSLMNAS-DATA-1", "ZSLMNAS-DATA-3"],
+                "the verified set did not replace the original registration")
+        require(self.api("content?path="+name, raw=True) == data, "replacement lost data")
+        self.release_file(name)
+        self.remove("mirror")
+        print("PASS  real "+("OpenZFS" if zfs else "MD")+" failed member replacement, replay refusal, reboot, verification and readback")
+
+    def test_raid(self, replace=False, missing=False):
         self.create("mirror", "1", ["vda", "vdb"])
         a = wait_for(self.healthy, "RAID resync", 1800)
         name, data = self.sample("mirror")
@@ -613,6 +808,9 @@ udevadm settle --timeout=20
         wait_for(lambda: any("保护" in msg["title"] and "mirror" in msg["title"]
                              for msg in self.api("overview")["alerts"]), "health notification")
         print("OK simulated member failure, kernel read-only remount, write refusal and alert")
+        if replace:
+            self.replacement(name, data, missing=missing)
+            return
         # An explicit --fail may make the old metadata ineligible for
         # --re-add. --add can rebuild the same lab disk from the live copy.
         self.sudo(guard+f'test "$(cat /sys/block/{dev}/md/degraded)" = 1; '
@@ -761,7 +959,7 @@ test "$(zpool get -H -o value health zslm_mirror)" = ONLINE
         require(not failed, "ZFS units still failed after module activation: "+failed[:400])
         print("OK no failed ZFS units after module activation", flush=True)
 
-    def test_zfs(self, archive, manifest, binary, web=False):
+    def test_zfs(self, archive, manifest, binary, web=False, containers=False):
         print("Building OpenZFS through the review and maintenance engine in the VM. DKMS may be slow.", flush=True)
         self.packages(archive, manifest, binary, zfs=True, web=web)
         # Debian may configure zfsutils-linux and try to load the module
@@ -831,8 +1029,8 @@ systemctl start zslm-nas-agent
         self.sudo(guard+"zfs list -H -t snapshot zslm_mirror@lab; zfs destroy zslm_mirror@lab")
         self.remove("mirror")
         print("OK OpenZFS mirror, offline import, GUID identity and snapshot guard")
-        for pool, level, letters in (("singlez", "zfs", "c"), ("parity", "zfs-raidz1", "def"),
-                                     ("double", "zfs-raidz2", "ghij"),
+        for pool, level, letters in (("singlez", "zfs", "c"), ("parity", "zfs-raidz1", "cde"),
+                                     ("double", "zfs-raidz2", "bcde"),
                                      ("stripe", "zfs-stripe", "abc"), ("triple", "zfs-mirror", "abc"),
                                      ("minone", "zfs-raidz1", "ab"), ("mintwo", "zfs-raidz2", "abc"),
                                      ("minthree", "zfs-raidz3", "abcd"), ("three", "zfs-raidz3", "abcde")):
@@ -840,6 +1038,8 @@ systemctl start zslm-nas-agent
             name, data = self.sample(pool)
             if pool == "singlez":
                 self.simulate_reinstall(pool, name, data)
+                if containers:
+                    runpy.run_path(str(LAB/"components_lab.py"))["test_zfs_library"](self, binary.parent, require)
             else:
                 self.host("unmount", name=pool)
                 require(self.pool(pool)["stage"] == "offline", "ZFS manual export")
@@ -850,6 +1050,17 @@ systemctl start zslm-nas-agent
             print("OK readback and empty removal", level)
         self.create("reusez", "zfs-raidz1", ["vda", "vdb", "vdc"])
         self.remove("reusez")
+        self.create("mirror", "zfs-mirror", ["vda", "vdb"])
+        name, data = self.sample("mirror")
+        self.sudo("""test "$(lsblk -dn -o SERIAL /dev/vda)" = ZSLMNAS-DATA-1
+test "$(lsblk -dn -o SERIAL /dev/vdb)" = ZSLMNAS-DATA-2
+test "$(lsblk -dn -o SERIAL /dev/vdc)" = ZSLMNAS-DATA-3
+test "$(zpool get -H -o value health zslm_mirror)" = ONLINE
+zpool offline zslm_mirror /dev/vdb1
+zpool status -LP zslm_mirror
+zpool status -g zslm_mirror""")
+        wait_for(lambda: self.pool("mirror").get("protection"), "protected ZFS for replacement", 90)
+        self.replacement(name, data, zfs=True)
         print("PASS  OpenZFS single, stripe, 2/3-way mirror, RAIDZ1/2/3, minimum widths, reimport and reuse")
 
     def run(self):
@@ -879,6 +1090,7 @@ def main():
     parser.add_argument("--candidate-deb", nargs=2, metavar=("LOCAL_FILE", "SHA256"),
                         help="upgrade this disposable VM with a trusted local build before testing")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--program", nargs=2, metavar=("NEW_INSTALLER","SHA256"), help="signed offline program update via browser-test.sh")
     mode.add_argument("--lifecycle", action="store_true", help="check stopped upgrade, remove and reinstall with --candidate-deb")
     mode.add_argument("--ups-mirror", type=Path, help="signed --infrastructure-lab NUT telemetry and a real UPS shutdown in QEMU")
     mode.add_argument("--interfaces", action="store_true", help="real systemd-networkd trials and rollback on a QEMU NIC")
@@ -895,11 +1107,15 @@ def main():
     mode.add_argument("--privacy", action="store_true", help="check account desktops, folder rules and private trash across boot")
     mode.add_argument("--applications", action="store_true", help="check scoped workers, reports and revocation after cold boot")
     mode.add_argument("--accounts", action="store_true", help="check promotion, demotion, password reset and suspension")
-    mode.add_argument("--initial-sync", choices=("1", "5", "6", "10"), help="exercise this MD level on new disks")
+    mode.add_argument("--missing", action="store_true", help="recover an MD mirror after a member is unplugged at shutdown")
+    mode.add_argument("--replace", action="store_true", help="recover an MD mirror on a new disk through the API")
+    mode.add_argument("--xfs", action="store_true", help="single disk and MD, offline restart and import")
+    mode.add_argument("--initial-sync", choices=("0", "1", "4", "5", "6", "10"), help="exercise this MD level on new disks")
     mode.add_argument("--containers-mirror", type=Path, help="test personal storage, signed apps and local Docker in a fresh guest")
     mode.add_argument("--sharing-mirror", type=Path, help="real SMB, NFSv4 and FTPS clients against a Debian --sharing-lab mirror")
     mode.add_argument("--package-mirror", type=Path, help="run the APT suite using a signed --zfs-lab mirror")
     mode.add_argument("--zfs-mirror", type=Path, help="run the OpenZFS suite with a signed --zfs-lab mirror")
+    parser.add_argument("--zfs-containers", action="store_true", help="also test Docker vfs on the temporary ZFS pool")
     parser.add_argument("--web-maintenance", action="store_true", help="drive signed package or ZFS installation via Web and systemd")
     parser.add_argument("--keyring", type=Path, default=os.environ.get("ZSLMNAS_DEBIAN_KEYRING",
                         "/usr/share/keyrings/debian-archive-keyring.gpg"))
@@ -909,33 +1125,43 @@ def main():
                 "use browser-test.sh --nested and the standard 20 GiB data disk")
     elif args.reference:
         parser.error("--reference requires --nested")
+    if args.zfs_containers and not args.zfs_mirror:
+        parser.error("--zfs-containers requires --zfs-mirror and the same signed mirror with --containers-lab")
     if args.web_maintenance and not (args.package_mirror or args.zfs_mirror):
         parser.error("--web-maintenance requires --package-mirror or --zfs-mirror")
+    if args.program and os.getenv("ZSLMNAS_UI_LAB") != "1":
+        parser.error("--program requires browser-test.sh")
     if args.lifecycle and not args.candidate_deb:
         parser.error("--lifecycle requires --candidate-deb")
     require(os.getuid() != 0 and sys.platform == "linux", "run as an ordinary Linux user")
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="zslm-nas-storage-") as tmp:
         wd = Path(tmp)
-        count = {"1": 2, "6": 4, "10": 4}.get(args.initial_sync, 3)
+        count = {"0": 2, "1": 2, "6": 4, "10": 4}.get(args.initial_sync, 3)
+        if args.autotask:
+            require(DATA_GIB >= 3, "AutoTask pool and checkpoint need a test drive of at least 3 GiB")
         if args.containers_mirror:
             require(DATA_GIB == 5 and os.getenv("ZSLMNAS_VM_BUS", "nvme") == "nvme",
                     "components requires ZSLMNAS_VM_DATA_GIB=5 and NVMe")
             count = 2
         if args.zfs_mirror:
-            count = 10
+            # Largest topology needs five drives. Reuse the same verified
+            # test disks after removal to include signature cleanup checks.
+            count = 5
         if args.standby or args.nested:
             count = 1
         if (args.autotask or args.applications or args.privacy or args.ups_mirror or args.link_probe or
                 args.interfaces or args.firewall or args.sharing_mirror or args.package_mirror or
-                args.accounts or args.lifecycle or args.availability or args.sftp):
+                args.accounts or args.lifecycle or args.program or args.availability or args.sftp):
             count = 0
         # No production data lives on the system disk. Supply a separately
         # verified, blank virtio disk for cases that need user-facing files.
-        scratch = args.applications or args.privacy or args.link_probe or args.sharing_mirror or args.lifecycle or args.sftp or args.hardware
+        scratch = args.program or args.autotask or args.applications or args.privacy or args.link_probe or args.sharing_mirror or args.lifecycle or args.sftp or args.hardware
         if scratch:
             count += 1
-        want = 12+DATA_GIB*count
+        # acceptance.py checks free disk every half-second in its opt-in
+        # sparse mode. Standalone runs reserve the entire data drive sizes.
+        want = 14 if os.getenv("ZSLMNAS_LAB_WATCHED") == "1" else 12+DATA_GIB*count
         require(shutil.disk_usage(tmp).free >= want*2**30, f"allow {want} GiB temporary space")
         manifest = wd/"verified.sha256"
         archive = args.zfs_mirror or args.package_mirror or args.sharing_mirror or args.ups_mirror or args.containers_mirror
@@ -943,6 +1169,7 @@ def main():
             subprocess.run([sys.executable, "-I", ROOT/"tools/debian-mirror.py", "--keyring", args.keyring,
                             "--containers-lab" if args.containers_mirror else "--infrastructure-lab" if args.ups_mirror
                             else "--sharing-lab" if args.sharing_mirror else "--zfs-lab",
+                            *(["--containers-lab"] if args.zfs_containers else []),
                             "--verify-only", "--checksums", manifest, archive],
                            check=True, timeout=600)
         if args.package_mirror or args.zfs_mirror:
@@ -960,6 +1187,9 @@ GOOS=linux GOARCH=amd64 GOAMD64=v1 go test -c -trimpath -tags aptlab -ldflags='-
         if args.link_probe:
             helpers["checked_copy"](Path(args.link_probe[0]), args.link_probe[1], wd/"link.iso")
         helpers["prepare_disk"](wd, args)
+        if args.program:
+            program = runpy.run_path(str(LAB/"program_lab.py"))
+            update = program["prepare"](args, wd, helpers["checked_copy"], require)
         if args.candidate_deb:
             path, sha = args.candidate_deb
             helpers["checked_copy"](Path(path), sha, wd/"candidate.deb")
@@ -974,6 +1204,7 @@ GOOS=linux GOARCH=amd64 GOAMD64=v1 go test -c -trimpath -tags aptlab -ldflags='-
                    ZSLMNAS_VM_DATA=str(count), ZSLMNAS_VM_BUS=os.getenv("ZSLMNAS_VM_BUS", "nvme"),
                    ZSLMNAS_VM_FIRMWARE=os.getenv("ZSLMNAS_VM_FIRMWARE", "uefi"),
                    ZSLMNAS_VM_REBOOT="1" if args.availability else "0")
+        env.pop("ZSLMNAS_VM_MISSING", None)
         child = subprocess.Popen([ROOT/"scripts/qemu.sh", "raw", vm, wd/"disk.img"], env=env,
                                  stdin=subprocess.DEVNULL)
         try:
@@ -987,9 +1218,13 @@ GOOS=linux GOARCH=amd64 GOAMD64=v1 go test -c -trimpath -tags aptlab -ldflags='-
                 subprocess.run([sys.executable, "-I", LAB/"monitor.py", vm, "powerdown"], check=True)
                 require(child.wait(240) == 0, "guest shutdown failed")
 
-            def power_cycle():
+            def power_cycle(missing=0):
                 nonlocal child
                 shutdown()
+                env.pop("ZSLMNAS_VM_MISSING", None)
+                if missing:
+                    require((args.missing or args.containers_mirror) and missing == 2, "unexpected disk omission")
+                    env["ZSLMNAS_VM_MISSING"] = str(missing)
                 child = subprocess.Popen([ROOT/"scripts/qemu.sh", "boot", vm], env=env, stdin=subprocess.DEVNULL)
                 # Only trust the original guest. Check its TLS leaf before
                 # sending credentials and keep the pinned SSH known_hosts.
@@ -1018,7 +1253,9 @@ GOOS=linux GOARCH=amd64 GOAMD64=v1 go test -c -trimpath -tags aptlab -ldflags='-
                 elif args.package_mirror:
                     guest.packages(archive, manifest, wd/"aptlab", web=args.web_maintenance)
                 elif args.zfs_mirror:
-                    guest.test_zfs(archive, manifest, wd/"aptlab", web=args.web_maintenance)
+                    guest.test_zfs(archive, manifest, wd/"aptlab", web=args.web_maintenance, containers=args.zfs_containers)
+                elif args.program:
+                    program["test"](guest, update, require, wait_for)
                 elif args.lifecycle:
                     guest.lifecycle(sha.lower())
                 elif args.availability:
@@ -1054,6 +1291,10 @@ GOOS=linux GOARCH=amd64 GOAMD64=v1 go test -c -trimpath -tags aptlab -ldflags='-
                     runpy.run_path(str(LAB/"application_lab.py"))["test"](guest, require, wait_for)
                 elif args.accounts:
                     runpy.run_path(str(LAB/"account_lab.py"))["test"](guest, wd, require)
+                elif args.replace or args.missing:
+                    guest.test_raid(replace=True, missing=args.missing)
+                elif args.xfs:
+                    guest.test_xfs()
                 elif args.initial_sync:
                     guest.test_md(args.initial_sync, count)
                 else:

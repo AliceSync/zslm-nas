@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/AliceSync/zslm-nas/internal/docker"
 	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
@@ -111,12 +110,13 @@ func (m *Machine) protect(ctx context.Context, v Volume, reason string) {
 		log.Printf("撤销卷 %s 发布失败: %v", v.Name, err)
 	}
 	m.withdrawExports(ctx, v.Name)
+	m.stopTaskOnPool(ctx, v.Name)
 	if err := secure.Save(m.guardFile(v.Name), protection{reason, time.Now().UTC()}); err != nil {
 		log.Printf("记录保护 %s 失败: %v", v.Name, err)
 	}
 	log.Printf("volume %s protected: %s", v.Name, reason)
 	stopCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	if err := docker.StopPool(stopCtx, m.db, v.Name); err != nil {
+	if err := m.guardDocker(stopCtx, v.Name); err != nil {
 		log.Printf("卷 %s 关联容器未确认停止，请立即检查 Docker: %v", v.Name, err)
 	}
 	cancel()
@@ -139,14 +139,14 @@ func (m *Machine) protect(ctx context.Context, v Volume, reason string) {
 		for _, line := range strings.Split(string(raw), "\n") {
 			f := strings.Fields(line)
 			i := slices.Index(f, "-")
-			if i < 6 || len(f) <= i+2 || f[4] != dir || f[i+1] != "ext4" {
+			if i < 6 || len(f) <= i+2 || f[4] != dir || f[i+1] != v.format() {
 				continue
 			}
 			name := strings.TrimPrefix(f[i+2], "/dev/")
 			if !driveName.MatchString(name) && !mdName.MatchString(name) && !dataPartName.MatchString(name) {
 				continue
 			}
-			id, err := m.ext4ID(ctx, "/dev/"+name)
+			id, err := m.filesystemID(ctx, "/dev/"+name, v.format())
 			same = err == nil && id == v.FSID
 		}
 		if !same {
@@ -269,6 +269,13 @@ func (m *Machine) resumeVolume(ctx context.Context, v Volume) error {
 	if reason == "" || strings.HasPrefix(reason, "保护记录异常") {
 		return errPlan
 	}
+	if err := m.fsAllowed(ctx, v, true); err != nil {
+		return err
+	}
+	v, err := m.finishReplacement(ctx, v)
+	if err != nil {
+		return err
+	}
 	members, err := m.resolve(ctx, v)
 	if err != nil {
 		return err
@@ -285,7 +292,7 @@ func (m *Machine) resumeVolume(ctx context.Context, v Volume) error {
 		}
 	}
 	dir := filepath.Join(m.volumes, v.Name)
-	kind := "ext4"
+	kind := v.format()
 	source := ""
 	if isZFS(v.Level) {
 		kind = "zfs"
@@ -311,7 +318,7 @@ func (m *Machine) resumeVolume(ctx context.Context, v Volume) error {
 			}
 			source = "/dev/" + a.Device
 		}
-		fsid, e := m.ext4ID(ctx, source)
+		fsid, e := m.filesystemID(ctx, source, v.format())
 		if e != nil || fsid != v.FSID {
 			return errFSID
 		}

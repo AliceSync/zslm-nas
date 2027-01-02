@@ -11,7 +11,9 @@ check_source
 sh -n installer/start
 sh -n installer/initramfs/zslmnas
 mkdir -p -- "$out"
-go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o "$out/installer" ./cmd/installer
+stamp=$(./scripts/source.sh --build-info)
+printf '%s\n' "$stamp" >"$out/BUILD-INFO"
+go build -mod=readonly -trimpath -buildvcs=false -ldflags="-s -w -buildid= -X github.com/AliceSync/zslm-nas/internal/version.stamp=$stamp" -o "$out/installer" ./cmd/installer
 # By default use the installed distribution packages. A non-root Debian
 # builder may opt in to the private tree from debian-mirror.py instead.
 font=/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc
@@ -35,4 +37,4 @@ install -m644 LICENSE packaging/GO-LICENSE internal/web/static/coast.png install
 install -m755 installer/start "$out/"
 ./scripts/version.sh >"$out/VERSION"
 cd "$out"
-sha256sum installer font.bin coast.png start zslmnas grub.cfg LICENSE GO-LICENSE FONT-LICENSE VERSION >SHA256SUMS
+sha256sum installer font.bin coast.png start zslmnas grub.cfg LICENSE GO-LICENSE FONT-LICENSE VERSION BUILD-INFO >SHA256SUMS

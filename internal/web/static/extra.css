@@ -181,3 +181,14 @@
 .tool-roots button .glyph{flex:none;color:var(--blue)}
 .tool-roots button:hover,.tool-roots button:focus-visible{color:var(--blue);border-color:currentColor}
 .tool-roots bdi{min-width:0;overflow-wrap:anywhere;white-space:normal}
+
+.card.package-outcome{padding:10px 14px}
+.package-outcome .grow{min-width:min(145px,100%);overflow-wrap:anywhere}
+.package-inventory .inventory-rows{min-height:0;max-height:min(440px,45vh)}
+.package-inventory .inventory-rows>div{flex:none;gap:8px}
+.package-inventory .check{font-weight:600;overflow-wrap:anywhere;white-space:normal}
+.package-inventory .stack-info{min-width:min(135px,100%)}
+.package-inventory .line>.grow{min-width:min(200px,100%)}
+.package-selection[hidden],.package-selection:empty{display:none}
+.feature-package strong,.feature-package p,.os-pane .selectable{overflow-wrap:anywhere}
+.feature-package .job-trace pre{max-height:22dvh}

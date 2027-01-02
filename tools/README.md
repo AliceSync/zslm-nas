@@ -23,6 +23,7 @@
 | `tools/lab/acceptance.py` | [串行运行隔离验收用例](../docs/QEMU.md#串行验收)，支持选择场景，保留日志、用时与截图 |
 | `tools/lab/smoke-debian.sh`、`guest-debian.sh` | [在新 Debian 13 控制台测试独立安装包](../docs/QEMU.md#单独测试-debian-安装包) |
 | `tools/lab/browser-test.sh`、`browser-session.mjs`、`smoke-host.mjs`、`storage-view.mjs`、`maintenance-view.mjs` | `--entry` 验证浏览器注册、同名 Web SSH 和重启提示，`--raid1` 验证双盘，`--rebuild` 验证找回原池和释放重建，`--vm` 验证嵌套虚拟机和关机保护，`--maintenance` 验证[下载停止与编译进度](../docs/QEMU.md#用浏览器核对维护任务) |
+| `tools/lab/program_lab.py`、`program-view.mjs` | [临时签名、程序更新、重启读回与撤销](../docs/QEMU.md#换盘离线修复和程序更新) |
 | `tools/lab/nested.py`、`nested-view.mjs` | `browser-test.sh --nested` 完整试装、网卡接入、硬盘首启与注册检查，见[图形控制台](#嵌套虚拟机与图形控制台) |
 | `tools/lab/availability.py`、`sftp_lab.py` | 由 `smoke-storage.py` 调用的[启动故障与 SFTP 测试](../docs/QEMU.md#可访问性共享与休眠) |
 | `tools/lab/smoke-storage.py`、`account_lab.py`、`hardware.py` | [账户撤销、单盘、RAID 故障、旧池接管、虚拟硬件和 OpenZFS](../docs/QEMU.md#存储池和保护测试) |

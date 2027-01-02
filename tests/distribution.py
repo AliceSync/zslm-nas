@@ -186,6 +186,26 @@ esac
                     self.assertEqual(sorted(Path(a).name for a in args if a.startswith(str(self.assets)+"/")),
                                      sorted(names + ["SHA256SUMS"]))
                     output.unlink()
+                metadata = call("./scripts/source.sh", "--build-info", env=env).strip()
+                build = call("./scripts/version.sh", "--build", env=env).strip()
+                self.assertRegex(build, r"^\d{8}\.\d{6}-[a-f0-9]{12}$")
+                self.assertTrue(build.endswith(metadata.split(".")[-1][:12]))
+                self.assertIn("<!-- zslm-nas-build=" + metadata + " -->", args)
+                self.assertIn(build, args[args.index("--title")+1])
+                self.assertNotIn("--prerelease", args)
+                test_tag = f"{tag}-dev.{build}.{mode}"
+                for publish in ("false", "true"):
+                    call(*cmd, publish, "true", env={**env, "REFS": "refs/tags/" + tag})
+                    args = output.read_text().splitlines()
+                    self.assertEqual(args[2], test_tag)
+                    self.assertIn("--prerelease", args)
+                    self.assertIn("--latest=false", args)
+                    self.assertEqual("--draft" in args, publish == "false")
+                    self.assertIn("<!-- zslm-nas-build=" + metadata + " -->", args)
+                    output.unlink()
+                call(*cmd, "true", "true", env={**env, "DRAFTS": test_tag}, ok=False)
+                call(*cmd, "true", "other", env=env, ok=False)
+                self.assertFalse(output.exists())
                 for var, value in (("REFS", "refs/tags/" + tag), ("DRAFTS", tag)):
                     call(*cmd, "true", env={**env, var: value}, ok=False)
                     self.assertFalse(output.exists())
@@ -299,20 +319,20 @@ esac
         base = ["python3", "-I", "tools/lab/acceptance.py", "local.img.xz", sha, output, "--dry-run"]
         cases = call(*base, "--iso", "local.iso", sha, "--sharing-mirror", "sharing", "--zfs-mirror", "zfs",
                      "--infrastructure-mirror", "infrastructure", "--containers-mirror", "docker", "--probe", "test.iso", sha,
-                     "--deb", "nas.deb", sha, "--autotask", "auto.tar.gz", "--relay", "server.tar.gz", sha).split()[1:]
+                     "--program", "new.tar.gz", sha, "--sparse-lab", "--deb", "nas.deb", sha, "--autotask", "auto.tar.gz", "--relay", "server.tar.gz", sha).split()[1:]
         self.assertEqual(len(cases), len(set(cases)))
         script = runpy.run_path(str(ROOT/"tools/lab/acceptance.py"))
         self.assertEqual(set(cases), set(script["CASES"]))
         self.assertEqual(script["SYSTEM"]["fault"], [])
         self.assertIn("--member", script["MEDIA"]["member"])
         self.assertIn("--partition-member", script["MEDIA"]["partition"])
-        for name in ("interfaces", "firewall", "applications", "privacy"):
+        for name in ("interfaces", "firewall", "applications", "privacy", "missing"):
             self.assertEqual(script["SYSTEM"][name], ["--"+name])
         for level in ("5", "6", "10"):
             self.assertEqual(script["SYSTEM"]["raid"+level], ["--initial-sync", level])
         self.assertEqual(call(*base).split()[1:], script["DEFAULT"])
         self.assertEqual(call(*base, "--only", "sftp", "accounts").strip(), "Tests: sftp accounts")
-        for args in (["autotask"], ["nested"], ["member"], ["link"], ["ups"], ["sharing"], ["components"], ["packages"], ["relay"], ["lifecycle"], ["raid1", "raid1"], ["other"]):
+        for args in (["program"], ["autotask"], ["nested"], ["member"], ["link"], ["ups"], ["sharing"], ["components"], ["packages"], ["relay"], ["lifecycle"], ["raid1", "raid1"], ["other"]):
             call(*base, "--only", *args, ok=False)
         call(*base, "--iso", "media.iso", "bad checksum", ok=False)
         self.assertFalse(output.exists())
@@ -363,6 +383,12 @@ esac
         call(*boot, env=env)
         self.assertNotIn(str(iso), args.read_text())
         self.assertIn("nvme,drive=os", args.read_text())
+        call(*boot, env=dict(env, ZSLMNAS_VM_MISSING="2"))
+        self.assertNotIn("drive=d2,", args.read_text())
+        self.assertIn("drive=d1,", args.read_text())
+        self.assertEqual((vm/"data2.img").stat().st_size, 20*2**30)
+        for bad in ("-1", "3", "02", "1+1", "all"):
+            call(*boot, env=dict(env, ZSLMNAS_VM_MISSING=bad), ok=False)
         (vm/"data1.img").unlink()
         (vm/"data1.img").symlink_to(iso)
         call(*boot, env=env, ok=False)
@@ -410,8 +436,8 @@ esac
             html = (site / page).read_text()
             self.assertNotRegex(html, r"@[A-Z_]+@|AliceSync/zslm-nas|下载中心|assets/store\.png")
             if page == "index.html":
-                for shot in ("sharing", "homes", "events", "hardware", "progress", "firewall",
-                             "network", "ups", "transfers", "storage-tools", "night", "shortcuts", "directory-access",
+                for shot in ("app-data", "pool-quotas", "packages", "replace-preview", "sharing", "homes", "events", "hardware", "progress", "firewall",
+                             "network", "ups", "transfers", "storage-tools", "night", "shortcuts", "directory-access", "permission-pages", "tool-pages", "directory-pages",
                              "routes", "memory", "updates", "shop", "docker", "file-jobs", "addon-catalog",
                              "trash", "web-ssh", "addon-install", "autotask", "autotask-night"):
                     self.assertIn(f'data-img="{shot}"', html)
@@ -468,7 +494,7 @@ esac
         with tarfile.open(self.assets / SOURCE) as archive:
             paths = {entry.name.split("/", 1)[1] for entry in archive}
         registered = call("git", "ls-files", env=env, cwd=source).splitlines()
-        self.assertEqual(paths, set(registered))
+        self.assertEqual(paths, set(registered) | {'BUILD-INFO'})
         # A candidate build must use the exact same files as the source kit.
         check = """. ./scripts/offline.sh
 release_tree "$1"
@@ -476,6 +502,15 @@ test -f docs/user.md && ! test -e docs/local.md && ! test -e tests/scratch.mjs &
 ! test -e docs/personal.png && ! test -d .git
 """
         call("sh", "-eu", "-c", check, "snapshot", self.assets, cwd=source, env=env)
+        checkout = self.assets / "checkout" / SOURCE.removesuffix(".tar.gz")
+        for empty in ("gnapp","examples","tools/lab","cloud","website","tests"):
+            (checkout/empty).mkdir(parents=True, exist_ok=True)
+        first = call("./scripts/source.sh", "--build-info", env=env, cwd=source)
+        self.assertEqual(first, call("./scripts/source.sh", "--build-info", cwd=checkout, env=env))
+        self.assertNotIn("private", first)
+        (checkout / "go.mod").write_text("changed implementation")
+        self.assertNotEqual(first, call("./scripts/source.sh", "--build-info", cwd=checkout, env=env))
+        call("./scripts/source.sh", "--build-info", env=dict(env, ZSLMNAS_BUILD_EPOCH="invalid"), cwd=source, ok=False)
         (source / "docs/user.md").unlink()
         call("./scripts/source.sh", self.path / "bad-export", cwd=source, env=env, ok=False)
 
@@ -494,6 +529,11 @@ test -f docs/user.md && ! test -e docs/local.md && ! test -e tests/scratch.mjs &
                 self.assertNotIn(name, members)
                 members.add(name)
                 self.assertNotRegex(name, r"^(\.git/|dist/|lab/)|\.(key|pem|deb|img|iso|env)$")
+                if name == "BUILD-INFO":
+                    stamp = archive.extractfile(entry).read().decode()
+                    self.assertEqual(stamp, call("./scripts/source.sh", "--build-info"))
+                    self.assertRegex(stamp, r"^[0-9]{1,10}\.(?:local|[0-9a-f]{40,64}(?:-dirty)?)\.[0-9a-f]{64}\n$")
+                    continue
                 if os.access(ROOT / name, os.X_OK):
                     self.assertTrue(entry.mode & 0o100, name)
                 self.assertEqual(hashlib.sha256(archive.extractfile(entry).read()).digest(),
@@ -505,7 +545,11 @@ test -f docs/user.md && ! test -e docs/local.md && ! test -e tests/scratch.mjs &
                      "cloud/server/web_test.go", "cloud/cmd/zslm-nas-server/main_test.go", "cloud/protocol/protocol_test.go",
                      "docs/SHARING.md", "docs/CORE-PLAN.md", "docs/CONSOLE.md", "internal/web/static/logs.js",
                      "docs/PLAN-0.8.md", "docs/images/install-member.png", "docs/images/storage-tools.png",
-                     "docs/DEFERRED.md", "docs/PLAN-0.9-CONTINUED.md", "docs/images/install-confirm.png",
+                     "docs/DEFERRED.md", "docs/PLAN-0.9-CONTINUED.md", "docs/PLAN-0.9-STORAGE.md",
+                     "docs/images/packages.png", "docs/images/docker-storage.png", "docs/images/app-bindings.png", "docs/images/app-data.png", "docs/images/pool-quotas.png",
+                     "docs/images/directory-pages.png", "docs/images/permission-pages.png", "docs/images/tool-pages.png",
+                     "docs/images/replace-preview.png", "docs/images/replace-ready.png", "docs/images/install-confirm.png",
+                     "docs/images/addon-install.png", "docs/images/addon-active.png",
                      "cmd/gnapp/v2.go", "gnapp/v2/package.go", "gnapp/v2/runtime.go", "examples/notebook/main.go",
                      "examples/notebook/app.json", "internal/shop/runtime.go", "internal/shop/config.go",
                      "internal/host/system_partition.go", "internal/host/swap.go", "internal/appliance/space.go",
@@ -533,7 +577,7 @@ test -f docs/user.md && ! test -e docs/local.md && ! test -e tests/scratch.mjs &
                      "internal/appliance/progress.go", "internal/vault/quota.go", "internal/model/share.go",
                      "internal/sharing/config.go", "internal/web/shares.go", "internal/web/static/shares.js",
                      "packaging/zslm-nas-smb.service", "packaging/zslm-nas-ftp.service", "packaging/zslm-nas-nfs.service",
-                     "tools/lab/acceptance.py", "tools/lab/components_lab.py", "tools/lab/privacy_lab.py", "tools/lab/nested.py", "tools/lab/nested-view.mjs",
+                     "tools/lab/acceptance.py", "tools/lab/program_lab.py", "tools/lab/program-view.mjs", "tools/lab/components_lab.py", "tools/lab/privacy_lab.py", "tools/lab/nested.py", "tools/lab/nested-view.mjs",
                      "cmd/installer/spare.network", "internal/web/static/folder-access.js", "internal/web/static/shortcuts.js",
                      "internal/web/folder_access.go", "internal/model/folders.go", "internal/ports/bindings.go",
                      "tools/lab/sharing_lab.py", "tools/lab/hardware.py", "tools/lab/browser-test.sh",
@@ -555,7 +599,7 @@ test -f docs/user.md && ! test -e docs/local.md && ! test -e tests/scratch.mjs &
                      "internal/otpqr/encode.go", "internal/otpqr/encode_test.go",
                      "tools/lab/smoke-debian.sh", "tools/lab/guest-debian.sh",
                      "tools/lab/verify-images.sh", "tools/lab/verify-rebuild.sh", "scripts/pack-site.sh", "installer/start",
-                     "internal/version/version.go", "LICENSE", "tests/distribution.py"):
+                     "internal/version/version.go", "BUILD-INFO", "LICENSE", "tests/distribution.py"):
             self.assertIn(name, members)
 
 

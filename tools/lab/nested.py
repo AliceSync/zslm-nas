@@ -38,6 +38,7 @@ def test(g, wd, digest, require, wait_for):
     require(v["name"] == "nested" and v["sha256"] == digest and not v["iso"] and
             v.get("network") and v["nic"] == "virtio" and v["state"] == "running" and len(v["disks"]) == 1 and
             v["disks"][0]["fsid"] == pool["fsid"], "guest identity or eject mismatch")
+    g.host("unmount", 400, name="vmdata")
     net = g.api("host?op=vm-network")["vmNetwork"]
     require(net["subnet"] == "192.168.122.0/24" and net["active"] and net["ports"] == 1, "isolated lab NAT")
     mac = "52:54:00:"+":".join(v["uuid"][i:i+2] for i in (0, 2, 4))
@@ -130,6 +131,11 @@ journalctl --sync
             "guest identity, disk or mapping changed on host reboot")
     g.passt_route()
     ident["revision"] = saved["revision"]
+    g.host("unmount", name="vmdata")
+    g.host("delete-plan", 400, name="vmdata")
+    g.host("vm", 400, action="start", **ident)
+    g.host("mount", name="vmdata")
+    print("PASS  VM holds its running disk, offline maintenance when shut down, no start on missing pool")
     g.host("vm", action="start", **ident)
     wait_for(mapped_web, "same installed guest after host power cycle", 520)
     print("PASS  outer ACPI shutdown waited for libvirt, original nested guest and TLS recovered")

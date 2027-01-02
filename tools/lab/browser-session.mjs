@@ -97,8 +97,18 @@ export async function signedInGuest(verify) {
       f.elements.password.value=arguments[1]
       f.requestSubmit()`,user,password)
     await show('#desktop-widget .widget-live')
-    await verify({js,shot,show,until,click,send,input})
+    let failure
+    try{await verify({js,shot,show,until,click,send,input})}catch(e){failure=e}
     const errors=(await send('log',{type:'browser'})).filter(x=>x.level==='SEVERE')
+    // Never dump console strings, user data, URLs with queries or credentials.
+    for(const event of errors.slice(0,8)){
+      const text=String(event.message)
+      const route=text.match(/https:\/\/127\.0\.0\.1:\d+(\/(?:api\/[a-z-]{1,28}|[a-z-]{1,28}\.(?:js|css)))(?:[?\s:]|$)/)?.[1]
+      const action=text.match(/[?&]op=([a-z-]{1,28})(?:[&\s]|$)/)?.[1]
+      const type=text.match(/\b(?:[45]\d\d|net::ERR_[A-Z_]+|TypeError|ReferenceError|SyntaxError|RangeError)\b/)?.[0]
+      console.error('SEVERE',route||'browser',action||'-',type||'other')
+    }
+    if(failure)throw failure
     assert.equal(errors.length,0,'unexpected severe browser errors')
   })
 }

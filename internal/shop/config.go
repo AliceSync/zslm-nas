@@ -9,12 +9,15 @@ import (
 	"github.com/AliceSync/zslm-nas/internal/secure"
 )
 
-func (m *Manager) configPath(b Build) string { return filepath.Join(m.config, b.Manifest.ID, b.Data) }
 func (m *Manager) loadConfig(b Build, id string) ([]byte, error) {
 	if !secure.Hex(id, 16) {
 		return nil, ErrChanged
 	}
-	v, e := ordinary(filepath.Join(m.configPath(b), id), b.Manifest.Resources.ConfigKiB*1024, 0600)
+	dir, e := m.configPath(b, false)
+	if e != nil {
+		return nil, e
+	}
+	v, e := ordinary(filepath.Join(dir, id), b.Manifest.Resources.ConfigKiB*1024, 0600)
 	if os.IsNotExist(e) {
 		return nil, nil
 	}
@@ -24,8 +27,8 @@ func (m *Manager) storeConfig(b Build, id string, v []byte) error {
 	if !secure.Hex(id, 16) || len(v) > b.Manifest.Resources.ConfigKiB*1024 {
 		return ErrLimit
 	}
-	dir := m.configPath(b)
-	if e := os.MkdirAll(dir, 0700); e != nil {
+	dir, e := m.configPath(b, false)
+	if e != nil {
 		return e
 	}
 	if e := room(dir, int64(len(v))+65536); e != nil {
@@ -44,7 +47,11 @@ func (m *Manager) storeConfig(b Build, id string, v []byte) error {
 // Copy only bounded instance records. Rollback switches the selected binary
 // and its data generation in one registry write, never a half-migrated state.
 func (m *Manager) copyConfig(src, dst Build) error {
-	names, e := os.ReadDir(m.configPath(src))
+	dir, e := m.configPath(src, false)
+	if e != nil {
+		return e
+	}
+	names, e := os.ReadDir(dir)
 	if os.IsNotExist(e) {
 		return nil
 	}
@@ -60,7 +67,7 @@ func (m *Manager) copyConfig(src, dst Build) error {
 			return e
 		}
 		if e = m.storeConfig(dst, ent.Name(), value); e != nil {
-			_ = os.RemoveAll(m.configPath(dst))
+			_ = m.dropConfig(dst)
 			return e
 		}
 	}

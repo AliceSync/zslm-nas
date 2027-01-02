@@ -16,7 +16,8 @@ function releaseAPI(){
     const release=(version,files,server=false)=>{
       const tag=(server?'server-v':'v')+version
       const assets=['SHA256SUMS',...files.map(f=>(server?'zslm-nas-server-':'zslm-nas-')+version+'-'+f)]
-      return {tag_name:tag,draft:false,prerelease:false,assets:assets.map(name=>({
+      const body='<!-- zslm-nas-build=1700000000.'+'a'.repeat(40)+'.'+'b'.repeat(64)+' -->'
+      return {tag_name:tag,body,draft:false,prerelease:false,assets:assets.map(name=>({
         state:'uploaded',name,size:1024**2,
         browser_download_url:'https://github.com/'+repo+'/releases/download/'+tag+'/'+name
       }))}
@@ -41,6 +42,10 @@ export async function checkWebsite(root,{send,js,click,until,resize,has}){
     await js('document.querySelectorAll("img").forEach(i=>i.loading="eager")')
     await until(()=>js('return [...document.images].every(i=>i.complete && i.naturalWidth>0)'),
                 'missing site image on '+name)
+    assert.deepEqual(await js(`return [...document.images].filter(i=>i.src.endsWith(".png")&&
+      i.hasAttribute("width")&&i.hasAttribute("height")&&
+      i.naturalWidth*Number(i.getAttribute("height"))!==i.naturalHeight*Number(i.getAttribute("width")))
+      .map(i=>i.getAttribute("src"))`),[], 'wrong reserved image ratio on '+name)
     const dir=process.env.SITE_SHOTS
     if(!dir)return
     await mkdir(dir,{recursive:true,mode:0o700})
@@ -56,6 +61,9 @@ export async function checkWebsite(root,{send,js,click,until,resize,has}){
       await resize(width,900,width<=390)
       const sizes=await js('return [document.documentElement.scrollWidth,innerWidth]')
       assert(sizes[0]<=sizes[1],'page overflow at '+width)
+      const rows=await js(`const groups=[...document.querySelectorAll(".showcase [data-category]")]
+        return [...new Set(groups.map(el=>el.offsetTop))].map(top=>groups.filter(el=>el.offsetTop===top).length)`)
+      if(rows.length)assert.deepEqual(rows,width>880?[8]:[4,4],'unbalanced categories at '+width)
     }
     await resize(1280,900)
     assert.deepEqual(await js(`return [...document.querySelectorAll('a[href^="#"]')].filter(
@@ -84,9 +92,12 @@ export async function checkWebsite(root,{send,js,click,until,resize,has}){
     await layout()
     const choices=await js('return Array.from(document.querySelectorAll(".showcase [data-img]"),b=>b.dataset.img)')
     assert.equal(new Set(choices).size,choices.length)
-    for(const item of ['storage','storage-tools','shop','addon-catalog','docker','file-jobs','memory','updates','routes','autotask','autotask-night','addon-install','night','shortcuts','trash','web-ssh','network','ups','directory-access','transfers','firewall','progress','hardware','linux-guest','cloud-remote','cloud-network'])assert(choices.includes(item))
+    for(const item of ['storage','storage-tools','tool-pages','permission-pages','app-data','pool-quotas','directory-pages','packages','replace-preview','shop','addon-catalog','docker','file-jobs','memory','updates','routes','autotask','autotask-night','addon-install','night','shortcuts','trash','web-ssh','network','ups','directory-access','transfers','firewall','progress','hardware','linux-guest','cloud-remote','cloud-network'])assert(choices.includes(item))
     for(const item of choices)await gallery(item)
     await resize(320,900,true)
+    await gallery('tool-pages')
+    await gallery('directory-pages')
+    await gallery('permission-pages')
     await gallery('directory-access')
     await gallery('ups')
     await clickInView('[data-category=access]')
@@ -110,6 +121,7 @@ export async function checkWebsite(root,{send,js,click,until,resize,has}){
         [url+'zslm-nas-'+v+'-'+suffix,url+'SHA256SUMS'])
     }
     await has('[data-version]','1.4.0')
+    await has('[data-kind=installer] .release-info','构建 20231114.221320-bbbbbbbbbbbb')
     await gallery('install-wifi')
     await gallery('install-network')
     await send('url',{url:page('install')+'?offline'})

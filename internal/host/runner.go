@@ -89,7 +89,10 @@ func features() Features {
 	_, e := os.Stat("/dev/kvm")
 	ext4 := available(mkfs) && available(wipefs) && available(blkid)
 	f := Features{Single: ext4, RAID: ext4 && available(mdadm), SMART: available(smartctl), Libvirt: available(virsh), KVM: e == nil}
+	f.XFS = available(mkfsXFS) && available(repairXFS) && available(wipefs) && available(blkid)
 	f.UEFI = firmwareReady()
+	f.Passt = available("/usr/bin/passt")
+	f.DHCP = available("/usr/sbin/dnsmasq")
 	f.detectZFS()
 	return f
 }

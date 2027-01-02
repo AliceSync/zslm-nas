@@ -1,4 +1,7 @@
-import {prompts,$,$$,state,api,esc,pill,action,check,field,select,notice,openApp,empty,hint,bytes,loading,date,pre,localDownload,tile,parent} from './core.js'
+import {prompts,$,$$,state,api,esc,pill,action,check,field,select,notice,openApp,empty,hint,bytes,loading,date,pre,localDownload,tile,parent,poolTitle} from './core.js'
+import {pickGranted} from './files.js'
+import {editPlacement} from './placement.js'
+import {pageRows} from './pages.js'
 import {permissionTitle,networkTitle,grantDetails,editGrant} from './grants.js'
 
 const labels={discover:'发现',installed:'已安装',permissions:'权限',trust:'来源与信任'}
@@ -13,7 +16,7 @@ const actualDate=unix=>date(new Date(unix*1000).toISOString())
 const description=(p,added=[])=>{
  const m=p.manifest,r=m.resources
  return `<div class="stack shop-item"><strong>${esc(m.name+' · '+m.version)}</strong>${muted(m.summary)}${line('发行者',m.publisher)}${line('应用标识',m.id)}${line('兼容性',m.platform+' · 作死Nas ≥ '+m.minimum+' · 配置格式 '+m.schema)}
- ${line('资源上限',`内存 ${r.memoryMiB} MiB · CPU ${r.cpuPercent}% · ${r.tasks} 个任务`)}${line('配置上限',r.configKiB+' KiB / 用户')}
+ ${line('资源上限',`内存 ${r.memoryMiB} MiB · CPU ${r.cpuPercent}% · ${r.tasks} 个任务`)}${line('配置上限',r.configKiB+' KiB / 用户')}${p.approval||p.installed||p.data?line('私有配置位置',p.location?.pool?poolTitle(p.location.pool)+' / system/apps/'+m.id:'未分配'):''}
  ${m.permissions.length?m.permissions.map(v=>`<div class="stack compact"><div class="line"><strong>${esc(permissionTitle[v.name])}</strong>${added.includes(v.name)?pill('新增','blue'):''}</div>${muted(v.reason)}</div>`).join(''):hint('无额外权限声明')}
  ${line('发行公钥',m.key)}${line('包 SHA-256',p.digest)}${p.notes?muted(p.notes):''}</div>`
 }
@@ -31,7 +34,7 @@ function picker(title,name,accept){
 export async function shop(w){
  const {dialog,view}=prompts(w)
  let st,current,seq=0,busy=false,chosen,runner
- const send=(action,p,extra={})=>api('shop',{action,id:p?.manifest.id,digest:p?.digest,token:st.token,revision:st.revision,...extra})
+ const send=(action,p,extra={},signal)=>api('shop',{action,id:p?.manifest.id,digest:p?.digest,token:st.token,revision:st.revision,...extra},{signal})
  const activeGrant=(p,user=state.me.user)=>st.instances.find(g=>g.app===p.manifest.id&&g.user===user&&g.enabled&&g.digest===p.digest)
  const blocked=k=>st.revokedKeys?.includes(st.fingerprints?.[k.public])
  const cards=list=>list.length?`${field('搜索','search','','search','placeholder="应用名、发行者、版本或标识"')}<div class="shop-grid">${list.join('')}</div><div data-none hidden>${empty('没有匹配的应用','shop')}</div>`:''
@@ -45,7 +48,7 @@ export async function shop(w){
    const blockedPackage=st.revokedPackages?.includes(p.digest)
    const caption=!old||old.retained?'下载并核对':old.digest===p.digest?'修复安装':'选择版本'
    const button=!trusted||st.expired||blockedPackage?'':compact(caption,'online',p.digest,'primary')
-   return appCard(p,muted(bytes(p.size)+' · 作死Nas ≥ '+m.minimum)+(p.notes?muted(p.notes):''),compact('详情','details',p.digest)+button,
+   return appCard(p,muted(bytes(p.size)+' · 作死Nas ≥ '+m.minimum)+(p.notes?muted(p.notes):''),compact('详情','details',p.digest)+(st.manage?compact('数据位置','app-pool',m.id):'')+button,
     blockedPackage?pill('已吊销','red'):!trusted?pill('发行者未授权','gray'):m.version.includes('-rc.')?pill('候选版','blue'):'')
   }))||empty(st.source.url?'暂无已同步的应用':'尚未设置在线目录','shop','离线包同样需要独立信任发行者公钥。'))
  }
@@ -54,6 +57,7 @@ export async function shop(w){
   let buttons=btn('详情','package')
   if(p.active&&activeGrant(p))buttons=btn('打开','launchApp','primary')+buttons
   if(st.manage){
+   buttons+=btn('数据位置','app-pool')
    if(p.retained)buttons+=btn('备份配置','backups')+btn('清除数据','purge','danger')
    else buttons+=btn('授权','assign')+btn(p.active?'停止':'启动',p.active?'stop':'start')+btn(p.auto?'取消自启':'开机启用','auto')+
     btn('配置与备份','backups')+(p.previous?btn('回退到 '+p.previous.manifest.version,'rollback'):'')+(st.demo?'':btn('卸载','uninstall','danger'))
@@ -68,12 +72,12 @@ export async function shop(w){
   chosen=valid.manifest.id
   const rows=st.instances.filter(g=>g.app===chosen)
   return `<div class="space-between wrap">${select('应用','app',Object.fromEntries(list.map(v=>[v.manifest.id,v.manifest.name+' · '+v.manifest.version])),chosen)}${compact('分配用户','assign',chosen,'primary')}</div>`+
-   (rows.map(g=>{
+   '<div class="stack grant-users">'+(rows.map(g=>{
     const btn=(label,op,kind)=>compact(label,op,g.app,kind,g.user)
     const active=g.enabled&&g.digest===valid.digest
     return item(g.user,muted(`${g.directories?.length||0} 个目录 · ${networkTitle[g.network.mode]} · ${g.every?'每 '+g.every+' 分钟':'按需运行'}`),
      btn('编辑权限','assign')+(active?btn('实际权限','effective')+btn('撤销授权','disable','danger'):''),active?pill('已授权'):pill('已暂停','gray'))
-   }).join('')||empty('未向任何用户授权','policy','应用安装后默认不能使用用户目录或访问网络。'))
+   }).join('')||empty('未向任何用户授权','policy','应用安装后默认不能使用用户目录或访问网络。'))+'</div>'
  }
  const trust=()=>{
   const summary=item('目录来源',muted(st.source.url||'未配置，当前仅支持离线安装'),compact('服务分流','routes')+(st.demo?'':compact('设置地址','source')+(st.source.url?compact('移除来源','clear'):''))
@@ -90,6 +94,7 @@ export async function shop(w){
   const tabs=st.manage?`<div class="tabs">${Object.entries(labels).map(([k,name])=>`<button data-act="tab" data-tab="${k}" class="${current===k?'active':''}" aria-pressed="${current===k}">${name}</button>`).join('')}</div>`:''
   const status=st.demo?hint('演示环境仅运行内置便笺模拟，不会安装外来程序。'):''
   w.html(`<div class="page shop-view">${top}${tabs}<div class="stack">${status}${({discover,installed,permissions:grantList,trust})[current]()}</div></div>`)
+  pageRows($('.grant-users',w.body),{label:'搜索授权用户',search:el=>el.textContent})
   const search=$('[name=search]',w.body)
   if(search)search.oninput=()=>{
    let visible=0
@@ -189,23 +194,15 @@ export async function shop(w){
  }
  async function browse(){
   const {p,g}=runner
-  let dir=runner.folder,cursor=''
-  const root=g.directories.find(d=>dir===d.path||dir.startsWith(d.path+'/')).path
+  const dir=runner.folder,root=g.directories.find(d=>dir===d.path||dir.startsWith(d.path+'/'))?.path
   const allow=p.manifest.permissions.some(v=>v.name==='read')
-  for(;;){
-   const v=await send('browse',p,{event:{folder:dir},cursor})
-   const available=(v.items||[]).filter(f=>f.dir||(allow&&(f.rights&2)&&f.size<=262144))
-   const choices={current:'使用当前目录',...dir!==root&&{parent:'返回上一级'},...Object.fromEntries(available.map((f,i)=>['f'+i,(f.dir?'目录 · ':'文件 · ')+f.name])),...v.next&&{more:'下一页…'}}
-   const res=await dialog('选择授权范围内的文件',muted(dir)+select('目录或文件','target',choices)+hint(allow?'可提交单个不超过 256 KiB 的文件。':'应用没有读取文件正文的授权。'),{ok:'选择'})
-   if(!res)return
-   if(res.target==='current')return changeFolder(dir)
-   if(res.target==='more'){cursor=v.next;continue}
-   cursor=''
-   if(res.target==='parent'){dir=parent(dir);continue}
-   const entry=available[+res.target.slice(1)]
-   if(!entry.dir)return changeFolder(dir,entry.name)
-   dir=entry.path
-  }
+  const entries=(folder,cursor,query,signal)=>send('browse',p,{event:{folder},cursor,query,foldersOnly:!allow},signal)
+  const item=await pickGranted(w,root,dir,entries,{title:'选择授权范围内的文件',foldersOnly:!allow,
+   accept:v=>(v.rights&2)&&v.size<=262144,
+   help:allow?'可提交目录或不超过 256 KiB 的单个文件。':'此应用只能选择目录。'})
+  if(!item||w.closed||runner?.g!==g)return
+  if(item.dir)changeFolder(item.path)
+  else changeFolder(parent(item.path),item.name)
  }
  async function sources(op,key){
   if(op==='routes')return openApp('system',{tab:'routes'})
@@ -253,6 +250,7 @@ export async function shop(w){
   if(!st)return
   if(op==='tab'){current=b.dataset.tab;draw();return}
   if(op==='logs')return openApp('events')
+  if(op==='app-pool')return editPlacement(w,'app:'+b.dataset.id)
   ++seq;busy=true
   const key=b.dataset.id,user=b.dataset.user
   try{

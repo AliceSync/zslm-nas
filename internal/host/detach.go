@@ -70,7 +70,7 @@ func (m *Machine) detachSource(ctx context.Context, v Volume, dir string) ([]Dis
 	if len(disks) == 0 || !generationUnchanged(disks) {
 		return nil, "", errIdentity
 	}
-	kind, src := "ext4", ""
+	kind, src := v.format(), ""
 	switch {
 	case v.Level == "single" && len(disks) == 1:
 		src = "/dev/" + disks[0].Name
@@ -96,8 +96,8 @@ func (m *Machine) detachSource(ctx context.Context, v Volume, dir string) ([]Dis
 	default:
 		return nil, "", errPlan
 	}
-	if kind == "ext4" {
-		id, e := m.ext4ID(ctx, src)
+	if blockFormat(kind) {
+		id, e := m.filesystemID(ctx, src, kind)
 		if e != nil || id != v.FSID {
 			return nil, "", errFSID
 		}
@@ -120,6 +120,14 @@ func (m *Machine) detach(ctx context.Context, r Request) (Reply, error) {
 	for _, v := range vs {
 		if v.Name != name {
 			continue
+		}
+		if v.Replacement != nil {
+			return Reply{}, errRebuilding
+		}
+		if v.Name != "" {
+			if err := m.fsAllowed(ctx, v, false); err != nil {
+				return Reply{}, err
+			}
 		}
 		dir := filepath.Join(m.volumes, name)
 		disks, src, err := m.detachSource(ctx, v, dir)

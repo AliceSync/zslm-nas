@@ -2,6 +2,7 @@
 Description=ZSLM NAS isolated AutoTask instance
 After=network.target local-fs.target
 ConditionPathExists=/var/lib/zslm-nas-agent/autotask/autotask
+ConditionPathExists=/run/zslm-nas-agent/autotask.ext4
 StartLimitIntervalSec=5min
 StartLimitBurst=3
 
@@ -18,7 +19,7 @@ BindReadOnlyPaths=/etc/ssl/certs/ca-certificates.crt -/etc/localtime -/usr/share
 BindReadOnlyPaths=/var/lib/zslm-nas/component-sockets:/broker
 BindReadOnlyPaths=/usr/lib/zslm-nas/component-dns:/etc/resolv.conf
 PrivateNetwork=yes
-MountImages=/var/lib/zslm-nas-agent/autotask/private.ext4:/state:rw,nodev,nosuid,noexec
+MountImages=/run/zslm-nas-agent/autotask.ext4:/state:rw,nodev,nosuid,noexec
 ReadWritePaths=/state
 RuntimeDirectory=zslm-nas-autotask
 RuntimeDirectoryMode=0711

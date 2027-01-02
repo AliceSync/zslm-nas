@@ -6,6 +6,8 @@
 
 ![作死Nas 桌面与程序坞](docs/images/desktop.png)
 
+**开发版 0.9.0**　「系统设置 → 关于系统」和 `zslm-nas version` 可查构建号、源码修订与工具链。开发版按全新安装验证，先备份数据。
+
 ## 选择安装方式
 
 | 已有环境 | 选择的发行附件 | 操作 |
@@ -68,18 +70,19 @@ go build -mod=readonly -trimpath -buildvcs=false -o zslm-nas ./cmd/zslm-nas
 
 | 入口 | 主要功能 |
 | --- | --- |
-| [存储管理](docs/USER-GUIDE.md#存储管理) | 整盘或系统盘预留分区 ext4、MD RAID 0/1/4/5/6/10、可选 ZFS 单盘、Mirror、Stripe、RAIDZ1/2/3。按盘数比较容量与容错，支持[安全卸载、旧池接管与离线复用](docs/USER-GUIDE.md#卸载接管和重新建池) |
-| 磁盘维护 | SMART 计划与自检、MD 一致性检查、ZFS Scrub、降级保护。休眠计时限符合条件的直连 ATA 机械数据盘 |
+| [存储管理](docs/USER-GUIDE.md#存储管理) | 单盘或 MD RAID 0/1/4/5/6/10 可选 ext4、XFS。可选 OpenZFS 支持单盘、Mirror、Stripe、RAIDZ1/2/3。按盘数比较容量、容错与重建，支持[安全卸载、旧池接管与离线复用](docs/USER-GUIDE.md#卸载接管和重新建池) |
+| 磁盘维护 | SMART 计划与自检、MD 一致性检查、ZFS Scrub、降级保护、[单盘故障换盘重建](docs/RECOVERY.md#单盘故障与重建)和离线文件系统检查。休眠计时限符合条件的直连 ATA 机械数据盘 |
 | [我的文件 / 文件管理](docs/USER-GUIDE.md#文件管理和回收站) | 个人与全局回收站分别显示。管理目录所有者、继承、用户与组，按账户预览[有效权限](docs/USER-GUIDE.md#编辑目录权限) |
 | [同步状态](docs/USER-GUIDE.md#文件管理和回收站) | 右上角查看进度，在「我的文件」管理队列。上传支持后台、保留分块暂停和取消 |
 | [用户管理](docs/USER-GUIDE.md#将两个家庭成员的目录隔开) | 每个池自动建立个人目录，分池计量配额。用户与组分别授权浏览、读取、新建、修改、删除，拒绝优先 |
 | [共享协议](docs/SHARING.md) | 独立 WebDAV 支持读写和仅投递。SMB 3、NFSv4、显式 FTPS 与 DLNA 当前只读。SFTP 可用设备公钥读取和新建 |
-| [存储工具](docs/USER-GUIDE.md#存储工具) | 自动识别各池个人目录和明确归属本人的目录，只处理可浏览且可读取的内容。按账户保存索引、重复报告和完整性基线 |
+| [存储工具](docs/USER-GUIDE.md#存储工具) | 自动识别各池个人目录和明确归属本人的目录，只处理可浏览且可读取的内容。按账户保存索引、重复报告和完整性基线，可搜索、跳页和导出 |
 | [文件任务](docs/USER-GUIDE.md#压缩解压和校验) | 目录统计、哈希比对、ZIP、TAR.GZ 和 7z 压缩、预览和选择性解压 |
 | [应用商店](docs/APPLICATIONS.md) | 签名目录与 GNAPP/2 包，按用户控制目录和网络，支持备份、更新与回退 |
-| [Docker](docs/DOCKER.md) | 公共与自定义 HTTPS 仓库、独立代理、镜像任务、容器状态、资源限制、卷、端口和日志 |
+| [Docker](docs/DOCKER.md) | 独立选池、切换运行库、HTTPS 仓库、独立代理、镜像任务、容器、专属卷和端口 |
 | [附加组件](docs/AUTOTASK.md) | 手动选择已核对的 AutoTask 版本，在线或离线安装，独立管理私有数据、目录与网络 |
-| [系统设置](docs/SYSTEM.md) | Debian 更新、软件包预览、驱动与固件、真实进度与停止、管理入口、多标签 Web SSH 及 GitHub 版本检查 |
+| [更新](docs/SYSTEM.md#更新与驱动) | 配置 Debian 定时检查和安装，独立检查作死Nas 正式版。管理员接收更新和重启提醒，手动核验并安装已签名程序 |
+| [软件包](docs/SYSTEM.md#选择软件包与版本检查) | 安装、更新和卸载受管包，查看来源、依赖、驱动、固件与任务日志。Docker、OpenZFS 等组件从对应功能页面安装 |
 | [网络与安全](docs/NETWORK.md) | 多网卡、代理、DNS、DoH、域名映射和登录防护。双向防火墙默认关闭，启用后跟随 HTTP 和 HTTPS 管理端口变化 |
 | [电源与 UPS](docs/SYSTEM.md#ups-不间断电源) | 重启后自动等待上线，支持 USB HID 或网络 NUT 监测及可选掉电关机 |
 | 系统服务 / [日志中心](docs/USER-GUIDE.md#日志中心) | 按白名单启停服务。查看用户活动、系统事件、维护记录和服务日志，失败通知直达对应任务 |
@@ -87,11 +90,25 @@ go build -mod=readonly -trimpath -buildvcs=false -o zslm-nas ./cmd/zslm-nas
 
 ### 存储与应用
 
-图形安装可将整盘交给系统，也可为数据留出独立分区。全新安装没有默认存储池。首次登录在「存储管理」创建或导入池。每池的 `system/` 用于应用，`user/<登录 ID>/` 用于个人数据。「我的文件」显示本人在各池的目录，可按池筛选或开多个窗口跨池复制。
+图形安装可将整盘交给系统，也可为数据留出独立分区。全新安装没有默认存储池。首次登录在「存储管理」创建或导入池。存储池支持中文显示名，改名保留内部标识和权限。「我的文件」按池筛选，也可开多个窗口跨池复制。
 
-| 压缩与解压 | Docker |
+在[存储管理 → 应用数据](docs/USER-GUIDE.md#应用数据位置)设置全局池。Docker、虚拟机、存储工具、附加组件和每个商店应用可以单独选池。改动只影响新增分配。原有数据仍在原池，可在「实际位置」核对。Docker 需在[运行库](docs/DOCKER.md#切换镜像和容器所在的池)中启用目标池。
+
+| 池内实际目录 | 用途 | 文件管理中的路径 |
+| --- | --- | --- |
+| `system/` | 镜像、虚拟磁盘、应用私有数据与扫描报告 | 不公开 |
+| `data/system/` | 管理员明确授权的共享资料 | `/<池>/system/` |
+| `data/user/<登录 ID>/` | 各账户的个人文件 | `/<池>/user/<登录 ID>/` |
+
+在「用户管理 → 个人目录」为每个用户分别设置各池限额，用户可在「我的文件 → 容量限制」查看。压缩和解压的进度见[文件后台任务](docs/images/file-jobs.png)。
+
+| 应用数据位置 | 分池用量和限额 |
 | --- | --- |
-| ![文件后台任务](docs/images/file-jobs.png) | ![受管容器和端口](docs/images/docker.png) |
+| ![选择默认应用数据池](docs/images/app-data.png) | ![文件窗口内的容量限制页](docs/images/pool-quotas.png) |
+
+| Docker 运行库 | 容器和端口 |
+| --- | --- |
+| ![切换 Docker 目标池并保留原库](docs/images/docker-storage.png) | ![受管容器和端口](docs/images/docker.png) |
 | 应用商店 | 附加组件 |
 | ![签名包与按用户授权](docs/images/shop.png) | ![内置组件目录](docs/images/addon-catalog.png) |
 
@@ -125,6 +142,12 @@ go build -mod=readonly -trimpath -buildvcs=false -o zslm-nas ./cmd/zslm-nas
 | 目录权限 | 全局回收站 |
 | --- | --- |
 | ![用户组规则与权限继承](docs/images/directory-access.png) | ![在文件管理查看全部回收项](docs/images/trash.png) |
+
+在「用户管理」按路径或用户组查找规则，在「存储工具」按存储池或路径选择范围。下图用模拟数据展示第 2 页。[跨池搜索和跨页选择示例](docs/images/directory-pages.png)使用 154 个实际测试目录。
+
+| 4,000 条权限规则 | 2,001 个自有目录 |
+| --- | --- |
+| ![定位规则、按页查看](docs/images/permission-pages.png) | ![目录筛选和页码跳转](docs/images/tool-pages.png) |
 
 | 同步状态 | 个人存储工具 |
 | --- | --- |
@@ -170,13 +193,15 @@ go build -mod=readonly -trimpath -buildvcs=false -o zslm-nas ./cmd/zslm-nas
 
 ![个人系统账户的 Web SSH](docs/images/web-ssh.png)
 
-| 更新概览 | 虚拟内存 |
+| 更新概览 | 软件包 |
 | --- | --- |
-| ![更新与维护](docs/images/updates.png) | ![分配与管理交换文件](docs/images/memory.png) |
+| ![操作系统更新和作死Nas 更新](docs/images/updates.png) | ![受管软件包与版本](docs/images/packages.png) |
+| 虚拟内存 | 存储恢复 |
+| ![分配与管理交换文件](docs/images/memory.png) | ![按序列号核对故障成员和替换盘](docs/images/replace-preview.png) |
 
 ![通过系统代理安装 OpenZFS 时的真实进度与编译详情](docs/images/progress.png)
 
-图中的 96.2% 是软件包安装进度，DKMS 仍在编译。日志中提前启动服务的提示与最终模块状态见[进度与停止](docs/SYSTEM.md#进度与停止)。
+图中的 95.6% 是软件包安装进度，DKMS 仍在编译。日志中提前启动服务的提示与最终模块状态见[进度与停止](docs/SYSTEM.md#进度与停止)。
 
 ![编辑虚拟机硬件，按盘选择存储位置与总线](docs/images/hardware.png)
 ![网页图形控制台中的虚拟机安装完成页](docs/images/linux-guest.png)

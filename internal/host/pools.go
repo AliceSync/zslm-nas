@@ -42,7 +42,7 @@ func backendAvailable(level string, f Features) error {
 			return errors.New("ZFS 自动导入保护配置异常，请检查 systemd 配置")
 		}
 		if !f.ZFS {
-			return errors.New("OpenZFS 工具或内核模块未就绪，请先在系统设置中安装并核对模块")
+			return errors.New("OpenZFS 工具或内核模块未就绪，请先在存储管理中安装并核对模块")
 		}
 		return nil
 	}
@@ -259,22 +259,25 @@ func (m *Machine) zfsCheck(ctx context.Context, v Volume, disks []Disk) (string,
 	if !ok {
 		return state, errors.New("ZFS 存储池降级或成员不匹配，拒绝写入")
 	}
+	return state, m.safeDataset(ctx, n)
+}
+func (m *Machine) safeDataset(ctx context.Context, n string) error {
 	props, e := m.r.run(ctx, 15*time.Second, nil, zfs, "get", "-H", "-o", "property,value", "mountpoint,exec,setuid,devices", n)
 	if e != nil {
-		return state, e
+		return e
 	}
 	remaining := map[string]string{"mountpoint": "legacy", "exec": "off", "setuid": "off", "devices": "off"}
 	for _, line := range strings.Split(strings.TrimSpace(string(props)), "\n") {
 		f := strings.Fields(line)
 		if len(f) != 2 || remaining[f[0]] != f[1] {
-			return state, errIdentity
+			return errIdentity
 		}
 		delete(remaining, f[0])
 	}
 	if len(remaining) > 0 {
-		return state, errIdentity
+		return errIdentity
 	}
-	return state, nil
+	return nil
 }
 func (m *Machine) attachZFS(ctx context.Context, v Volume) error {
 	if !zfsAvailable() || !guid(v.UUID) || !guid(v.FSID) {

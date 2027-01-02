@@ -106,7 +106,8 @@ def test(g, digest, zfs, require, wait_for):
                 check_unit()
             if report["status"] in ("running", "queued"):
                 return None
-            require(report["status"] == status and report.get("finished") and report.get("route") == "系统代理",
+            route = "本机 · 不联网" if report.get("operation") == "remove" else "系统代理"
+            require(report["status"] == status and report.get("finished") and report.get("route") == route,
                     "unexpected task outcome "+report["status"]+" "+report.get("message", ""))
             return report
 
@@ -181,6 +182,29 @@ def test(g, digest, zfs, require, wait_for):
     begin("package-plan", selection=selection)
     current = finish()
     require(not current.get("plan") and "无需安装" in current["message"], "repeated install plan failed")
+    before = g.api("system?view=packages")
+    tracked = {name.split(":")[0]: r for name, r in before.get("managed", {}).items()}
+    require(all(tracked.get(name, {}).get("origin") == "direct" and
+                not tracked[name].get("pending") for name in expected), "missing direct install metadata")
+    if not zfs:
+        old = {p["name"]: p["version"] for p in before["items"] if p.get("version")}
+        begin("package-plan", selection=dict(names=["make"], remove=True))
+        preview = finish()["plan"]
+        require(preview["changes"] == [dict(name="make", **{"from": changes["make"]}, to="")],
+                "unexpected removal preview")
+        begin("package-apply", planId=preview["id"])
+        removed = finish()
+        require(removed.get("changed") == 1 and removed.get("operation") == "remove", "removal not applied")
+        after = g.api("system?view=packages")
+        old.pop("make")
+        require(not after.get("managed", {}).get("make") and
+                old == {p["name"]: p["version"] for p in after["items"] if p.get("version")},
+                "unexpected changes to other packages")
+        print("PASS  offline exact-name removal preserved every other installed package", flush=True)
+        plan_id, retry = plan()
+        require(changes == retry, "reinstallation version changed")
+        begin("package-apply", planId=plan_id)
+        require(finish()["changed"] == 1, "reinstallation failed")
     history = g.api("system?view=history")
     require([r.get("id") for r in history[:len(seen)]] == seen[::-1], "Web job history was lost")
     for r in history:

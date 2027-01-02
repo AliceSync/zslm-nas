@@ -133,7 +133,7 @@ check_guest shop
 
 ## 自动试装、RAID 与虚拟机
 
-使用同一批次构建的完整发行目录、[制镜工具](BUILD.md)、Python 3.11 以上、Pillow、xorriso、unsquashfs、sfdisk、debugfs。先通过独立渠道核对清单。脚本只操作自己的临时虚拟盘，输出目录必须尚不存在。
+使用同一批次构建的完整发行目录、[制镜工具](BUILD.md)、Python 3.11 以上、Pillow、xorriso、unsquashfs、sfdisk、debugfs。先通过独立渠道核对清单。`verify-images.sh` 离线比对安装包、ISO 和整盘镜像的构建标识、服务文件和关键程序，核对所需软件包、默认内核的 MD 阵列驱动、Docker 三个挂载点的启动条件与未初始化状态。它不会运行镜像内的程序。试装脚本只操作自己的临时虚拟盘，输出目录必须尚不存在。
 
 ```sh
 v=$(./scripts/version.sh)
@@ -174,7 +174,7 @@ ZSLMNAS_VM_DATA_GIB=2 ./tools/lab/browser-test.sh --rebuild "$image" "$IMAGE_SHA
 
 ## 串行验收
 
-普通用户从仓库根目录运行 `tools/lab/acceptance.py`。准备[上节的工具](#自动试装raid-与虚拟机)、OpenSSH 客户端、OVMF 和专用临时目录。用前面已核对的 `image` 和 `IMAGE_SHA256`。只使用本机输入，可直接给 16 GiB 的 `.img` 或 `.img.xz`。每次只启动一台外层测试机，压缩整盘只需解压一次。每项重新建立隔离环境，使用 2 GiB 稀疏数据盘，嵌套安装使用 20 GiB。
+普通用户从仓库根目录运行 `tools/lab/acceptance.py`。准备[上节的工具](#自动试装raid-与虚拟机)、OpenSSH 客户端、OVMF 和专用临时目录。用前面已核对的 `image` 和 `IMAGE_SHA256`。只使用本机输入，可直接给 16 GiB 的 `.img` 或 `.img.xz`。每次只启动一台外层测试机，压缩整盘只需解压一次。每项重新建立隔离环境。`smoke-storage.py` 的数据盘在串行测试中默认每块 2 GiB，AutoTask 用 4 GiB，容器用 5 GiB，虚拟硬件和网络探测用 7 GiB，嵌套安装用 20 GiB。
 
 ```sh
 mkdir -p lab
@@ -185,7 +185,7 @@ python3 -I -u tools/lab/acceptance.py "$image" "$IMAGE_SHA256" lab/iso \
   --iso "$iso" "$ISO_SHA256" --only member partition bios uefi usb vm nested
 ```
 
-默认执行 `availability accounts privacy sftp applications interfaces firewall hardware standby fault raid5 raid6 raid10 entry raid1 rebuild`。其中 `fault` 包括单盘、镜像成员故障和恢复，`rebuild` 替换系统盘并找回三盘阵列。传入下表中的可选材料会加入对应测试。使用 `--only` 时仅按给定顺序运行，仍须提供所需材料。加 `--dry-run` 只核对参数并显示计划。
+默认执行 `replace xfs availability accounts privacy sftp applications interfaces firewall hardware standby fault missing raid5 raid6 raid10 entry raid1 rebuild`。其中 `fault` 包括单盘、镜像成员故障和恢复，`rebuild` 替换系统盘并找回三盘阵列。传入下表中的可选材料会加入对应测试。使用 `--only` 时仅按给定顺序运行，仍须提供所需材料。加 `--dry-run` 只核对参数并显示计划。
 
 | 附加选项 | 测试 |
 | --- | --- |
@@ -198,10 +198,13 @@ python3 -I -u tools/lab/acceptance.py "$image" "$IMAGE_SHA256" lab/iso \
 | `--zfs-mirror 目录`，见[维护缓存](#软件包安装和可选-openzfs-实验) | `packages zfs`，通过浏览器检查下载中止和 DKMS 编译 |
 | `--relay AMD64中继归档 SHA256`，见[中继条件](#完整中继与网络测试) | `relay` |
 | `--deb 本地NAS软件包 SHA256` | `lifecycle`，检查停服、移除与重装 |
+| `--program 新安装包 SHA256` | `program`，在临时来宾中固定一次性实验公钥，测试签名更新和重启 |
 
-开始时会输出解压后的整盘 SHA-256，可与制镜日志核对。默认预留 24 GiB 临时空间，带 `nested` 或 `zfs` 时至少 36 GiB。建议输出目录和 `TMPDIR` 在同一块测试盘。输出目录必须是新路径，失败即停。查看 `results.tsv`、同名日志和截图，在新目录用 `--only` 单独重跑。日志和截图仅限测试者查看。独立 Debian 安装试验另按下节执行。
+开始时会输出解压后的整盘 SHA-256，可与制镜日志核对。按场景至少预留 16 至 24 GiB 临时空间，带 `zfs` 要求 26 GiB，带 `nested` 要求 36 GiB，带 `hardware` 要求 44 GiB。建议输出目录和 `TMPDIR` 在同一块测试盘。输出目录必须是新路径，失败即停。查看 `results.tsv`、同名日志和截图，在新目录用 `--only` 单独重跑。日志和截图仅限测试者查看。独立 Debian 安装试验另按下节执行。
 
-### 一次执行 32 项
+临时测试机空间有限时可显式使用 `--sparse-lab`。仅适用于支持稀疏文件的独立测试盘，准备前须有 20 GiB，准备后须有 14 GiB。运行中若可用空间低于 4 GiB，会停止当前测试进程组。脚本保持原盘容量、校验和设备身份限制。
+
+### 一次执行 35 项
 
 先完成[完整发行校验](#自动试装raid-与虚拟机)，保留 `v`、`iso`、`image` 和两项摘要。准备同版本的[中继包](#中继包独立测试)、[全套离线缓存](BUILD.md#缓存与离线重建)、[无盘测试光盘及其摘要](#虚拟机端口映射)和[已复核的 AutoTask 包](AUTOTASK.md#复核发行版本)。示例使用本地构建或已从独立可信渠道核对过的发行清单。`cache` 指向同时含共享、UPS、容器和 OpenZFS 依赖的同一个目录。
 
@@ -228,6 +231,26 @@ python3 -I -u tools/lab/acceptance.py "$image" "$IMAGE_SHA256" lab/iso \
 
 可在命令末尾添加 `--reference dist/screens` 使用同一安装器生成的[参考画面](BUILD.md)。`--dry-run` 只检查选择的用例，跳过文件解析、摘要校验和实际启动。专用 Debian 安装包、磁盘内核测试和无线网卡测试各自独立运行。
 
+### 换盘、离线修复和程序更新
+
+| 用例 | 核对内容 |
+| --- | --- |
+| `replace` | 网页诊断 MD 镜像故障，预览替换目标，一次密码确认，等待重建、完整检查、重启和文件读回 |
+| `missing` | 重启时省略第二块测试盘，检查新盘更名后的序列号和身份。仅测试脚本内部设置 `ZSLMNAS_VM_MISSING=2` |
+| `xfs` | 单盘和 MD 上的 XFS、导入与中文显示名。对临时 `vda` 的文件系统事件增加延迟，核对 XFS 与 ext4 首次挂载。另在临时 ext4 制造可复查的计数错误，测试网页离线检查和修复 |
+| `zfs` | 安装 DKMS 模块，重启后测试镜像、Stripe、RAIDZ、故障隔离、按 GUID 换盘、重建和 Scrub |
+
+`program` 是可选的第 36 项。需要支持网页更新的旧测试镜像和不同源码、构建时间更晚的安装包。校验原始镜像和安装包的 SHA-256，再执行以下命令。实验脚本只给临时来宾信任临时密钥，签名后删除私钥。请勿拿生产密钥做实验。
+
+```sh
+v=$(./scripts/version.sh)
+kit="dist/installer/zslm-nas-$v-install-amd64.tar.gz"
+python3 -I -u tools/lab/acceptance.py "$old_image" "$OLD_IMAGE_SHA256" lab/update \
+  --program "$kit" "$NEW_INSTALLER_SHA256" --only program
+```
+
+测试会经浏览器上传、核对签名预览、等待独立服务更新，拒绝重复提交，重启后比对账户、证书、构建号和测试文件，最后撤销实验公钥。测试旧镜像应按默认账户初始化流程新建，勿指向存量 NAS。
+
 ### 容器和应用联合测试
 
 准备带 `--containers-lab` 的 Debian 离线缓存。此项要求本地 Linux amd64、Go 和 SSH，使用新建的 NVMe 来宾和两块 5 GiB 虚拟盘。以下命令不下载任何外部镜像。
@@ -239,6 +262,8 @@ python3 -I -u tools/lab/acceptance.py "$image" "$IMAGE_SHA256" lab/components \
 ```
 
 测试创建第二位管理员和普通用户，验证个人视图、额度、跨池文件任务及交换文件。来宾仅从已核对的 Debian 归档安装 Docker 组件。测试用 HTTPS 仓库在来宾的独立网络命名空间中，仅提供由本项目编译的静态程序和签名示例目录。签名私钥保留在私有临时目录，测试 CA 只进入可丢弃的来宾。
+
+在 ext4 和 XFS 上各建一个测试池，使用 overlay2 运行同一容器。验证运行库未激活时 Docker 服务和套接字均不启动，激活时三个挂载点都指向目标池。切换到空库再切回，核对镜像保留、跨池专属卷、容器重启、占用拦截和空库释放。关机断开运行库所在的第二块虚拟盘，再开机检查原库告警、禁止启用、系统盘和全局池无替代库。关机接回原盘后再验证自启。额外创建一个带匿名卷的非受管容器，验证移除容器后保留该卷仍能阻止释放库。
 
 隔离环境内的代理只能连接本次测试仓库。通过仓库看到的来源地址核验在线目录使用全局代理、Docker 单独直连、Docker 跟随全局，以及清空全局代理后只为 Docker 启用专用代理。模拟专用代理离线时，验证拉取失败且没有改走可用的全局代理或直连。
 
@@ -256,7 +281,7 @@ kit=dist/installer/zslm-nas-$(./scripts/version.sh)-install-amd64.tar.gz
 脚本以普通用户顺序启动三个无网卡的临时来宾。只有第一次启动挂接只读构建输入。
 
 1. 使用 Debian 签名缓存准备全新系统，预装依赖。
-2. 在临时 QCOW2 写入层中启动 systemd，从虚拟串口执行 `install.sh --dedicated`。先验证错误摘要和冲突配置不会替换 SSH、APT 文件，再按 `START.txt` 的摘要安装。检查备份、服务、定时器、root 策略、登录提示和 HTTPS 首次注册状态。
+2. 在临时 QCOW2 写入层中启动 systemd，从虚拟串口执行 `install.sh --dedicated`。先验证摘要错误、控制台策略冲突、已有 Docker 数据、containerd 配置或 ZFS 生成器时，安装会停止并保留原有数据、SSH 和 APT 配置。再按 `START.txt` 的摘要安装。检查 XFS 工具、Docker 启动条件、备份、服务、定时器、root 策略、登录提示和 HTTPS 首次注册状态。
 3. 用同一写入层重新启动，确认内核启动标识已变化、证书指纹保持不变，再次检查服务和网页。安装后和冷启动后均使用 `virsh` 验证 `qemu:///system`、默认连接及空虚拟机清单。核对 systemd 依赖关系，并在两次关机后检查串口上的来宾清单查询结果。即使关机脚本返回成功，跳过查询也会判失败。
 
 测试不从公网下载缺失的依赖。不要在宿主机单独运行 `guest-debian.sh`。
@@ -275,12 +300,12 @@ python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_SHA256"
 
 ### 可访问性、共享与休眠
 
-以下四条命令分别创建新来宾。前三项各需 12 GiB 临时空间，最后一项额外创建一块 SATA 数据盘，示例使用 4 GiB。脚本自行分配回环端口，使用本机 OpenSSH 客户端和临时密钥。
+以下四条命令分别创建新来宾。可访问性测试至少预留 12 GiB，隐私与 SFTP 各增加一块 2 GiB 测试盘，共需 14 GiB。休眠测试使用一块 4 GiB SATA 数据盘，共需 16 GiB。脚本自行分配回环端口，使用本机 OpenSSH 客户端和临时密钥。
 
 ```sh
 python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_SHA256" --availability
-python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_SHA256" --privacy
-python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_SHA256" --sftp
+ZSLMNAS_VM_DATA_GIB=2 python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_SHA256" --privacy
+ZSLMNAS_VM_DATA_GIB=2 python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_SHA256" --sftp
 ZSLMNAS_VM_DATA_GIB=4 python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_SHA256" --standby
 ```
 
@@ -291,7 +316,7 @@ ZSLMNAS_VM_DATA_GIB=4 python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_
 
 ### 存储工具、网卡、防火墙与 UPS
 
-`--applications` 检查三种存储工具的进程隔离、双账户私有报告、计划、撤权、重启和完整性基线。`--interfaces` 检查双网卡共存、DHCP、独立静态地址与 120 秒回滚。`--firewall` 检查独立 nftables 表、默认丢弃、SSH 和网页放行，试用和确认 HTTP 端口、重启后保持、取消与 HTTPS 冲突回退。请勿同时在来宾内手工修改网卡或启停服务。
+`--applications` 检查三种存储工具的进程隔离、报告分池绑定、双账户私有报告、计划、撤权、重启和完整性基线。`--interfaces` 检查双网卡共存、DHCP、独立静态地址与 120 秒回滚。`--firewall` 检查独立 nftables 表、默认丢弃、SSH 和网页放行，试用和确认 HTTP 端口、重启后保持、取消与 HTTPS 冲突回退。请勿同时在来宾内手工修改网卡或启停服务。
 
 `--infrastructure-lab` 从 Debian 官方签名归档准备 NUT 测试所需的本地缓存。已有相同选项的完整缓存时先加 `--verify-only`。仅在临时来宾内安装。验证 dummy-ups、upsd、本机驱动套接字、状态过期、证书校验、掉电重复确认和正常关机。
 
@@ -306,7 +331,7 @@ python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_SHA256" --ups-mirror l
 
 ### AutoTask
 
-准备[已复核的标准版 Linux amd64 归档](AUTOTASK.md#复核发行版本)和浏览器测试环境。测试使用隔离来宾，真实安装、重启并卸载组件。覆盖错误包拒绝、普通用户权限、隔离挂载、内嵌界面、任务保留及损坏修复。脚本预览并运行一对本地事件任务，检查只触发一次、重启后历史可读和临时密钥不出现在面板与日志中。不要传入个人任务或凭据。
+准备[已复核的标准版 Linux amd64 归档](AUTOTASK.md#复核发行版本)和浏览器测试环境。测试使用隔离来宾，真实安装、重启并卸载组件。覆盖未选池拦截、专属池、离线拦截、改用全局池、错误包拒绝、普通用户权限、隔离挂载、内嵌界面、任务保留及损坏修复。脚本预览并运行一对本地事件任务，检查只触发一次、重启后历史可读和临时密钥不出现在面板与日志中。不要传入个人任务或凭据。
 
 ```sh
 pkg=lab/autotask/AutoTask-2.2.0-rc.1-linux-amd64.tar.gz
@@ -322,13 +347,19 @@ python3 -I -u tools/lab/acceptance.py "$image" "$IMAGE_SHA256" lab/addon-check \
 ./scripts/build.sh dist/candidate
 deb=dist/candidate/zslm-nas_$(./scripts/version.sh)_amd64.deb
 python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_SHA256" --candidate-deb "$deb" "$DEB_SHA256"
-python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_SHA256" --candidate-deb "$deb" "$DEB_SHA256" --lifecycle
+ZSLMNAS_VM_DATA_GIB=2 python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_SHA256" --candidate-deb "$deb" "$DEB_SHA256" --lifecycle
 python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_SHA256" --initial-sync 5
 ```
 
-`--lifecycle` 只用一块系统盘，至少预留 12 GiB。检查运行时升级、手动停服后升级、移除软件包和重新安装，核对 SSH、原管理员、证书、文件、登录提示和维护定时器。每步都针对脚本启动的一次性来宾。
+`--lifecycle` 使用一块系统盘和一块数据盘。按上述示例至少预留 14 GiB。检查运行时升级、手动停服后升级、移除软件包和重新安装，核对 SSH、原管理员、证书、文件、登录提示和维护定时器。每步都针对脚本启动的一次性来宾。
 
-`--initial-sync` 只测试一种阵列的初次同步、读写和空池删除，可与候选包组合。分别选择 `1`、`5`、`6`、`10`。按需创建 2、3、4、4 块空盘，分别至少预留 52、72、92、92 GiB。关闭其他磁盘密集型任务，等待内核完成同步。脚本不会降低冗余要求或跳过同步。
+`--initial-sync` 测试阵列创建、读写和空池删除，可与候选包组合。RAID 0 没有冗余同步阶段，其余布局要等内核完成初次同步。以下空间包含临时系统盘。使用小盘时在命令前添加 `ZSLMNAS_VM_DATA_GIB=2`。
+
+| RAID 级别 | 空盘数 | 默认至少预留 | 使用小盘至少预留 |
+| --- | --- | --- | --- |
+| 0、1 | 2 | 52 GiB | 16 GiB |
+| 4、5 | 3 | 72 GiB | 18 GiB |
+| 6、10 | 4 | 92 GiB | 20 GiB |
 
 ### 管理员授权与回收
 
@@ -342,15 +373,15 @@ python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_SHA256" --accounts
 
 ### 旧池接管与虚拟硬件
 
-以下每轮需要三块数据盘。示例每块 2 GiB，临时空间至少 18 GiB。用默认的 20 GiB 数据盘时需 72 GiB。
+`--rebuild` 使用三块数据盘，示例每块 2 GiB，临时空间至少 18 GiB。用默认的 20 GiB 数据盘时需 72 GiB。虚拟硬件的盘数和空间要求见下文。
 
 ```sh
 ZSLMNAS_VM_DATA_GIB=2 python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_SHA256" --rebuild
-ZSLMNAS_VM_DATA_GIB=2 python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_SHA256" --hardware
+ZSLMNAS_VM_DATA_GIB=7 python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_SHA256" --hardware
 ```
 
 - `--rebuild` 建立带文件的 MD RAID 5，验证手动卸载后重启保持离线。保留三块数据盘，用已验证的全新系统盘替换临时系统盘。核对新身份、三块成员保护、重新发现、拒绝过期凭据、接管和内容读回。验证清空需要管理员密码、普通卸载拒绝待续传文件、强制卸载保留已发布文件、身份过期的池不可挂载但可单独清理，释放后的盘依次重用为单盘 ext4 和 RAID 5。
-- `--hardware` 以 libvirt 核对 ISO 副本、中文路径、RAW、QCOW2、总线、CPU 拓扑、固件、外设、编辑回滚和挂载依赖。暂停来宾后检查重启和关机请求均被拒绝、重启等待记录清理、原来宾可以继续运行。另测试 DHCP、默认和自建网络、路由、隔离、桥接、多网卡、端口释放和停网。完整安装和 VNC 见 `--nested`。
+- `--hardware` 单独执行需要 40 GiB 可用临时空间，使用四块 7 GiB 稀疏测试盘。以 libvirt 核对专属池、拒绝系统盘、ISO 副本、中文路径、RAW、QCOW2、总线、CPU 拓扑、固件、外设、编辑回滚和挂载依赖。运行、暂停和自启状态阻止卸载。关机并停用自启后可临时卸载，挂接及断开的镜像均阻止删除池，池离线时来宾不能启动。暂停来宾后还检查重启和关机请求均被拒绝、重启等待记录清理、原来宾可以继续运行。另测试 DHCP、默认和自建网络、路由、隔离、桥接、多网卡、端口释放和停网。完整安装和 VNC 见 `--nested`。
 
 ### 虚拟机端口映射
 
@@ -370,12 +401,14 @@ python3 -I -u tools/lab/acceptance.py "$image" "$IMAGE_SHA256" lab/link \
 
 ```sh
 python3 -I tools/debian-mirror.py --sharing-lab lab/sharing-debian
-python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_SHA256" --sharing-mirror lab/sharing-debian
+ZSLMNAS_VM_DATA_GIB=2 python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_SHA256" --sharing-mirror lab/sharing-debian
 ```
 
-第一条从 Debian 官方签名源准备缓存，已有完整缓存时加 `--verify-only`。第二条需要另留 12 GiB 临时空间。仅在来宾中安装服务与客户端，用独立网络命名空间模拟允许和拒绝的设备。检查 WebDAV 独立凭据、配额、DLNA 授权与撤销，SMB、NFSv4 和显式 FTPS 的目录边界、只读、冷启动与撤权。卸载时核对监听和挂载已清理、原文件保留。SFTP 单独执行 `--sftp`。
+第一条从 Debian 官方签名源准备缓存，已有完整缓存时加 `--verify-only`。第二条命令使用一块 2 GiB 数据盘，至少预留 14 GiB 临时空间。仅在来宾中安装服务与客户端，用独立网络命名空间模拟允许和拒绝的设备。检查 WebDAV 独立凭据、配额、DLNA 授权与撤销，SMB、NFSv4 和显式 FTPS 的目录边界、只读、冷启动与撤权。卸载时核对监听和挂载已清理、原文件保留。SFTP 单独执行 `--sftp`。
 
 ### 软件包安装和可选 OpenZFS 实验
+
+同时传入 `--zfs-mirror` 和 `--containers-mirror` 并指向同一个完整缓存时，串行验收另外检查 ZFS 上的 Docker 运行库。单独运行时在 `--zfs-mirror 目录` 后加 `--zfs-containers`。镜像仅含仓库内离线编译的验证程序，测试 vfs 容器执行、保留、重开、空库释放和删除存储池。
 
 另准备一个独立的受信 Debian 缓存。第一条命令访问官方源，核验发行版签名和摘要。已有同选项的缓存可加 `--verify-only` 进行离线核对。使用非默认密钥环时，两条命令均加 `--keyring 路径`。索引过期时更新缓存，不要关闭校验。
 
@@ -388,12 +421,12 @@ python3 -I -u tools/lab/smoke-storage.py "$image" "$IMAGE_SHA256" --zfs-mirror l
 两个测试分别创建新来宾，APT 经测试用 HTTPS 和 CONNECT 代理访问归档，再次校验发行签名。临时源、凭据、测试程序和信任配置都不进入正式镜像。
 
 - `--package-mirror` 需项目指定的 Go 工具链和 12 GiB 临时空间。用 `aptlab` 标记编译维护引擎的独立测试，保持生产代码的源配置校验，仅为本次测试将 APT 传输切换到本地受信归档。实际预览、安装 `make`，核对会话绑定、dpkg 版本和网页包清单。
-- `--zfs-mirror` 使用同一 Go 工具链和维护引擎预览并安装 OpenZFS、DKMS 和内核头文件，核对全部变更的版本、重启前后的内核模块、加载服务与自动导入保护。软件模拟编译模块耗时较长。测试双盘镜像、按 GUID 导入、健康池冷启动后自动挂载、临时离线一块镜像成员、降级保护、重新上线后重启仍保持保护、手动恢复、数据读回及快照保护，再检查单盘、Stripe、双盘和三盘镜像、RAIDZ1/2/3 及其最小盘数、重新导入、空池删除和成员复用。测试共用十块不同的稀疏盘，临时目录需要 212 GiB 可用空间。设 `ZSLMNAS_VM_DATA_GIB=2` 时需 32 GiB。
+- `--zfs-mirror` 使用同一 Go 工具链和维护引擎预览并安装 OpenZFS、DKMS 和内核头文件，核对全部变更的版本、重启前后的内核模块、加载服务与自动导入保护。软件模拟编译模块耗时较长。测试双盘镜像、按 GUID 导入、健康池冷启动后自动挂载、临时离线一块镜像成员、降级保护、重新上线后重启仍保持保护、手动恢复、数据读回及快照保护，再检查单盘、Stripe、双盘和三盘镜像、RAIDZ1/2/3 及其最小盘数、重新导入、空池删除和成员复用。测试复用五块稀疏盘，默认需 112 GiB 可用空间。设 `ZSLMNAS_VM_DATA_GIB=2` 时需 22 GiB。
 - 在上述任一命令追加 `--web-maintenance`，使用真实 HTTPS 管理接口配置代理、预览与确认。仅在一次性来宾的手动维护单元加载测试引擎，替换软件源传输。检查会话绑定、进度、系统日志、任务归档、重复预览与 dpkg 版本。`--package-mirror` 另测服务启动失败、旧停止凭据、下载中止与重试。`--zfs-mirror` 另测实际编译阶段和 CPU 用时。
 
 #### 用浏览器核对维护任务
 
-按[自动试装](#自动试装raid-与虚拟机)准备 Chromium 和 ChromeDriver。下面每个新目录只保留截图，运行前不要创建。需要与上述命令相同的 Go 工具链和签名缓存。小盘模式仍要为 OpenZFS 预留 32 GiB。
+按[自动试装](#自动试装raid-与虚拟机)准备 Chromium 和 ChromeDriver。下面每个新目录只保留截图，运行前不要创建。需要与上述命令相同的 Go 工具链和签名缓存。使用 2 GiB 数据盘时为 OpenZFS 测试预留至少 22 GiB。
 
 ```sh
 ./tools/lab/browser-test.sh --maintenance "$image" "$IMAGE_SHA256" lab/stop --package-mirror lab/zfs-debian

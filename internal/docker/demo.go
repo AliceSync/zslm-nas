@@ -12,6 +12,14 @@ import (
 // resolve a registry or execute a worker.
 type Demo struct{ state Status }
 
+// NewEmptyDemo creates an independently selectable library without the sample image.
+func NewEmptyDemo() *Demo {
+	d := new(Demo)
+	_, _ = d.Do("", "", Request{}, nil)
+	d.state.Images = nil
+	return d
+}
+
 func (d *Demo) Do(action, token string, r Request, pools []string) (Status, error) {
 	now := time.Now().UTC()
 	if d.state.Token == "" {

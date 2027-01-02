@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"time"
 )
 
 func powerReady(arrays []Array, running string) error {
@@ -27,6 +28,9 @@ func (m *Machine) power(ctx context.Context, req Request) error {
 		return err
 	}
 	defer m.storageOps.leave()
+	if e := m.storageIdle(ctx); e != nil {
+		return e
+	}
 	// An install can still be committing or rolling back after its HTTP
 	// client disconnected and the Web write lock was released.
 	if !m.addonMu.TryRLock() {
@@ -45,4 +49,26 @@ func (m *Machine) power(ctx context.Context, req Request) error {
 		return e
 	}
 	return m.appliance.Power(ctx, req.Action)
+}
+
+func (m *Machine) storageIdle(ctx context.Context) error {
+	if m.db != "" {
+		pools, err := m.savedVolumes()
+		if err != nil {
+			return err
+		}
+		for _, v := range pools {
+			if err := m.fsAllowed(ctx, v, false); err != nil {
+				return err
+			}
+			if isZFS(v.Level) && (v.Stage == "ready" || v.Replacement != nil) && available(zpool) {
+				raw, e := m.r.run(ctx, 6*time.Second, nil, zpool, "status", "-LP", poolName(v.Name))
+				scan := scanSummary(string(raw))
+				if e == nil && (strings.Contains(scan, "in progress") || strings.Contains(scan, "paused") || strings.Contains(string(raw), "(resilvering)")) {
+					return errors.New("请先等待 ZFS 校验或重建结束")
+				}
+			}
+		}
+	}
+	return nil
 }

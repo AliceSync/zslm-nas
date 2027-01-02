@@ -17,7 +17,7 @@ func (m *Machine) restorePoint() string { return filepath.Join(m.db, "autotask-c
 
 // Check both members and their identities before any copy or exchange.
 // The private filesystem is offline and never mounted by the root process.
-func checkTaskSlot(dir string) (string, string, error) {
+func (m *Machine) checkTaskSlot(dir string) (string, string, error) {
 	info, err := os.Lstat(dir)
 	if err != nil {
 		return "", "", err
@@ -31,7 +31,15 @@ func checkTaskSlot(dir string) (string, string, error) {
 	}
 	tag := fmt.Sprintf("%d", info.Sys().(*syscall.Stat_t).Ino)
 	for _, n := range []string{taskProgram, taskData} {
-		f, err := os.Lstat(filepath.Join(dir, n))
+		path := filepath.Join(dir, n)
+		if n == taskData {
+			image, _, e := m.taskImage(dir)
+			if e != nil {
+				return "", "", e
+			}
+			path = image
+		}
+		f, err := os.Lstat(path)
 		if err != nil || !f.Mode().IsRegular() {
 			return "", "", os.ErrPermission
 		}
@@ -49,10 +57,10 @@ func checkTaskSlot(dir string) (string, string, error) {
 }
 
 func (m *Machine) switchTaskSlot(ctx context.Context, a, b string) error {
-	if _, _, e := checkTaskSlot(a); e != nil {
+	if _, _, e := m.checkTaskSlot(a); e != nil {
 		return e
 	}
-	if _, _, e := checkTaskSlot(b); e != nil {
+	if _, _, e := m.checkTaskSlot(b); e != nil {
 		return e
 	}
 	// Debian 13 coreutils uses renameat2(RENAME_EXCHANGE), with copying
@@ -63,24 +71,78 @@ func (m *Machine) switchTaskSlot(ctx context.Context, a, b string) error {
 	return syncTaskDir(m.db)
 }
 
+func taskSpace(system, dir string, required int64) error {
+	space, e := appliance.SystemVolume(system)
+	if e != nil {
+		return e
+	}
+	// The program uses the system reserve check. Its private disk must be on a different filesystem.
+	var root, data syscall.Stat_t
+	if syscall.Stat(system, &root) != nil || syscall.Stat(dir, &data) != nil {
+		return errAppLocation
+	}
+	needed := int64(addon.MaxBinary + 4<<20)
+	if root.Dev == data.Dev {
+		return errAppLocation
+	} else {
+		var fs syscall.Statfs_t
+		if syscall.Statfs(dir, &fs) != nil || fs.Bavail*uint64(fs.Bsize) < uint64(required+64<<20) {
+			return errors.New("数据池可用空间不足，请为每个组件数据盘及还原点各预留 1 GiB")
+		}
+	}
+	if space.Available < needed {
+		return errors.New("系统盘空间不足，须为程序和系统维护保留空间")
+	}
+	return nil
+}
+
 func (m *Machine) checkpointTask(ctx context.Context) error {
 	src, dst := m.taskDir(), m.restorePoint()
-	version, identity, err := checkTaskSlot(src)
+	version, identity, err := m.checkTaskSlot(src)
 	if err != nil {
 		return err
 	}
-	space, err := appliance.SystemVolume(m.db)
-	if err != nil || space.Available < addon.Quota+addon.MaxBinary {
-		return errors.New("创建还原点需再预留约 1 GiB 和系统维护空间")
+	image, disk, err := m.taskImage(src)
+	if err != nil {
+		return err
+	}
+	if err = taskSpace(m.db, filepath.Dir(image), addon.Quota); err != nil {
+		return err
+	}
+	if prev, err := readTaskDisk(dst); err != nil {
+		return err
+	} else if prev.Pool != "" && prev.Location != disk.Location {
+		return errTaskChanged
 	}
 	tmp, err := os.MkdirTemp(m.db, ".task-checkpoint-")
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(tmp)
+	// After an exchange tmp names the retired checkpoint. Resolve the
+	// current reference before cleaning up, never reuse the new disk name.
+	defer func() {
+		if _, e := os.Lstat(tmp); e == nil {
+			if e = m.deleteTaskDisk(tmp); e == nil {
+				_ = os.RemoveAll(tmp)
+			}
+		}
+	}()
+	target, next, e := m.allocateTaskPath(disk.Location)
+	if e != nil {
+		return e
+	}
+	registered := false
+	defer func() {
+		if !registered {
+			_ = os.Remove(target)
+		}
+	}()
 	for _, n := range []string{taskProgram, taskData} {
-		dest := filepath.Join(tmp, n)
-		if _, err = m.r.run(ctx, 100*time.Second, nil, "/usr/bin/cp", "--reflink=never", "--sparse=always", "--preserve=mode", "--", filepath.Join(src, n), dest); err != nil {
+		source, dest := filepath.Join(src, n), filepath.Join(tmp, n)
+		if n == taskData {
+			source, dest = image, target
+		}
+		if _, err = m.r.run(ctx, 100*time.Second, nil, "/usr/bin/cp", "--reflink=never", "--sparse=always", "--preserve=mode", "--", source, dest); err != nil {
 			return errors.New("复制组件还原点失败，请检查空间")
 		}
 		f, e := os.OpenFile(dest, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
@@ -93,10 +155,14 @@ func (m *Machine) checkpointTask(ctx context.Context) error {
 			return err
 		}
 	}
-	if v, _, e := checkTaskSlot(tmp); e != nil || v != version {
+	if err = recordTaskDisk(tmp, target, next); err != nil {
+		return err
+	}
+	registered = true
+	if v, _, e := m.checkTaskSlot(tmp); e != nil || v != version {
 		return addon.ErrDigest
 	}
-	if _, id, e := checkTaskSlot(src); e != nil || id != identity {
+	if _, id, e := m.checkTaskSlot(src); e != nil || id != identity {
 		return errTaskChanged
 	}
 	if err = syncTaskDir(tmp); err != nil {
@@ -115,10 +181,18 @@ func (m *Machine) checkpointTask(ctx context.Context) error {
 }
 
 func (m *Machine) rollbackTask(ctx context.Context) error {
-	if _, _, e := checkTaskSlot(m.restorePoint()); e != nil {
+	if _, _, e := m.checkTaskSlot(m.restorePoint()); e != nil {
 		return e
 	}
-	fd, e := os.OpenFile(filepath.Join(m.restorePoint(), taskData), os.O_RDWR|syscall.O_NOFOLLOW, 0)
+	image, disk, e := m.taskImage(m.restorePoint())
+	if e != nil {
+		return e
+	}
+	_, current, e := m.taskImage(m.taskDir())
+	if e != nil || current.Location != disk.Location || disk.Pool != "" && current.Key == disk.Key {
+		return errTaskChanged
+	}
+	fd, e := os.OpenFile(image, os.O_RDWR|syscall.O_NOFOLLOW, 0)
 	if e != nil {
 		return e
 	}
@@ -127,9 +201,8 @@ func (m *Machine) rollbackTask(ctx context.Context) error {
 	if e != nil {
 		return e
 	}
-	space, e := appliance.SystemVolume(m.db)
-	if e != nil || space.Available < max(0, addon.Quota-info.Sys().(*syscall.Stat_t).Blocks*512) {
-		return errors.New("恢复组件的可用空间不足")
+	if e = taskSpace(m.db, filepath.Dir(image), max(0, addon.Quota-info.Sys().(*syscall.Stat_t).Blocks*512)); e != nil {
+		return e
 	}
 	if e = syscall.Fallocate(int(fd.Fd()), 0, 0, addon.Quota); e != nil {
 		return e
@@ -143,7 +216,7 @@ func (m *Machine) rollbackTask(ctx context.Context) error {
 func (m *Machine) purgeTask() error {
 	for _, dir := range []string{m.restorePoint(), m.taskDir()} {
 		if dir == m.restorePoint() {
-			if _, _, err := checkTaskSlot(dir); os.IsNotExist(err) {
+			if _, _, err := m.checkTaskSlot(dir); os.IsNotExist(err) {
 				continue
 			} else if err != nil {
 				return err
@@ -153,7 +226,7 @@ func (m *Machine) purgeTask() error {
 			}
 		}
 		// Only remove fixed internal paths, never a directory supplied by a user.
-		if e := os.Remove(filepath.Join(dir, taskData)); e != nil && !os.IsNotExist(e) {
+		if e := m.deleteTaskDisk(dir); e != nil {
 			return e
 		}
 		if e := os.Remove(dir); e != nil && !os.IsNotExist(e) {

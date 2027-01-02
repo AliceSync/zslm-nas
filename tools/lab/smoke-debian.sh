@@ -69,6 +69,7 @@ for stage in install verify; do
             fi
         done | tee "$stage.log"
     grep -qx 'ZSLM-NAS-DEDICATED-EXIT=0' "$stage.log"
+    grep -qx 'PASS  XFS tools installed, Docker gated on pool mounts, no local library' "$stage.log"
     grep -qx 'PASS  libvirt system connection, empty inventory and default URI' "$stage.log"
     # The helper queries libvirtd after the console test exits. A skipped
     # query still exits with status zero, so verify the actual shutdown log.
@@ -76,6 +77,7 @@ for stage in install verify; do
     grep -Fq 'no running guests.' "$stage.log"
 done
 exec 3>&-
-[[ $(grep -cx 'Type INSTALL ZSLM NAS to continue.' install.log) == 4 ]]
+[[ $(grep -cx 'Type INSTALL ZSLM NAS to continue.' install.log) == 6 ]]
+grep -qx 'PASS  existing Docker state and containerd policy preserved before conversion' install.log
 grep -qx 'PASS  cold boot retained certificate, services, console and VM management' verify.log
 echo 'PASS  Debian console installer, cold boot and orderly shutdown'

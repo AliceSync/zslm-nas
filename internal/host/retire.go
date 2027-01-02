@@ -45,7 +45,7 @@ func (t *removals) authorize(now time.Time, r Request, v Volume, disks []Disk, s
 		if raw {
 			label = disks[0].Name
 		}
-		p := Plan{Name: r.Name, Level: v.Level, Disks: slices.Clone(disks), Token: secure.Random(32), Phrase: strings.ToUpper(verb) + " " + label + " " + strings.ToUpper(secure.Random(3)), Expires: now.Add(2 * time.Minute), owner: r.Owner}
+		p := Plan{Name: r.Name, Filesystem: v.format(), Level: v.Level, Disks: slices.Clone(disks), Token: secure.Random(32), Phrase: strings.ToUpper(verb) + " " + label + " " + strings.ToUpper(secure.Random(3)), Expires: now.Add(2 * time.Minute), owner: r.Owner}
 		(*t)[p.Token] = removal{p, v.UUID, v.FSID, source, verb}
 		return &p, nil
 	}
@@ -75,11 +75,15 @@ func emptyContents(dir string) error {
 		p := filepath.Join(dir, d.Name())
 		switch d.Name() {
 		case "data":
+		case "system":
+			if !emptyAppTree(p, 4) {
+				return errors.New("池中仍有应用、容器或虚拟机私有数据，请先核对并保留备份")
+			}
 		case "vm-images":
 			if !empty(p) {
 				return errors.New("存储池仍有虚拟机镜像，请先检查归属")
 			}
-		case "app-data":
+		case "addon-data", "app-config", "app-data":
 			if !emptyAppTree(p, 3) {
 				return errors.New("请核对并转移该卷上遗留的应用数据")
 			}
@@ -170,7 +174,7 @@ func (m *Machine) removable(ctx context.Context, v Volume, operation string) ([]
 			}
 		}
 	}
-	fs, source := "ext4", ""
+	fs, source := v.format(), ""
 	switch {
 	case isZFS(v.Level):
 		fs, source = "zfs", poolName(v.Name)
@@ -195,8 +199,8 @@ func (m *Machine) removable(ctx context.Context, v Volume, operation string) ([]
 		}
 		source = "/dev/" + a.Device
 	}
-	if fs == "ext4" {
-		id, err := m.ext4ID(ctx, source)
+	if blockFormat(fs) {
+		id, err := m.filesystemID(ctx, source, fs)
 		if err != nil || id != v.FSID {
 			return nil, "", errFSID
 		}
@@ -252,6 +256,14 @@ func (m *Machine) removeVolume(ctx context.Context, r Request) (Reply, error) {
 		return Reply{}, errPlan
 	}
 	v := records[i]
+	if v.Replacement != nil {
+		return Reply{}, errRebuilding
+	}
+	if v.Name != "" {
+		if err := m.fsAllowed(ctx, v, false); err != nil {
+			return Reply{}, err
+		}
+	}
 	disks, source, err := m.removable(ctx, v, r.Op)
 	if err != nil {
 		return Reply{}, err
@@ -331,7 +343,7 @@ func (m *Machine) retire(ctx context.Context, v Volume, disks []Disk, src string
 			}
 		}
 	} else {
-		id, err := m.ext4ID(ctx, src)
+		id, err := m.filesystemID(ctx, src, v.format())
 		if err != nil || id != v.FSID {
 			return errFSID
 		}
@@ -349,7 +361,7 @@ func (m *Machine) retire(ctx context.Context, v Volume, disks []Disk, src string
 		}
 		// Removing a signature is not a secure erase. No forced, lazy or
 		// recursive unmount and no signature removal outside this exact target.
-		if _, err = m.r.run(ctx, time.Minute, nil, wipefs, "--lock=yes", "--all", "--types", "ext4", src); err != nil {
+		if _, err = m.r.run(ctx, time.Minute, nil, wipefs, "--lock=yes", "--all", "--types", v.format(), src); err != nil {
 			return err
 		}
 		if err := noSignatures(ctx, m.r, src); err != nil {

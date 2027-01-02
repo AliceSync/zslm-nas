@@ -56,6 +56,14 @@ if [ -e "$gettydir" ] || [ -L "$gettydir" ]; then
     [ ! -L "$gettydir" ] && [ -d "$gettydir" ] && [ "$(stat -c '%u:%g:%a' "$gettydir")" = 0:0:755 ] ||
         fail "unexpected local console directory $gettydir"
 fi
+# Do not change service startup policy on a machine with an existing
+# engine, containerd runtime, overrides, or a data library of its own.
+for entry in /var/lib/docker /var/lib/containerd /var/cache/zslm-nas-pull \
+    /usr/sbin/dockerd /usr/bin/containerd /etc/docker/daemon.json \
+    /etc/systemd/system/docker.service.d /etc/systemd/system/docker.socket.d \
+    /etc/systemd/system/containerd.service.d; do
+    [ ! -L "$entry" ] && [ ! -e "$entry" ] || fail "existing container installation $entry; use a fresh dedicated host"
+done
 # Replacing ZFS boot-time discovery would make a host already depending
 # on those imports unsafe to convert. Check before touching SSH or APT.
 if grep -q ' - zfs ' /proc/self/mountinfo || [ -s /etc/zfs/zpool.cache ]; then
@@ -140,7 +148,7 @@ Acquire::AllowDowngradeToInsecureRepositories "false";
 Acquire::Check-Valid-Until "true";
 APT::Get::AllowUnauthenticated "false";
 APT
-deps='sudo openssh-server openssh-client mdadm smartmontools e2fsprogs util-linux libarchive-tools mount adduser init-system-helpers libvirt-daemon-system libvirt-daemon-driver-qemu libvirt-clients qemu-system-x86 qemu-utils ovmf passt dnsmasq-base nftables linux-image-amd64'
+deps='sudo openssh-server openssh-client mdadm smartmontools e2fsprogs xfsprogs util-linux libarchive-tools mount adduser init-system-helpers libvirt-daemon-system libvirt-daemon-driver-qemu libvirt-clients qemu-system-x86 qemu-utils ovmf passt dnsmasq-base nftables linux-image-amd64'
 # The initramfs hook in Debian's mdadm uses BusyBox utilities. A minimal
 # installation with --no-install-recommends can lack both providers.
 if ! dpkg-query -W -f='${db:Status-Status}\n' busybox 2>/dev/null | grep -qx installed; then

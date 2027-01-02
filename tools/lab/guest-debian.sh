@@ -74,6 +74,21 @@ install_system() {
     [[ $(readlink "$getty") == /dev/null ]]
     unlink "$getty"
     echo 'PASS  conflicting getty template preserved before conversion'
+    # Even without a daemon, a leftover library or external runtime policy
+    # belongs to the operator. Only create sentinels in the disposable guest.
+    for dir in /var/lib/docker /etc/systemd/system/containerd.service.d; do
+        mkdir -m 0700 "$dir"
+        printf 'local state\n' >"$dir/lab.conf"
+        if ./install.sh --dedicated ./zslm-nas.deb "$digest" 2>failed; then exit 1; fi
+        grep -Fq "existing container installation $dir;" failed || { cat failed; exit 1; }
+        printf 'local state\n' | cmp - "$dir/lab.conf"
+        (cd /etc/apt; sha256sum --strict -c /root/lab/apt-before)
+        (cd /etc/ssh; sha256sum --strict -c /root/lab/ssh-before)
+        [[ ! -e /etc/zslm-nas && ! -e /usr/bin/zslm-nas && ! -e /var/backups/zslm-nas-before-install ]]
+        unlink "$dir/lab.conf"
+        rmdir "$dir"
+    done
+    echo 'PASS  existing Docker state and containerd policy preserved before conversion'
     # Conflicting local storage policy must stop conversion before any changes.
     mkdir -p /etc/systemd/system-generators
     ln -s /dev/null "$guard"
@@ -111,6 +126,18 @@ for unit in zfs-import-cache zfs-import-scan zfs-mount zfs-mount@ zfs-share; do
     printf '[Unit]\nConditionPathExists=!/etc/zslm-nas/appliance\n' | cmp -s - "$policy"
 done
 echo 'PASS  ZFS managed import policy'
+for unit in docker.service docker.socket containerd.service; do
+    policy=/etc/systemd/system/$unit.d/90-zslm-nas.conf
+    [[ -f $policy && ! -L $policy && $(stat -c '%u:%g:%a' "$policy") == 0:0:644 ]]
+    grep -Fxq 'ConditionPathExists=/run/zslm-nas-docker/ready' "$policy"
+    for path in /var/lib/docker /var/lib/containerd /var/cache/zslm-nas-pull; do
+        grep -Fxq "ConditionPathIsMountPoint=$path" "$policy"
+        [[ ! -e $path && ! -L $path ]]
+    done
+done
+[[ ! -e /run/zslm-nas-docker/ready && ! -e /var/lib/zslm-nas-agent/docker-libraries.json ]]
+test -x /usr/sbin/mkfs.xfs
+echo 'PASS  XFS tools installed, Docker gated on pool mounts, no local library'
 test -z "$(dpkg --audit)"
 runuser -u nobody -- /usr/lib/zslm-nas/preflight
 for unit in zslm-nas-agent.service zslm-nas.service zslm-nas-link.service zslm-nas-display.service \

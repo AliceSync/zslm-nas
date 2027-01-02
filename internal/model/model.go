@@ -21,17 +21,20 @@ import (
 )
 
 type Account struct {
-	Quota       int64           `json:"quota,omitempty"`
-	EmailOTP    bool            `json:"emailOTP,omitempty"`
-	SeparateSSH bool            `json:"separateSSH,omitempty"`
-	PendingSSH  bool            `json:"pendingSSH,omitempty"`
-	Role        string          `json:"role"`
-	Groups      []string        `json:"groups"`
-	Disabled    bool            `json:"disabled"`
-	Downloads   bool            `json:"downloads,omitempty"`
-	Revision    uint64          `json:"revision"`
-	Password    secure.Password `json:"password"`
-	SFTP        []SFTPDevice    `json:"sftp,omitempty"`
+	// Quota seeds new homes. A present zero in PoolQuotas explicitly removes
+	// the limit for that pool without changing any other home.
+	PoolQuotas  map[string]int64 `json:"poolQuotas,omitempty"`
+	Quota       int64            `json:"quota,omitempty"`
+	EmailOTP    bool             `json:"emailOTP,omitempty"`
+	SeparateSSH bool             `json:"separateSSH,omitempty"`
+	PendingSSH  bool             `json:"pendingSSH,omitempty"`
+	Role        string           `json:"role"`
+	Groups      []string         `json:"groups"`
+	Disabled    bool             `json:"disabled"`
+	Downloads   bool             `json:"downloads,omitempty"`
+	Revision    uint64           `json:"revision"`
+	Password    secure.Password  `json:"password"`
+	SFTP        []SFTPDevice     `json:"sftp,omitempty"`
 
 	MFA      string   `json:"mfa,omitempty"`
 	LastStep int64    `json:"lastStep,omitempty"`
@@ -47,6 +50,7 @@ type Rule struct {
 }
 
 type State struct {
+	access      *accessIndex
 	Instances   map[string]Instance     `json:"instances,omitempty"`
 	Shares      []Share                 `json:"shares,omitempty"`
 	PoolIDs     map[string]string       `json:"poolIds,omitempty"`
@@ -116,6 +120,7 @@ func Open(file string) (*Store, error) {
 			return nil, err
 		}
 	}
+	data.indexAccess()
 	s.state.Store(&data)
 	return s, nil
 }
@@ -189,10 +194,16 @@ func (s *Store) Update(update func(*State) error) error {
 			delete(next.Instances, id)
 		}
 	}
+	if err = next.Validate(); err != nil {
+		return err
+	}
+	// All indexed inputs (ACL, homes, folder ownership) are now final.
+	// Reconciliation only rotates plan identities and cancels empty plans.
+	next.indexAccess()
 	if err = next.reconcileTools(s.Snapshot()); err != nil {
 		return err
 	}
-	if err = next.Validate(); err != nil {
+	if err = next.validateTools(); err != nil {
 		return err
 	}
 	if len(s.Snapshot().Users) > 0 && len(next.Users) == 0 {
@@ -338,6 +349,11 @@ func (s *State) Validate() error {
 			}
 			keys[v.Hash] = true
 		}
+		for pool, limit := range u.PoolQuotas {
+			if !s.HasHome(pool, k) || limit < 0 || limit > MaxQuota {
+				return errors.New("请选择该用户已登记的个人目录，并设置有效的分池容量上限")
+			}
+		}
 		if u.Quota < 0 || u.Quota > MaxQuota {
 			return errors.New("个人目录容量上限无效")
 		}
@@ -454,17 +470,33 @@ func (s *State) resolve(who, p string, why *Decision) Access {
 			why.Scope = "owner"
 		}
 	}
-	for _, rule := range s.Rules {
+	apply := func(rule Rule) {
 		r := folder.Applicable(rule, p)
 		if r.Allow|r.Deny == 0 {
-			continue
+			return
 		}
-		if r.Subject == "*" || (r.Subject == "user:"+who || strings.HasPrefix(r.Subject, "group:") && slices.Contains(u.Groups, r.Subject[6:])) {
+		if r.Subject == "*" || r.Subject == "user:"+who || strings.HasPrefix(r.Subject, "group:") && slices.Contains(u.Groups, r.Subject[6:]) {
 			if why != nil {
 				why.Matches = append(why.Matches, r)
 			}
 			allow |= r.Allow
 			deny |= r.Deny
+		}
+	}
+	// Explanations keep policy order. Regular I/O only needs the union of
+	// grants and denials at the target and its exact ancestor components.
+	if why == nil && s.indexed() && len(s.Rules) > 16 {
+		for dir := p; ; dir = path.Dir(dir) {
+			for _, rule := range s.access.rules[dir] {
+				apply(rule)
+			}
+			if dir == "/" {
+				break
+			}
+		}
+	} else {
+		for _, rule := range s.Rules {
+			apply(rule)
 		}
 	}
 	if why != nil {

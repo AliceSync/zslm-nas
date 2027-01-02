@@ -97,6 +97,7 @@ footer {border-top:1px solid var(--line);background:#f9fbff}
 .filetype {font:700 .78rem/1.55 ui-monospace,monospace;letter-spacing:.065em;color:#075ab7;background:#e3f0ff;padding:3px 11px;border-radius:7px}
 .downloads h3 {font-size:1.42rem}
 .downloads .release-info,.advanced .release-info {margin-top:auto;padding:5px 0;font-size:.88rem;font-weight:520;color:#385c88}
+.release-info span {display:block;margin-top:2px;overflow-wrap:anywhere;font-size:.83rem;font-variant-numeric:tabular-nums}
 .downloads .button {width:100%;font-size:1rem;min-height:48px;padding:10px 14px}
 .related {justify-content:space-between;gap:8px 18px;flex-wrap:wrap;width:100%}
 .related a {font-size:.9rem}
@@ -232,7 +233,7 @@ pre code {background:none;color:inherit;padding:0}
 }
 
 .choices {max-width:100%;flex-wrap:wrap;justify-content:center}
-.showcase .choices {display:grid;grid-template-columns:repeat(6,minmax(0,1fr));max-width:840px;margin:28px auto 9px}
+.showcase .choices {display:grid;grid-template-columns:repeat(8,minmax(0,1fr));max-width:960px;margin:28px auto 9px}
 .view-options:not([hidden]) {display:flex;justify-content:center;flex-wrap:wrap;gap:2px 14px;margin:0 auto 24px}
 .view-options button {position:relative;padding:8px 10px;background:none;color:#47698a;font-size:.94rem;font-weight:560}
 .view-options button:hover,.view-options button[aria-pressed="true"] {color:var(--blue)}
@@ -251,6 +252,7 @@ pre code {background:none;color:inherit;padding:0}
 .cloud .terminal pre {overflow:auto;max-width:100%}
 .cloud .prose figure a {display:block}
 @media(max-width:880px){
+ .showcase .choices {grid-template-columns:repeat(4,minmax(0,1fr))}
  .desktop-link {display:none}
  .foot nav {gap:18px}
  .cloud-top .start {gap:30px;padding:52px 0}
@@ -258,7 +260,7 @@ pre code {background:none;color:inherit;padding:0}
 @media(max-width:680px){
  .cloud .downloads {grid-template-columns:minmax(0,1fr)}
  .nav .home-link {display:none}
- .choices,.showcase .choices {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}
+ .choices {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}
  .view-options:not([hidden]) {gap:2px 5px;margin-bottom:18px}
  .view-options button {font-size:.82rem;padding:9px 4px}
  .view-options button[aria-pressed="true"]::after {inset-inline:4px}

@@ -37,22 +37,24 @@ type shopView struct {
 	Instances    []model.Instance    `json:"instances,omitempty"`
 }
 type shopInput struct {
-	Action    string          `json:"action"`
-	ID        string          `json:"id"`
-	Digest    string          `json:"digest"`
-	Token     string          `json:"token"`
-	Trust     shop.Key        `json:"trust"`
-	Source    shop.Source     `json:"source"`
-	Approval  string          `json:"approval"`
-	Accept    bool            `json:"accept"`
-	Candidate bool            `json:"candidate"`
-	Auto      bool            `json:"auto"`
-	Revision  uint64          `json:"revision"`
-	Grant     *model.Instance `json:"grant"`
-	User      string          `json:"user"`
-	Value     *savedConfig    `json:"value"`
-	Event     *appEvent       `json:"event"`
-	Cursor    string          `json:"cursor"`
+	Action      string          `json:"action"`
+	ID          string          `json:"id"`
+	Digest      string          `json:"digest"`
+	Token       string          `json:"token"`
+	Trust       shop.Key        `json:"trust"`
+	Source      shop.Source     `json:"source"`
+	Approval    string          `json:"approval"`
+	Accept      bool            `json:"accept"`
+	Candidate   bool            `json:"candidate"`
+	Auto        bool            `json:"auto"`
+	Revision    uint64          `json:"revision"`
+	Grant       *model.Instance `json:"grant"`
+	User        string          `json:"user"`
+	Value       *savedConfig    `json:"value"`
+	Event       *appEvent       `json:"event"`
+	Cursor      string          `json:"cursor"`
+	Query       string          `json:"query"`
+	FoldersOnly bool            `json:"foldersOnly"`
 }
 type savedConfig struct {
 	App    string `json:"app"`

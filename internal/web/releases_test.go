@@ -11,6 +11,7 @@ import (
 
 	"github.com/AliceSync/zslm-nas/internal/appliance"
 	"github.com/AliceSync/zslm-nas/internal/netcfg"
+	"github.com/AliceSync/zslm-nas/internal/version"
 )
 
 type releaseRT func(*http.Request) (*http.Response, error)
@@ -115,6 +116,45 @@ func TestInstallerReleaseSelection(t *testing.T) {
 		return map[string]any{"tag_name": "v" + version, "draft": false, "prerelease": false, "published_at": "2026-12-01T23:45:01Z", "assets": assets}
 	}
 	const kit = "install-amd64.tar.gz"
+	revision := strings.Repeat("a", 40)
+	oldSource := strings.Repeat("b", 64)
+	changed := strings.Repeat("c", 64)
+	old, _ := version.Parse("1700000001." + revision + "." + oldSource)
+	stamp := "1700000002." + revision + "." + changed
+	for _, tt := range []struct {
+		stamp               string
+		installable, expect bool
+	}{
+		{stamp, true, true},
+		{stamp, false, false},
+		{"1700000001." + revision + "." + changed, true, false},
+		{"1700000000." + revision + "." + changed, true, false},
+		{"1700000003." + revision + "." + oldSource, true, false},
+		{"1700000003.local." + changed, true, false},
+		{"unrecognized", true, false},
+	} {
+		record := entry(Version, "SHA256SUMS", kit)
+		if !tt.installable {
+			record = entry(Version, "SHA256SUMS", "source.tar.gz")
+		}
+		record["body"] = "Review first.\r\n<!-- zslm-nas-build=" + tt.stamp + " -->\r\n"
+		raw, e := json.Marshal([]any{record, entry(Version+"-dev.20270101.013000-cccccccccccc.full", "SHA256SUMS", kit)})
+		if e != nil {
+			t.Fatal(e)
+		}
+		result, e := parseReleases(strings.NewReader(string(raw)))
+		if e != nil {
+			t.Fatal(e)
+		}
+		snap := releaseSnapshot{releaseVersions: result}
+		view := snap.asView(old, false)
+		if view.Available != tt.expect || (view.InstallerURL != "") != tt.expect || tt.expect && !strings.HasSuffix(view.LatestBuild, "-cccccccccccc") {
+			t.Fatal(tt, view)
+		}
+		if snap.asView(version.Build{}, false).Available {
+			t.Fatal("unversioned local build was ordered by date")
+		}
+	}
 	for _, change := range []func([]releaseAsset){
 		func(a []releaseAsset) { a[1].URL = "https://example.invalid/kit" },
 		func(a []releaseAsset) { a[0].URL += "?path" },

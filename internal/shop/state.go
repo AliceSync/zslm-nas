@@ -19,17 +19,18 @@ import (
 )
 
 type Manager struct {
-	base, config, boot string
-	mu                 sync.RWMutex
-	jobs               chan struct{}
-	run                func(context.Context, string, Build, app.Request) (app.Page, error)
-	now                func() time.Time
-	stage              *pending
+	placement  Placement
+	base, boot string
+	mu         sync.RWMutex
+	jobs       chan struct{}
+	run        func(context.Context, string, Build, app.Request) (app.Page, error)
+	now        func() time.Time
+	stage      *pending
 }
 
-func New(dir string) *Manager {
+func WithPlacement(dir string, provider Placement) *Manager {
 	boot, _ := os.ReadFile("/proc/sys/kernel/random/boot_id")
-	m := &Manager{base: filepath.Join(dir, "apps"), config: filepath.Join(dir, "app-config"), boot: strings.TrimSpace(string(boot)), jobs: make(chan struct{}, 4), run: isolated, now: func() time.Time { return time.Now().UTC() }}
+	m := &Manager{placement: provider, base: filepath.Join(dir, "apps"), boot: strings.TrimSpace(string(boot)), jobs: make(chan struct{}, 4), run: isolated, now: func() time.Time { return time.Now().UTC() }}
 	return m
 }
 
@@ -94,9 +95,11 @@ func (s registry) valid() bool {
 			}
 		}
 	}
-	valid := func(b Build) bool { return b.Manifest.Valid() && secure.Hex(b.Digest, 32) && secure.Hex(b.Data, 16) }
+	valid := func(b Build) bool {
+		return b.Location.Valid() && b.Manifest.Valid() && secure.Hex(b.Digest, 32) && secure.Hex(b.Data, 16)
+	}
 	for i, b := range s.Apps {
-		if s.index(b.Manifest.ID) != i || !app.Release.MatchString(b.Highest) || !secure.Hex(b.LastDigest, 32) || !valid(b.Build) || b.Previous != nil && (!valid(*b.Previous) || b.Previous.Manifest.ID != b.Manifest.ID || b.Previous.Manifest.Key != b.Manifest.Key || b.Previous.Data == b.Data) {
+		if s.index(b.Manifest.ID) != i || !app.Release.MatchString(b.Highest) || !secure.Hex(b.LastDigest, 32) || !valid(b.Build) || b.Previous != nil && (!valid(*b.Previous) || b.Previous.Location != b.Location || b.Previous.Manifest.ID != b.Manifest.ID || b.Previous.Manifest.Key != b.Manifest.Key || b.Previous.Data == b.Data) {
 			return false
 		}
 	}
@@ -153,6 +156,10 @@ func (m *Manager) status(s registry) Status {
 	for _, b := range s.Apps {
 		p := b.Package
 		p.Active = m.active(b)
+		if _, err := m.configPath(b.Build, false); err != nil {
+			p.Active = false
+			p.Warning = "应用数据池不可用或配置目录异常，已暂停访问"
+		}
 		if !o.Trusted(p.Manifest, p.Digest) {
 			p.Active = false
 			p.Auto = false

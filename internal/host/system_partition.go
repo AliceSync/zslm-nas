@@ -90,7 +90,7 @@ func partitionCandidate(n node, parent Disk, id, root string) (Disk, bool) {
 		return Disk{}, false
 	}
 	part := parts[prefix+"4"]
-	if part.PartitionName != "ZSLMNAS_DATA" || part.RO == nil || *part.RO || len(part.Children) != 0 || part.Size < 1<<30 || part.PT != "" && part.PT != "gpt" || part.FS != "" && part.FS != "ext4" {
+	if part.PartitionName != "ZSLMNAS_DATA" || part.RO == nil || *part.RO || len(part.Children) != 0 || part.Size < 1<<30 || part.PT != "" && part.PT != "gpt" || part.FS != "" && !blockFormat(part.FS) {
 		return Disk{}, false
 	}
 	d := Disk{DataPartition: id, Name: part.Name, Size: part.Size, Sector: parent.Sector, Device: part.Device, Sequence: parent.Sequence, Bus: parent.Bus, Serial: "PARTUUID=" + id, Model: "系统盘预留数据分区 · " + n.Name, FSType: part.FS, Mounts: part.mounts()}

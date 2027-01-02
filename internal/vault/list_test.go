@@ -124,4 +124,78 @@ func TestLargeDirectory(t *testing.T) {
 	if total != maxEntries+5 {
 		t.Fatal(total)
 	}
+	// An empty batch is not EOF. A sparse filter must be resumable across
+	// unrelated files, even when no result exists anywhere in the tree.
+	dir, err := fs.Stat("admin", "/one")
+	ok(t, err)
+	for _, fetch := range []func(string) (Page, error){
+		func(c string) (Page, error) {
+			return fs.PickPage(t.Context(), "admin", "/one", c, 32, "dir", "不存在")
+		},
+		func(c string) (Page, error) {
+			return fs.SearchPage(t.Context(), "admin", []Entry{dir}, "不存在", c, 32)
+		},
+	} {
+		token := ""
+		for n := 1; ; n++ {
+			page, err := fetch(token)
+			ok(t, err)
+			if len(page.Items) != 0 || n > 8 {
+				t.Fatal("unexpected sparse batch", n)
+			}
+			if page.Next == "" {
+				if n != (total+4095)/4096 {
+					t.Fatal("skipped sparse batch", n)
+				}
+				break
+			}
+			if page.Next == token {
+				t.Fatal("stalled cursor")
+			}
+			token = page.Next
+		}
+	}
+}
+
+func TestPickerFilterAndPage(t *testing.T) {
+	fs := setup(t)
+	root := filepath.Join(fs.base, "one", "data")
+	for i := range 4200 {
+		if e := os.WriteFile(filepath.Join(root, fmt.Sprintf("照片-%d", i)), nil, 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	for _, dir := range []string{"家庭相册", "家庭视频", "家庭票据", "私有"} {
+		ok(t, os.Mkdir(filepath.Join(root, dir), 0700))
+	}
+	ok(t, fs.Policy(nil, false, func(d *model.State) error {
+		d.Rules = append(d.Rules, model.Rule{Subject: "user:bob", Path: "/one/家庭票据", Deny: model.Browse})
+		return nil
+	}))
+	q := func(token, word string, n int) (Page, error) {
+		return fs.PickPage(t.Context(), "bob", "/one", token, n, "dir", word)
+	}
+	page, e := q("", "家庭", 1)
+	ok(t, e)
+	if len(page.Items) != 1 || page.Next == "" || page.Items[0].Name == "家庭票据" {
+		t.Fatal(page)
+	}
+	if _, e = q(page.Next, "", 1); !errors.Is(e, ErrChanged) {
+		t.Fatal(e)
+	}
+	next, e := q(page.Next, "家庭", 1)
+	ok(t, e)
+	if len(next.Items) != 1 || next.Items[0].Name == page.Items[0].Name || next.Items[0].Name == "家庭票据" {
+		t.Fatal(next)
+	}
+	zero, e := q("", "不匹配", 100)
+	ok(t, e)
+	if len(zero.Items) != 0 || zero.Next == "" {
+		t.Fatal(zero)
+	}
+	end, e := q(zero.Next, "不匹配", 100)
+	ok(t, e)
+	if len(end.Items) != 0 || end.Next != "" {
+		t.Fatal(end)
+	}
 }

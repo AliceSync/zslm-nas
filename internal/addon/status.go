@@ -8,6 +8,7 @@ import (
 )
 
 type Status struct {
+	Pool         string `json:"pool,omitempty"`
 	StorageError bool   `json:"storageError,omitempty"`
 	Installed    bool   `json:"installed"`
 	Version      string `json:"version,omitempty"`

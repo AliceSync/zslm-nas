@@ -22,6 +22,17 @@ type quotaAccount struct {
 	mu                    sync.Mutex
 	used, reserved, limit int64
 }
+
+// Share a cold count across windows and uploads of the same home. An
+// unlimited count is shared only with overlapping readers, never cached
+// after publication. Canceling a reader cannot cancel another's writer.
+type quotaScan struct {
+	done    chan struct{}
+	limit   int64
+	account *quotaAccount
+	err     error
+}
+
 type charge struct {
 	account                *quotaAccount
 	home                   string
@@ -179,49 +190,80 @@ func (fs *FS) UsageAt(ctx context.Context, home string) (int64, int64, error) {
 // quotaAccount.mu is innermost. Streams can reserve space and release it
 // on cancellation without holding any filesystem or upload-table locks.
 func (fs *FS) capacity(ctx context.Context, p string, measure bool) (*charge, error) {
-	fs.mu.Lock()
-	home, limit := fs.store.Snapshot().Capacity(p)
-	a := &charge{home: home}
-	if home == "" || (!measure && limit == 0) {
-		fs.mu.Unlock()
-		return a, nil
-	}
-	if q := fs.quotas[home]; q != nil && limit == q.limit && limit > 0 {
-		fs.mu.Unlock()
-		a.account = q
-		return a, nil
-	}
-	w := fs.watchLocked(home)
-	fs.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	size, err := fs.measureHome(ctx, home)
-	fs.mu.Lock()
-	defer fs.mu.Unlock()
-	delete(fs.watches, w)
-	if err != nil {
-		return nil, err
-	}
-	root, maxBytes := fs.store.Snapshot().Capacity(p)
-	if root != home || maxBytes != limit || len(fs.purging) > 0 {
-		return nil, ErrChanged
-	}
-	// A concurrent first writer may have finished its scan and committed.
-	if q := fs.quotas[home]; q != nil && limit == q.limit && limit > 0 {
-		a.account = q
+	for {
+		if e := ctx.Err(); e != nil {
+			return nil, e
+		}
+		fs.mu.Lock()
+		home, limit := fs.store.Snapshot().Capacity(p)
+		a := &charge{home: home}
+		if home == "" || (!measure && limit == 0) {
+			fs.mu.Unlock()
+			return a, nil
+		}
+		if q := fs.quotas[home]; q != nil && limit == q.limit && limit > 0 {
+			fs.mu.Unlock()
+			a.account = q
+			return a, nil
+		}
+		if current := fs.measuring[home]; current != nil {
+			fs.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-current.done:
+			}
+			if current.limit != limit || errors.Is(current.err, context.Canceled) || errors.Is(current.err, context.DeadlineExceeded) {
+				continue
+			}
+			if current.err != nil {
+				return nil, current.err
+			}
+			// Limited accounts may already have been invalidated by a
+			// publication or policy change. Resolve them under the lock.
+			if limit != 0 {
+				continue
+			}
+			if root, now := fs.store.Snapshot().Capacity(p); root != home || now != limit {
+				return nil, ErrChanged
+			}
+			a.account = current.account
+			return a, nil
+		}
+		if fs.measuring == nil {
+			fs.measuring = map[string]*quotaScan{}
+		}
+		scan := &quotaScan{done: make(chan struct{}), limit: limit}
+		fs.measuring[home] = scan
+		w := fs.watchLocked(home)
+		fs.mu.Unlock()
+		size, err := fs.measureHome(ctx, home)
+		fs.mu.Lock()
+		delete(fs.watches, w)
+		root, maxBytes := fs.store.Snapshot().Capacity(p)
+		if err == nil && (root != home || maxBytes != limit || len(fs.purging) > 0 || w.Changed()) {
+			err = ErrChanged
+		}
+		if err == nil {
+			a.account = &quotaAccount{used: size, limit: limit}
+			if limit != 0 {
+				if fs.quotas == nil {
+					fs.quotas = map[string]*quotaAccount{}
+				}
+				fs.quotas[home] = a.account
+			}
+		}
+		scan.account, scan.err = a.account, err
+		delete(fs.measuring, home)
+		close(scan.done)
+		fs.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
 		return a, nil
 	}
-	if w.Changed() {
-		return nil, ErrChanged
-	}
-	a.account = &quotaAccount{used: size, limit: limit}
-	if limit != 0 {
-		if fs.quotas == nil {
-			fs.quotas = map[string]*quotaAccount{}
-		}
-		fs.quotas[home] = a.account
-	}
-	return a, nil
 }
 
 func (a *charge) add(n int64) error {

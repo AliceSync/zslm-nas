@@ -85,13 +85,13 @@ func (n node) reclaimShape(d Disk) string {
 	}
 	if n.PT == "" && len(n.Children) == 0 {
 		switch n.FS {
-		case "", "ext4", "linux_raid_member", "zfs_member":
+		case "", "ext4", "xfs", "linux_raid_member", "zfs_member":
 			return "whole"
 		}
 	}
 	if n.PT == "" && n.FS == "linux_raid_member" && len(n.Children) == 1 {
 		c := n.Children[0]
-		if mdName.MatchString(c.Name) && c.PT == "" && len(c.Children) == 0 && (c.FS == "" || c.FS == "ext4") {
+		if mdName.MatchString(c.Name) && c.PT == "" && len(c.Children) == 0 && (c.FS == "" || blockFormat(c.FS)) {
 			return c.Name
 		}
 	}
@@ -120,7 +120,7 @@ func (n node) candidate(d Disk) string {
 		return ""
 	}
 	switch {
-	case n.PT == "" && n.FS == "ext4" && len(n.Children) == 0:
+	case n.PT == "" && blockFormat(n.FS) && len(n.Children) == 0:
 		return "single"
 	case n.PT == "" && n.FS == "linux_raid_member" && len(n.Children) == 1 && mdName.MatchString(n.Children[0].Name) && len(n.Children[0].Children) == 0 && n.Children[0].PT == "":
 		return n.Children[0].Name

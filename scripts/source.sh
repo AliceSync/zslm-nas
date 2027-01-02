@@ -8,8 +8,10 @@ umask 022
 out=${1:-dist}
 version=$(./scripts/version.sh)
 name=zslm-nas-$version-source
-mkdir -p "$out"
-out=$(realpath -e -- "$out")
+if [[ $out != --build-info ]]; then
+    mkdir -p "$out"
+    out=$(realpath -e -- "$out")
+fi
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 # List all allowed source locations, including dotfiles required by forks.
@@ -48,7 +50,44 @@ if [[ -d .git || -f .git ]]; then
     fi
     mv -- "$tmp/index" "$tmp/files"
 fi
+# Identify the NAS package and graphical installer inputs, independently of
+# screenshots, website-only work, metadata for the relay and test fixtures.
+# Keep the console manual here: it is installed as README.Debian.
+grep -zE '^(cmd/|internal/|gnapp/|cloud/(link|protocol)/|installer/|packaging/|go\.mod$|LICENSE$|docs/CONSOLE\.md$|scripts/(build|build-installer|build-images|install|make-image|make-iso|offline|preflight|prepare-images|source|version)\.sh$)' "$tmp/files" \
+    | grep -zvE '_test\.go$' >"$tmp/inputs"
+hash=$(xargs -0 sha256sum -- <"$tmp/inputs" | sha256sum | cut -d' ' -f1)
+revision=local
+epoch=
+if [[ -d .git || -f .git ]]; then
+    if revision=$(git rev-parse --verify HEAD 2>/dev/null); then
+        if git diff --quiet --no-ext-diff HEAD --; then
+            epoch=$(git show -s --format=%ct HEAD)
+        else
+            revision=$revision-dirty
+        fi
+    else
+        revision=local
+    fi
+elif [[ -f BUILD-INFO && ! -L BUILD-INFO ]]; then
+    [[ $(stat -c %s BUILD-INFO) -le 180 ]] || exit 1
+    IFS=. read -r previous rev digest extra <BUILD-INFO
+    if [[ $digest == "$hash" && -z $extra ]]; then
+        epoch=$previous
+        revision=$rev
+    fi
+fi
+if [[ -n ${ZSLMNAS_BUILD_EPOCH:-} ]]; then
+    epoch=$ZSLMNAS_BUILD_EPOCH
+elif [[ -z $epoch ]]; then
+    epoch=$(xargs -0 stat -c %Y -- <"$tmp/inputs" | sort -n | tail -1)
+fi
+[[ $epoch =~ ^[0-9]{1,10}$ && $revision =~ ^(local|([0-9a-f]{40}|[0-9a-f]{64})(-dirty)?)$ && $hash =~ ^[0-9a-f]{64}$ ]] || { echo 'invalid build metadata' >&2; exit 1; }
+printf '%s.%s.%s\n' "$epoch" "$revision" "$hash" >"$tmp/BUILD-INFO"
+if [[ $out == --build-info ]]; then
+    cat "$tmp/BUILD-INFO"
+    exit 0
+fi
 tar --format=gnu --numeric-owner --owner=0 --group=0 --mode='u+rwX,go+rX,go-w' \
     --mtime="@${SOURCE_DATE_EPOCH:-1798416000}" --no-recursion --transform="s|^|$name/|" \
-    -cf - --null --verbatim-files-from -T "$tmp/files" | gzip -n -9 >"$tmp/source.tar.gz"
+    -cf - --null --verbatim-files-from -T "$tmp/files" -C "$tmp" BUILD-INFO | gzip -n -9 >"$tmp/source.tar.gz"
 install -m644 "$tmp/source.tar.gz" "$out/$name.tar.gz"

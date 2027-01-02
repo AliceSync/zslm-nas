@@ -45,6 +45,38 @@ func (h *taskHost) InstallAutoTask(ctx context.Context, version, token string, r
 	h.installed.Add(1)
 	return addon.Status{Version: version, Installed: true, Enabled: true, Data: true, Running: true}, nil
 }
+func TestAutoTaskPoolErrorDuringUpload(t *testing.T) {
+	const warning = "请先在「存储管理 → 应用数据」指定全局或专属存储池"
+	backend := &taskHost{state: addon.Status{Token: strings.Repeat("e", 64), StorageError: true, Warning: warning}}
+	s := &Server{host: backend}
+	size := int64(4 << 20)
+	var remaining atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, err := s.installTask(w, r, session{}, addon.Release{Bytes: size}, backend.state.Token, true)
+		n, _ := io.Copy(io.Discard, r.Body)
+		remaining.Store(n)
+		if err == nil {
+			http.Error(w, "unexpected install", 500)
+			return
+		}
+		http.Error(w, err.Error(), 400)
+	}))
+	defer server.Close()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, server.URL, strings.NewReader(strings.Repeat("a", int(size))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	b, err := io.ReadAll(res.Body)
+	if err != nil || res.StatusCode != 400 || strings.TrimSpace(string(b)) != warning || remaining.Load() != 0 || backend.installed.Load() != 0 {
+		t.Fatal("lost storage error or installed rejected data", res.StatusCode, string(b), remaining.Load(), err)
+	}
+}
+
 func TestAddOnDiscoveryWithoutHostCapability(t *testing.T) {
 	_, _, b := configuredCoreFixture(t, true)
 	var view addOnView

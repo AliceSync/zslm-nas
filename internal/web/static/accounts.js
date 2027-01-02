@@ -1,4 +1,6 @@
 import {$,$$,api,admin,demo,state,icon,esc,fmt,date,bytes,humanPath,action,tool,field,hint,badge,pill,notice,pre,check,select,roleLabels,roleName,strongField,openApp,copyText,localDownload,pathURL,defaultDir,empty,attempt,expire,signOut} from './core.js'
+import {mountList,mountServerList} from './pages.js'
+import {quotaCards,showQuotas} from './quota.js'
 import {bindPaths,pathField,modes} from './files.js'
 import {sharePane} from './shares.js'
 import {sync} from './overview.js'
@@ -14,10 +16,10 @@ const authQR=(path,side=53)=>path?`<svg class="otp-qr" viewBox="0 0 ${side} ${si
 const permissions=['浏览','读取','新建','修改','删除']
 const subjectLabel=s=>s==='*'?'所有用户的个人视图':s.replace(/^group:/,'组 · ').replace(/^user:/,'用户 · ')
 
-const quotaFields=value=>{
+const quotaFields=(value,label="个人目录容量上限")=>{
  const units={'1048576':'MiB','1073741824':'GiB','1099511627776':'TiB'}
  const unit=!value?1073741824:value%1099511627776===0?1099511627776:value%1073741824===0?1073741824:1048576
- return `<div class="form-grid">${field('个人目录容量上限','capacity',String(value/unit),'number','min="0" required step="any"')}${select('单位','unit',units,String(unit))}</div>`+hint('填 0 表示不限额。按文件逻辑大小计入原目录，包含回收站和其他用户写入的文件。')
+ return `<div class="form-grid">${field(label,'capacity',String(value/unit),'number','min="0" required step="any"')}${select('单位','unit',units,String(unit))}</div>`+hint('填 0 表示不限额。按文件逻辑大小计入原目录，包含回收站和其他用户写入的文件。')
 }
 const readQuota=x=>{
  const n=Math.round(Number(x.capacity)*Number(x.unit))
@@ -27,46 +29,62 @@ const readQuota=x=>{
 
 export async function policy(w,params={}){
  const {dialog,view}=w
+ let quotaUser,measure,stopPage,quotaDetail
+ const activeRules=new Map(),activeHomes=new Map()
+ const filters=new Map()
+ w.clean.push(()=>{measure?.abort();stopPage?.()})
  let tab=params.path?'rules':params.tab||'users',data
- const load=async()=>{data=await api('policy');draw()}
+ const load=async()=>{data=await api('policy?view=compact');draw()}
+ const details=async(name,signal)=>{
+  const d=await api('quota?view=pools&user='+pathURL(name),undefined,{signal})
+  if(data.revision!==d.revision)throw Error('目录或配额已更新，请刷新用户管理')
+  return {...d,name}
+ }
  const save=async (op,values)=>{
-  data=await api('policy',{action:op,revision:data.revision,...values})
+  data=await api('policy?view=compact',{action:op,revision:data.revision,...values})
   return true
  }
  function draw(){
-  const {users,groups,rules}=data
+  measure?.abort()
+  stopPage?.();activeRules.clear();activeHomes.clear();quotaDetail=null
+  const {users,groups,ruleCount}=data
+  const focused=tab==='homes'&&users.find(u=>u.name===quotaUser)
   const labels={users:'用户',homes:'个人目录',groups:'用户组',rules:'路径权限',evaluate:'权限查询'}
   if(!Object.hasOwn(labels,tab))tab='users'
-  let body=''
+  let body='',list
+  const page=(items,label,search,render,size=16)=>{
+   list={items,render,label,search,size}
+   return ''
+  }
   if(tab==='users'){
    body=title('本机账户',users.length+(state.me.managed?' 个账户 · 仅管理员可激活个人 SSH 账户':' 个账户 · 仅用于网页与文件共享'),action('新建用户','addUser','plus','primary'))+
-    `<div class="table-wrap adapt"><table><thead><tr><th>用户名</th><th>角色</th><th>所属组</th><th>安全状态</th><th></th></tr></thead><tbody>
-    ${users.map((u,i)=>`<tr data-i="${i}"><td><div class="line">${avatar(28,u.name===state.me.user)}<b>${esc(u.name)}</b>${u.name===state.me.user?badge('自己'):''}</div></td>
-     <td data-label="角色">${roleName(u.role)}</td><td data-label="所属组"><div class="chips">${u.groups?.map(g=>badge(g,'gray')).join('')||'—'}</div></td>
+    `<div data-list-bar></div><div class="table-wrap adapt"><table><thead><tr><th>用户名</th><th>角色</th><th>所属组</th><th>安全状态</th><th></th></tr></thead><tbody data-list>
+    ${page(users,'搜索用户或组',u=>[u.name,...u.groups||[]].join(' '),(u,i)=>`<tr data-i="${i}"><td><div class="line">${avatar(28,u.name===state.me.user)}<b>${esc(u.name)}</b>${u.name===state.me.user?badge('自己'):''}</div></td>
+     <td data-label="角色">${roleName(u.role)}</td><td data-label="所属组"><div class="chips">${(u.groups||[]).slice(0,4).map(g=>badge(g,'gray')).join('')+(u.groups?.length>4?'<small>共 '+u.groups.length+' 组</small>':'')||'—'}</div></td>
      <td data-label="安全状态"><div class="chips">${u.disabled?pill('已停用','red'):pill('正常')}${u.mfa?badge('2FA'):''}${u.sftp?badge('SFTP'):''}</div></td>
-     <td class="actions"><div class="toolbar">${u.name===state.me.user?action('个人设置','self','settings','compact'):tool('edit','角色、组与停用','updateUser')+tool('key','重置密码','resetPassword')+(u.mfa?tool('shield','重置双因素验证','clearMFA'):'')+(u.sftp?tool('lock','撤销全部共享设备','revokeDevices'):'')}</div></td></tr>`).join('')}
+     <td class="actions"><div class="toolbar">${u.name===state.me.user?action('个人设置','self','settings','compact'):tool('edit','角色、组与停用','updateUser')+tool('key','重置密码','resetPassword')+(u.mfa?tool('shield','重置双因素验证','clearMFA'):'')+(u.sftp?tool('lock','撤销全部共享设备','revokeDevices'):'')}</div></td></tr>`)}
     </tbody></table></div>`+
     hint('“我的文件”从个人目录打开。管理员通过“文件管理”访问全部存储。'+(state.me.managed?' 新管理员首次登录后可用同名 SSH 账户和 sudo。系统与服务保留名称不可用。':''))
+  }else if(focused){
+   body=title(focused.name+' · 容量限制','选择一个存储池调整限额，其他存储池不受影响。',action('返回个人目录','closeQuota','left','compact'))+quotaCards()
   }else if(tab==='homes'){
    body=title('个人目录与配额',data.homePool?'首选池 · '+humanPath('/'+data.homePool):'尚未创建存储池',data.homePool?action('更改首选池','homePool','disk','compact'):'')+
    hint('每个池为账号建立 user/登录 ID，配额按池独立计算。导入的同名目录须由管理员先整理。')+
-   `<div class="table-wrap adapt"><table><thead><tr><th>用户</th><th>目录</th><th>容量上限</th><th></th></tr></thead><tbody>${users.map((u,i)=>`<tr data-i="${i}">
-   <td>${esc(u.name)}</td><td data-label="目录" class="selectable mono">${(u.homes||[]).map(esc).join('<br>')||'尚无个人目录'}</td><td data-label="容量上限">${u.quota?bytes(u.quota):'不限额'}</td>
-   <td class="actions"><div class="toolbar">${action('用量与配额','quota','disk','compact')}${tool('shield','目录权限','homeRule')}${tool('folder','打开目录','openHome')}</div></td></tr>`).join('')}</tbody></table></div>`
+   `<div data-list-bar></div><div class="table-wrap adapt"><table><thead><tr><th>用户</th><th>目录</th><th>容量上限</th><th></th></tr></thead><tbody data-list></tbody></table></div>`
   }else if(tab==='groups'){
+   const roster=new Map(groups.map(g=>[g,[]]))
+   for(const u of users)for(const group of u.groups||[])roster.get(group)?.push(u)
    body=title('用户组','编辑用户时可以将其加入多个组。',action('新建组','addGroup','plus','primary'))+
-    (groups.length?`<div class="grid2">${groups.map((g,i)=>{
-     const members=users.filter(u=>u.groups?.includes(g))
+    (groups.length?`<div data-list-bar></div><div class="grid2" data-list>${page(groups,'搜索组或成员',g=>[g,...roster.get(g).map(u=>u.name)].join(' '),(g,i)=>{
+     const members=roster.get(g)
      return `<div class="card stack" data-i="${i}"><div class="line"><span class="mini-icon">${icon('users')}</span><h3 class="grow">${esc(g)}</h3>${tool('trash','删除空组','removeGroup')}</div>
-     <div class="chips">${members.map(u=>badge(u.name,'gray')).join('')||'<small>尚无成员</small>'}</div><div class="space-between"><small>${rules.filter(r=>r.subject==='group:'+g).length} 条路径规则</small>${action('授权','groupRule','shield','compact')}</div></div>`
-    }).join('')}</div>`:empty('暂无用户组','users'))
+     <div class="chips">${members.slice(0,8).map(u=>badge(u.name,'gray')).join('')+(members.length>8?'<small>共 '+members.length+' 人</small>':'')||'<small>尚无成员</small>'}</div><div class="space-between"><small>${data.groupRules['group:'+g]||0} 条路径规则</small><div class="toolbar">${members.length>8?action('查看成员','groupMembers','users','compact'):''}${action('授权','groupRule','shield','compact')}</div></div></div>`
+    })}</div>`:empty('暂无用户组','users'))
   }else if(tab==='rules'){
    body=title('文件与目录权限','默认向下继承。仅当前路径的允许项不会自动授予下级。',action('新建规则','rule','plus','primary'))+
    hint('允许项按用户和组叠加，显式拒绝优先。授权子目录时，需要为每一级父目录授予浏览权限。池级允许不进入同名个人目录，拒绝始终向下生效。')+
-   (rules.length?`<div class="table-wrap adapt"><table><thead><tr><th>路径与主体</th><th>允许</th><th>拒绝</th><th></th></tr></thead>
-    <tbody>${rules.map((r,i)=>`<tr data-i="${i}"><td><div class="stack-info" title="${esc(r.path)}"><strong>${esc(r.path)}</strong><small>${esc(subjectLabel(r.subject))}</small></div></td>
-     <td data-label="允许">${r.allow?badge(modes(r.allow),'green')+(r.selfOnly?' <small>仅当前路径</small>':''):'—'}</td><td data-label="拒绝">${r.deny?badge(modes(r.deny),'red'):'—'}</td>
-     <td class="actions"><div class="toolbar">${tool('edit','编辑规则','editRule')}${tool('trash','移除规则','removeRule')}</div></td></tr>`).join('')}</tbody></table></div>`:empty('没有路径权限规则','shield'))
+   (ruleCount?`<div data-list-bar></div><div class="table-wrap adapt"><table><thead><tr><th>路径与主体</th><th>允许</th><th>拒绝</th><th></th></tr></thead>
+    <tbody data-list></tbody></table></div>`:empty('没有路径权限规则','shield'))
   }else{
    body=title('查询有效权限','计算用户组、继承规则、拒绝项和角色限制共同生效的结果。')+
     `<form class="card stack access-check">${select('用户','user',Object.fromEntries(users.flatMap(v=>v.role==='admin'?[[v.name,v.name+' · 文件管理'],['personal:'+v.name,v.name+' · 我的文件']]:[[v.name,v.name+' · '+roleName(v.role)]])),users.find(u=>u.role!=='admin')?.name)}
@@ -74,10 +92,60 @@ export async function policy(w,params={}){
     <div class="permission-result"></div></form>`
   }
   w.html(`<div class="page">${tabs(labels,tab)}${body}</div>`)
+  const readPage=view=>(start,q,signal)=>{
+   const params=new URLSearchParams({view,revision:data.revision,start,q})
+   if(q)for(const [id,name] of Object.entries(state.overview?.poolNames||{})){
+    if(name.toLowerCase().includes(q.toLowerCase()))params.append('pool',id)
+   }
+   return api('policy?'+params,undefined,{signal})
+  }
+  if(tab==='homes'&&!focused){
+   if(!filters.has(tab))filters.set(tab,{})
+   stopPage=mountServerList($('[data-list]',w.body),{bar:$('[data-list-bar]',w.body),state:filters.get(tab),all:users.length,alwaysSearch:true,label:'搜索用户、存储池或路径',size:16,read:readPage('homes'),render:items=>{
+    activeHomes.clear()
+    return items.map(({name,index,count,matches,preview})=>{
+     if(users[index]?.name!==name)throw Error('账户列表已更新，请刷新')
+     activeHomes.set(index,preview[0]?.path)
+     const more=matches<count?'匹配 '+matches+' / '+count+' 个目录':count>2?'共 '+count+' 个目录':''
+     return `<tr data-i="${index}"><td>${esc(name)}</td>
+      <td data-label="目录" class="selectable mono">${preview.map(h=>esc(h.path)).join('<br>')||'尚无个人目录'}${more?'<br><small>'+more+'</small>':''}</td>
+      <td data-label="容量上限">${preview.map(h=>h.limit?bytes(h.limit):'不限额').join('<br>')||'—'}</td>
+      <td class="actions"><div class="toolbar">${action('用量与配额','quota','disk','compact')}${tool('shield','目录权限','homeRule')}${tool('folder','打开目录','openHome')}</div></td></tr>`
+    }).join('')
+   }})
+  }
+  if(tab==='rules'&&ruleCount){
+   if(!filters.has(tab))filters.set(tab,{})
+   const row=(r,i)=>`<tr data-i="${i}"><td><div class="stack-info" title="${esc(r.path)}"><strong>${esc(r.path)}</strong><small>${esc(subjectLabel(r.subject))}</small></div></td>
+     <td data-label="允许">${r.allow?badge(modes(r.allow),'green')+(r.selfOnly?' <small>仅当前路径</small>':''):'—'}</td><td data-label="拒绝">${r.deny?badge(modes(r.deny),'red'):'—'}</td>
+     <td class="actions"><div class="toolbar">${tool('edit','编辑规则','editRule')}${tool('trash','移除规则','removeRule')}</div></td></tr>`
+   stopPage=mountServerList($('[data-list]',w.body),{bar:$('[data-list-bar]',w.body),state:filters.get(tab),all:ruleCount,label:'搜索路径或授权对象',size:16,
+    read:readPage('rules'),
+    render:items=>{
+     activeRules.clear()
+     return items.map(({index,rule})=>{activeRules.set(index,rule);return row(rule,index)}).join('')
+    }})
+  }
+  if(list){
+   if(!filters.has(tab))filters.set(tab,{})
+   mountList($('[data-list]',w.body),{...list,bar:$('[data-list-bar]',w.body),state:filters.get(tab)})
+  }
+  if(focused){
+   measure=new AbortController()
+   if(!filters.has('user:'+focused.name))filters.set('user:'+focused.name,{})
+   const signal=measure.signal
+   const pane=$('[data-quota]',w.body)
+   pane.textContent='正在读取个人目录…'
+   details(focused.name,signal).then(info=>{
+    if(signal.aborted||w.closed)return
+    quotaDetail=info
+    showQuotas(w.body,info,focused.name,signal,true,filters.get('user:'+focused.name))
+   }).catch(e=>{if(!signal.aborted)pane.textContent=e.message})
+  }
   const form=$('.access-check',w.body)
   if(form){
    bindPaths(form)
-   form.oninput=form.onchange=()=>$('.permission-result',form).replaceChildren()
+   form.oninput=form.onchange=e=>{if(e.target.name)$('.permission-result',form).replaceChildren()}
    form.onsubmit=e=>{
     e.preventDefault()
     attempt(async()=>{
@@ -92,22 +160,33 @@ export async function policy(w,params={}){
      if(result.missingBrowse)info.push(hint('路径中首先缺少浏览权限的位置为 '+result.missingBrowse+'。','warning'))
      if(result.denied)info.push(hint('显式拒绝优先，已拒绝 '+modes(result.denied)+'。','warning'))
      if(result.pinned)info.push(hint('此路径或其下级有权限关联，不能直接移动或删除。'))
-     const rows=result.matches.map(r=>`<tr><td class="selectable">${esc(r.path)}</td><td>${esc(subjectLabel(r.subject))}</td><td>${modes(r.allow)}</td><td>${modes(r.deny)}</td></tr>`)
+     const row=r=>`<tr><td class="selectable">${esc(r.path)}</td><td>${esc(subjectLabel(r.subject))}</td><td>${modes(r.allow)}</td><td>${modes(r.deny)}</td></tr>`
      $('.permission-result',form).innerHTML=`<div class="stack compact">
       <div class="chips">${permissions.map((p,i)=>badge(p,(result.effective&(1<<i))?'green':(result.denied&(1<<i))?'red':'gray')).join('')}</div>
       <p>有效权限 · ${modes(result.effective)}</p>${info.join('')}
-      ${rows.length?`<b>命中的路径规则</b><div class="table-wrap"><table><thead><tr><th>路径</th><th>授权对象</th><th>允许</th><th>拒绝</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`:''}
+      ${result.matches.length?`<b>命中的路径规则</b><div data-result-bar></div><div class="table-wrap"><table><thead><tr><th>路径</th><th>授权对象</th><th>允许</th><th>拒绝</th></tr></thead><tbody data-result></tbody></table></div>`:''}
       <small>仅预览 NAS 目录权限，不检查路径是否存在。移动文件还需读取、删除权限及目标目录的新建权限。</small>
      </div>`
+     if(result.matches.length)mountList($('[data-result]',form),{items:result.matches,render:row,bar:$('[data-result-bar]',form),label:'搜索命中路径或对象',search:r=>r.path+' '+subjectLabel(r.subject),size:8})
     })
    }
   }
  }
- const editUser=u=>dialog(u?'编辑 · '+u.name:'新建用户',
-   (u?'':nameField('用户名')+strongField()+quotaFields(0))+select('角色','role',roleLabels,u?.role||'member')+
-   (data.groups.length?`<div class="stack compact"><span class="label">所属组</span><div class="checklist">${data.groups.map(g=>check(g,'groups',u?.groups?.includes(g),g)).join('')}</div></div>`:'')+
+ const editUser=u=>{
+  const selected=new Set(u?.groups||[])
+  return dialog(u?'编辑 · '+u.name:'新建用户',
+   (u?'':nameField('用户名')+strongField()+quotaFields(0,'每个存储池的初始限额'))+select('角色','role',roleLabels,u?.role||'member')+
+   (data.groups.length?`<div class="stack compact"><span class="label selected-groups">所属组</span><div class="checklist member-groups"></div></div>`:'')+
    (u?check('停用此用户','disabled',u.disabled)+hint('保存会撤销此用户的登录会话与 SFTP 授权。','warning'):''),
-   {ok:'保存',submit:(x,fd)=>save(u?'updateUser':'addUser',{name:u?.name||x.name,newPassword:x.newPassword,role:x.role,quota:u?undefined:readQuota(x),groups:fd.getAll('groups'),disabled:!!x.disabled})})
+   {ok:'保存',ready:form=>{
+    const target=$('.member-groups',form)
+    if(!target)return
+    const count=()=>$('.selected-groups',form).textContent=`所属组 · 已选 ${selected.size} / ${data.groups.length}`
+    mountList(target,{items:data.groups,size:12,search:g=>g,label:'搜索用户组',render:g=>check(g,'groups',selected.has(g),g)})
+    target.onchange=e=>{const {checked,value}=e.target;if(checked)selected.add(value);else selected.delete(value);count()}
+    count()
+   },submit:x=>save(u?'updateUser':'addUser',{name:u?.name||x.name,newPassword:x.newPassword,role:x.role,quota:u?undefined:readQuota(x),groups:data.groups.filter(g=>selected.has(g)),disabled:!!x.disabled})})
+ }
 
  async function rule(path=defaultDir(),subject='',old=null){
   const subjects={}
@@ -130,7 +209,7 @@ export async function policy(w,params={}){
   if(ok){tab='rules';draw();notice('权限规则已更新')}
  }
  w.act=async(act,b)=>{
-  if(act==='tab'){tab=b.dataset.tab;draw();return}
+  if(act==='tab'){quotaUser='';tab=b.dataset.tab;draw();return}
   if(act==='homePool'){
    const pools=(await api('files?view=admin&path=/')).items
    const choices=Object.fromEntries(pools.map(v=>[v.name,humanPath(v.path)+' · '+bytes(v.free)+' 可用']))
@@ -145,23 +224,38 @@ export async function policy(w,params={}){
    return
   }
   const i=Number(b.closest('[data-i]')?.dataset.i)
-  const u=data.users[i],g=data.groups[i],r=data.rules[i]
+  const u=data.users[i],g=data.groups[i],r=activeRules.get(i)
+  if(act==='groupMembers'){
+   const items=data.users.filter(v=>v.groups?.includes(g))
+   return w.view(g+' · '+items.length+' 名成员','<div class="stack group-members"></div>',{ready:form=>{
+    mountList($('.group-members',form),{items,size:10,label:'搜索成员',search:u=>u.name,
+     render:u=>`<div class="line"><b class="grow">${esc(u.name)}</b>${esc(roleName(u.role))} ${u.disabled?pill('停用','red'):pill('正常')}</div>`})
+   }})
+  }
   if(act==='homeRule'||act==='openHome'){
    if(!u.home)return notice('请先创建存储池或整理同名目录',true)
-   const home=u.homes.length>1?(await dialog('选择个人目录',select('存储位置','path',Object.fromEntries(u.homes.map(p=>[p,p])),u.home),{ok:'继续',submit:x=>x.path})):u.home
+   const preferred=filters.get('homes')?.query?activeHomes.get(i):u.home
+   measure?.abort();measure=new AbortController()
+   const {signal}=measure
+   const {homes}=await details(u.name,signal)
+   if(signal.aborted||w.closed)return
+   const home=homes.length>1?(await dialog('选择个人目录',select('存储位置','path',Object.fromEntries(homes.map(p=>[p,humanPath('/'+p.split('/')[1])+' · '+p])),preferred),{ok:'继续',submit:x=>x.path})):u.home
    if(home)return act==='homeRule'?rule(home):openApp('adminfiles',{path:home})
    return
   }
-  if(act==='quota'){
-   let report=''
-   for(const home of u.homes||[]){
-    const q=await api('quota?user='+pathURL(u.name)+'&pool='+pathURL(home.split('/')[1])).catch(()=>null)
-    report+=`<div class="stack-info"><b class="selectable">${esc(home)}</b><p>${q?'已用 '+bytes(q.used)+'，上传预留 '+bytes(q.reserved):'暂时不可用'}</p></div>`
-   }
-   const result=await dialog('用量与配额 · '+u.name,report+
-   quotaFields(u.quota)+hint('新限额低于已用空间时会停止新增写入，现有数据会保留。'),{
-    ok:'保存配额',submit:x=>save('quota',{name:u.name,quota:readQuota(x)})})
-   if(result){draw();await sync(true);notice('配额已更新')}
+  if(act==='quota'||act==='closeQuota'){
+   quotaUser=act==='quota'?u.name:''
+   draw();return
+  }
+  if(act==='editQuota'){
+   const focused=quotaDetail
+   const home=b.closest('[data-home]').dataset.home,pool=home.split('/')[1]
+   if(!focused?.homes.includes(home))return
+   const result=await dialog('设置限额 · '+focused.name,
+    `<div class="stack-info"><b>${esc(humanPath('/'+pool))}</b><small class="selectable">${esc(home)}</small></div>`+
+    quotaFields(focused.limits[pool])+hint('仅修改此池。新限额低于已用空间时会停止新增写入，保留现有文件。'),{
+    ok:'保存配额',submit:x=>save('quota',{name:focused.name,pool,quota:readQuota(x)})})
+   if(result){draw();await sync(true);notice('分池限额已更新')}
    return
   }
   let ok

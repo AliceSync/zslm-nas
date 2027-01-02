@@ -16,6 +16,7 @@ const aptCache = "/usr/bin/apt-cache"
 const maxChanges = 512
 
 type Selection struct {
+	Remove  bool     `json:"remove,omitempty"`
 	Names   []string `json:"names"`
 	Upgrade bool     `json:"upgrade"`
 }
@@ -35,7 +36,7 @@ var errSelected = errors.New("请填写 1 至 32 个不同的 Debian 包名，�
 var errChangedPlan = errors.New("软件包预览已失效或依赖有变化，请重新预览")
 
 func (s Selection) valid() bool {
-	if len(s.Names) == 0 || len(s.Names) > 32 {
+	if s.Upgrade && s.Remove || len(s.Names) == 0 || len(s.Names) > 32 {
 		return false
 	}
 	seen := map[string]bool{}
@@ -71,7 +72,7 @@ func (p *PackagePlan) reviewed(changes []Package, now time.Time) {
 // Bind each exact name to its candidate from the same restricted APT view.
 // This also prevents apt-get's legacy fallback to a regular expression.
 func candidates(raw string, s Selection) ([]string, error) {
-	if !s.valid() {
+	if s.Remove || !s.valid() {
 		return nil, errSelected
 	}
 	selected := map[string]string{}
@@ -114,7 +115,7 @@ func candidates(raw string, s Selection) ([]string, error) {
 }
 
 func (m *Engine) selectedAction(ctx context.Context, p *PackagePlan) ([]string, []Package, error) {
-	if p == nil || !p.Selection.valid() {
+	if p == nil || p.Selection.Remove || !p.Selection.valid() {
 		return nil, nil, errSelected
 	}
 	if !m.trusted() {

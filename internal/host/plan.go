@@ -85,6 +85,9 @@ func selectDisks(req Request, disks []Disk) ([]Disk, int64, error) {
 	if !volumeName.MatchString(req.Name) || req.Name == "local" || strings.HasPrefix(req.Name, "md") && digits.MatchString(req.Name[2:]) {
 		return nil, 0, errors.New("卷名须为小写字母开头的 1 至 15 位小写字母、数字或下划线，local 和 md 数字名称保留")
 	}
+	if e := validFormat(req.Level, req.Filesystem, req.Name); e != nil {
+		return nil, 0, e
+	}
 	n := len(req.Disks)
 	data := dataDisks(req.Level, n)
 	if data == 0 {
@@ -96,7 +99,7 @@ func selectDisks(req Request, disks []Disk) ([]Disk, int64, error) {
 			continue
 		}
 		if d.DataPartition != "" && req.Level != "single" {
-			return nil, 0, errors.New("系统盘预留分区仅允许独立 ext4 存储池")
+			return nil, 0, errors.New("系统盘预留分区仅允许独立单盘存储池")
 		}
 		if !dataDevice(d) || d.Blocked != "" || d.Serial == "" && d.WWN == "" || len(d.Mounts) > 0 || d.FSType != "" || !deviceNumber.MatchString(d.Device) || !digits.MatchString(d.Sequence) || d.Size < 1<<30 || d.Size > 1<<58 || d.Sector != 512 && d.Sector != 4096 {
 			return nil, 0, fmt.Errorf("拒绝使用设备 %s，状态或标识不符合要求", d.Name)
@@ -119,6 +122,17 @@ func selectDisks(req Request, disks []Disk) ([]Disk, int64, error) {
 }
 
 func (p *planner) preview(req Request, disks []Disk, now time.Time) (Plan, error) {
+	if req.DisplayName != "" {
+		if !validPoolLabel(req.DisplayName) {
+			return Plan{}, errPoolLabel
+		}
+		if req.Name == "" {
+			req.Name = "pool_" + secure.Random(5)
+			if req.Filesystem == "xfs" {
+				req.Name = "p_" + secure.Random(5)
+			}
+		}
+	}
 	selected, size, e := selectDisks(req, disks)
 	if e != nil {
 		return Plan{}, e
@@ -139,7 +153,7 @@ func (p *planner) preview(req Request, disks []Disk, now time.Time) (Plan, error
 	if len(p.plans) >= 64 {
 		return Plan{}, errors.New("待确认计划过多")
 	}
-	plan := Plan{Name: req.Name, Level: req.Level, Disks: selected, Capacity: size,
+	plan := Plan{Filesystem: poolFormat(req.Level, req.Filesystem), Name: req.Name, DisplayName: req.DisplayName, Level: req.Level, Disks: selected, Capacity: size,
 		Token: secure.Random(32), Phrase: fmt.Sprintf("ERASE %s %s", req.Name, strings.ToUpper(secure.Random(3))),
 		Expires: now.Add(2 * time.Minute), owner: req.Owner}
 	p.plans[plan.Token] = plan
@@ -155,7 +169,7 @@ func (p *planner) consume(req Request, current []Disk, now time.Time) (Plan, err
 	if !ok || old.owner != req.Owner || old.Phrase != req.Confirm || !now.Before(old.Expires) {
 		return Plan{}, errPlan
 	}
-	r := Request{Name: old.Name, Level: old.Level}
+	r := Request{Filesystem: old.Filesystem, Name: old.Name, Level: old.Level}
 	for _, d := range old.Disks {
 		r.Disks = append(r.Disks, d.Name)
 	}

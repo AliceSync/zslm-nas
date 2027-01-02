@@ -133,6 +133,10 @@ func TestSignedGuestPackage(t *testing.T) {
 			}
 			args[i] = "Dir::Etc::sourcelist=" + list
 			args = append([]string{"-o", "Acquire::Languages=none", "-o", "Acquire::https::CaInfo=" + cert, "-o", "Dpkg::Use-Pty=0"}, args...)
+		case dpkg:
+			if !web || !slices.Contains(args, "--remove") || args[len(args)-1] != "make" || args[len(args)-2] != "--remove" {
+				t.Fatal("unexpected removal in package fixture")
+			}
 		case "/usr/bin/dpkg-query":
 		case "/usr/sbin/modinfo":
 			if !slices.Equal(args, []string{"-F", "filename", "zfs"}) {
@@ -153,7 +157,15 @@ func TestSignedGuestPackage(t *testing.T) {
 		if err = m.Maintain(t.Context(), "manual"); err != nil {
 			t.Fatal(err)
 		}
-		if connects.Load() == 0 {
+		status, e := m.currentReport(t.Context())
+		if e != nil {
+			t.Fatal(e)
+		}
+		if status.Operation == "remove" {
+			if connects.Load() != 0 {
+				t.Fatal("offline removal contacted the proxy")
+			}
+		} else if connects.Load() == 0 {
 			t.Fatal("no APT request reached the web-configured proxy")
 		}
 		return

@@ -73,7 +73,7 @@ for ((i=0;i<40;i++)); do [[ -b ${loop}p3 ]] && break; sleep 0.25; done
 mkfs.fat -F32 -n ZSLMNAS_EFI "${loop}p2"
 mkfs.ext4 -q -b 4096 -L ZSLMNAS_SYSTEM -m 2 "${loop}p3"
 mount "${loop}p3" "$root"
-packages=linux-image-amd64,busybox-static,zstd,initramfs-tools,grub-pc-bin,grub-efi-amd64-bin,grub2-common,systemd-sysv,systemd-timesyncd,systemd-resolved,libpam-systemd,dbus,udev,iproute2,iputils-ping,ca-certificates,apt,apt-utils,debconf,sudo,openssh-server,openssh-client,mdadm,smartmontools,e2fsprogs,util-linux,mount,libvirt-daemon-system,libvirt-daemon-driver-qemu,libvirt-clients,qemu-system-x86,qemu-utils,ovmf,passt,dnsmasq-base,nftables,cron,logrotate,procps,kmod,ethtool,pciutils,xz-utils,libarchive-tools,fdisk,dosfstools,locales,rsync,wpasupplicant,iw,rfkill,wireless-regdb
+packages=linux-image-amd64,busybox-static,zstd,initramfs-tools,grub-pc-bin,grub-efi-amd64-bin,grub2-common,systemd-sysv,systemd-timesyncd,systemd-resolved,libpam-systemd,dbus,udev,iproute2,iputils-ping,ca-certificates,apt,apt-utils,debconf,sudo,openssh-server,openssh-client,mdadm,smartmontools,e2fsprogs,xfsprogs,util-linux,mount,libvirt-daemon-system,libvirt-daemon-driver-qemu,libvirt-clients,qemu-system-x86,qemu-utils,ovmf,passt,dnsmasq-base,nftables,cron,logrotate,procps,kmod,ethtool,pciutils,xz-utils,libarchive-tools,fdisk,dosfstools,locales,rsync,wpasupplicant,iw,rfkill,wireless-regdb
 debootstrap --arch=amd64 --variant=minbase --merged-usr --force-check-gpg \
     --keyring=/usr/share/keyrings/debian-archive-keyring.gpg \
     --include="$packages" trixie "$root" "$mirror"

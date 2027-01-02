@@ -105,7 +105,14 @@ func reserveRecorded(volumes []Volume, inventory []Disk) error {
 		if (len(v.Disks) < 2 && !(len(v.Disks) == 1 && (v.Level == "single" || v.Level == "zfs"))) || len(v.Disks) > 16 {
 			return errIdentity
 		}
-		for _, old := range v.Disks {
+		set := v.Disks
+		if v.Replacement != nil {
+			if _, e := v.nextSet(); e != nil {
+				return e
+			}
+			set = append(slices.Clone(set), v.Replacement.Disk)
+		}
+		for _, old := range set {
 			if !validIdentity(old) {
 				return errIdentity
 			}
@@ -131,7 +138,7 @@ func inventoryReply(disks []Disk, arrays []Array, vs []Volume, f *Features) (Rep
 			continue
 		}
 		disks[i].Resettable = !slices.ContainsFunc(vs, func(v Volume) bool {
-			return slices.ContainsFunc(v.Disks, func(old Disk) bool { return overlaps(old, d) })
+			return v.Replacement != nil && overlaps(v.Replacement.Disk, d) || slices.ContainsFunc(v.Disks, func(old Disk) bool { return overlaps(old, d) })
 		})
 	}
 	reports := make(map[string][]MemberStatus, len(vs))

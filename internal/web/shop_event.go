@@ -144,7 +144,11 @@ func (s *Server) browseApp(ctx context.Context, a session, st shop.Status, data 
 		return nil, err
 	}
 	defer leave()
-	page, err := s.files.Page(guarded, g.Principal(), data.Event.Folder, data.Cursor, 100)
+	kind := "any"
+	if data.FoldersOnly {
+		kind = "dir"
+	}
+	page, err := s.files.PickPage(guarded, g.Principal(), data.Event.Folder, data.Cursor, 100, kind, data.Query)
 	if err != nil {
 		return nil, err
 	}

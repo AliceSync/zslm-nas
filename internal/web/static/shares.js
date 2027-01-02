@@ -97,7 +97,7 @@ export function sharePane(w,refresh,personal=false){
   draw()
   if(state.me.remote)return
   try{
-   const result=await (tab==='dlna'?Promise.all([api('media'),api('policy')]):api(tab==='sftp'?'sftp':'shares?protocol='+tab))
+   const result=await (tab==='dlna'?Promise.all([api('media'),api('policy?view=subjects')]):api(tab==='sftp'?'sftp':'shares?protocol='+tab))
    if(n!==seq||w.closed)return
    if(tab==='dlna')[status,policy]=result
    else info=result

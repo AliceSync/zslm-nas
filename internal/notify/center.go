@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,16 +21,17 @@ import (
 )
 
 type Event struct {
-	Tab      string    `json:"tab,omitempty"`
-	JobID    string    `json:"jobId,omitempty"`
-	ID       string    `json:"id"`
-	Time     time.Time `json:"time"`
-	Category string    `json:"category"`
-	App      string    `json:"app"`
-	Title    string    `json:"title"`
-	Detail   string    `json:"detail"`
-	Level    string    `json:"level"`
-	User     string    `json:"user"` // empty means administrators only
+	Transition string    `json:"-"` // distinguishes new snapshots of the same alert
+	Tab        string    `json:"tab,omitempty"`
+	JobID      string    `json:"jobId,omitempty"`
+	ID         string    `json:"id"`
+	Time       time.Time `json:"time"`
+	Category   string    `json:"category"`
+	App        string    `json:"app"`
+	Title      string    `json:"title"`
+	Detail     string    `json:"detail"`
+	Level      string    `json:"level"`
+	User       string    `json:"user"` // empty means administrators only
 }
 type Delivery struct {
 	At      time.Time `json:"at"`
@@ -345,7 +347,7 @@ func (c *Center) enqueue(ev Event) bool {
 	ev.ID = secure.Random(12)
 	// Download and application callbacks deliberately omit file names and
 	// user-provided text. Equal messages can represent distinct finished jobs.
-	merge := ev.Category != "download" && !(ev.Category == "app" && ev.User != "")
+	merge := ev.Transition == "" && ev.Category != "download" && !(ev.Category == "app" && ev.User != "")
 	for i := len(c.book.History) - 1; merge && i >= 0; i-- {
 		old := c.book.History[i]
 		if ev.Time.Sub(old.Time) > 30*time.Second {
@@ -388,15 +390,33 @@ func (c *Center) wake() {
 // Alerts is fed a complete hardware/software snapshot. Remember transitions
 // across a service restart instead of pushing on every dashboard poll.
 func (c *Center) Alerts(rows []Event) []Event {
+	return c.transitions(rows, false)
+}
+
+// Updates can be polled even when no storage is mounted. The two independent
+// snapshots must not clear one another's persisted transition markers.
+func (c *Center) Updates(rows []Event) []Event {
+	return c.transitions(rows, true)
+}
+func (c *Center) transitions(rows []Event, updates bool) []Event {
 	var transitions []Event
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	next := map[string]string{}
+	const prefix = "updates/"
+	for k, v := range c.book.Alerts {
+		if strings.HasPrefix(k, prefix) != updates {
+			next[k] = v
+		}
+	}
 	changed := false
 	for _, ev := range rows {
 		k := ev.Category + "/" + ev.Title
 		if ev.JobID != "" {
 			k += "/" + ev.JobID
+		}
+		if updates {
+			k = prefix + k + "/" + ev.Transition
 		}
 		next[k] = ev.Level
 		if c.book.Alerts[k] != ev.Level {

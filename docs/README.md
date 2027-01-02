@@ -8,7 +8,10 @@
 | 夜间模式、栏色、图标主题和导入导出 | [桌面外观](USER-GUIDE.md#保存和分享外观) |
 | 共享目录、设备与独立凭据 | [WebDAV、SMB、NFS、FTP、SFTP 与 DLNA](SHARING.md) |
 | 维护记录、用户和系统日志 | [日志中心](USER-GUIDE.md#日志中心) |
-| 选盘、RAID、健康检查和休眠 | [存储管理](USER-GUIDE.md#存储管理) |
+| 选盘、MD RAID、ZFS、ext4、XFS、健康检查和休眠 | [存储管理](USER-GUIDE.md#存储管理) |
+| 分池配额、路径规则、批量浏览与搜索 | [用户管理](USER-GUIDE.md#将两个家庭成员的目录隔开) |
+| 新应用数据、Docker 卷和虚拟机磁盘的首选位置 | [应用数据](USER-GUIDE.md#应用数据位置) |
+| 降级保护、换盘重建和离线检查 | [恢复指南](RECOVERY.md#单盘故障与重建) |
 | 自建中继安装、升级和管理账户恢复 | [服务端手册](../cloud/README.md) |
 | 设备绑定、Token 轮换、证书与远程访问 | [接入指南](CLOUD.md) |
 | 虚拟机、虚拟磁盘、DHCP、网桥和端口映射 | [虚拟机](USER-GUIDE.md#通过网页安装虚拟机) |
@@ -22,7 +25,9 @@
 | 供电监测与自动关机 | [UPS 不间断电源](SYSTEM.md#ups-不间断电源) |
 | ZIP、TAR.GZ、7z、目录统计与哈希 | [文件任务](USER-GUIDE.md#压缩解压和校验) |
 | 仓库、代理、容器、端口和持久卷 | [Docker](DOCKER.md) |
-| 虚拟内存、SSH、系统更新和驱动 | [系统设置](SYSTEM.md) |
+| 虚拟内存、SSH、操作系统更新和驱动 | [系统设置](SYSTEM.md) |
+| 受管软件包的更新和移除 | [软件包](SYSTEM.md#选择软件包与版本检查) |
+| 程序检查、签名校验和手动安装 | [作死Nas 更新](SYSTEM.md#作死nas-更新) |
 | 台账、备份、恢复与故障处理 | [恢复指南](RECOVERY.md) |
 | 编译 Go、生成安装包、制作 ISO、离线构建 | [构建指南](BUILD.md) |
 | 创建虚拟机、试装、调试与验收 | [本地 QEMU](QEMU.md) |

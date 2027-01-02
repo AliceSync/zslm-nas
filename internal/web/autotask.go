@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -205,18 +206,35 @@ func (s *Server) installTask(w http.ResponseWriter, r *http.Request, a session, 
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Minute)
 	defer cancel()
+	reject := func(issue error) (*addon.Status, error) {
+		// A local administrator can already be sending a full HTTP/1
+		// upload when the pool goes offline. An unread large body causes
+		// some clients to see only a reset. Drain one known-size release
+		// with a short absolute deadline, without decoding or saving it.
+		if upload && r.ProtoMajor == 1 && r.ContentLength == v.Bytes && r.Header.Get("Expect") == "" {
+			c := http.NewResponseController(w)
+			if c.SetReadDeadline(time.Now().Add(20*time.Second)) == nil {
+				_, _ = io.CopyN(io.Discard, r.Body, v.Bytes)
+				_ = c.SetReadDeadline(time.Time{})
+			}
+		}
+		return nil, issue
+	}
 	before, e := s.taskControl(ctx, "status", "")
 	if e != nil {
-		return nil, e
+		return reject(e)
 	}
 	if !secure.Same(token, before.Token) {
-		return nil, errors.New("组件状态已更新，请刷新后重试")
+		return reject(errors.New("组件状态或数据位置已更新，请刷新后重试"))
 	}
 	if before.StorageError {
-		return nil, errors.New("专用数据盘异常，请恢复备份")
+		if before.Warning != "" {
+			return reject(errors.New(before.Warning))
+		}
+		return reject(errors.New("专用数据盘不可用，请检查存储池和数据位置"))
 	}
 	if before.Version != "" && before.Version != v.Version {
-		return nil, errors.New("请先备份任务并卸载已有版本")
+		return reject(errors.New("请先备份任务并卸载已有版本"))
 	}
 	var b []byte
 	if upload {

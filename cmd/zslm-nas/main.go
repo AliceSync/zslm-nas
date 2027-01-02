@@ -28,6 +28,7 @@ import (
 	"github.com/AliceSync/zslm-nas/internal/ports"
 	"github.com/AliceSync/zslm-nas/internal/secure"
 	"github.com/AliceSync/zslm-nas/internal/sftp"
+	"github.com/AliceSync/zslm-nas/internal/version"
 	"github.com/AliceSync/zslm-nas/internal/web"
 )
 
@@ -59,18 +60,53 @@ func run(args []string) error {
 		return sftp.Session(ctx, webID)
 	}
 	usage := func() error {
-		return errors.New("用法: zslm-nas demo [-listen 127.0.0.1:9080] | serve | agent | display | link | net-service | autotask | network-reset | firewall-restore | worker ID | maintain {daily|manual} | version")
+		return errors.New("用法: zslm-nas demo [-listen 127.0.0.1:9080] | serve | agent | display | link | net-service | autotask | network-reset | firewall-restore | worker ID | maintain {daily|manual} | fs-maintain POOL | trust-release FINGERPRINT | revoke-release | install-program ID | version")
 	}
 	if len(args) == 0 {
 		return usage()
 	}
-	if len(args) != 1 && args[0] != "maintain" && args[0] != "worker" && args[0] != "demo" && args[0] != "serve" {
+	if len(args) != 1 && args[0] != "trust-release" && args[0] != "install-program" && args[0] != "fs-maintain" && args[0] != "maintain" && args[0] != "worker" && args[0] != "demo" && args[0] != "serve" {
 		return usage()
 	}
 	switch args[0] {
 	case "version":
-		fmt.Println("zslm-nas", web.Version)
+		b := version.Current()
+		fmt.Println("zslm-nas", version.Number, "build", b.ID)
+		fmt.Println("revision", b.Revision)
+		if b.At != "" {
+			fmt.Println("build UTC", b.At, "source", b.Source)
+		}
+		fmt.Println(b.Go, b.Target)
 		return nil
+	case "trust-release":
+		if len(args) != 2 {
+			return usage()
+		}
+		if err := appliance.TrustRelease(os.Stdin, args[1]); err != nil {
+			return err
+		}
+		fmt.Println("已固定发布公钥", args[1])
+		return nil
+	case "revoke-release":
+		if err := appliance.RevokeRelease(); err != nil {
+			return err
+		}
+		fmt.Println("已取消对发布公钥的信任")
+		return nil
+	case "install-program":
+		if len(args) != 2 {
+			return usage()
+		}
+		return appliance.New().InstallProgram(args[1])
+	case "fs-maintain":
+		if len(args) != 2 || os.Geteuid() != 0 {
+			return usage()
+		}
+		uid, gid, e := ids("zslm-nas")
+		if e != nil {
+			return e
+		}
+		return host.NewMachine(uid, gid).MaintainFilesystem(args[1])
 	case "maintain":
 		if len(args) != 2 {
 			return usage()

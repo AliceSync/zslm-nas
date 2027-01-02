@@ -202,11 +202,14 @@ def probe(g, media, require, wait_for):
     g.passt_route()
     forward = [dict(protocol=p, address="127.0.0.1", listen=18082+i, guest=8080+i)
                for i, p in enumerate(("tcp", "udp"))]
+    g.host("app-storage", name="scratch", token=g.inventory()["appStorage"]["token"])
     spec = dict(name="linktest", cpus=1, memory=512, disks=[dict(size=4, format="qcow2")],
+                allocation=g.inventory()["appStorage"]["token"],
                 network=True, nic="virtio", link="passt", boot="cdrom", serial=True, forwards=forward)
     g.api("install", dict(vm=spec, path=path))
     v, = g.api("host?op=vms")["vms"]
-    require(v["state"] == "running", "probe did not start")
+    require(v["state"] == "running" and v["disks"][0]["pool"] == "scratch",
+            "probe did not start on the global pool")
     print(g.sudo(r"""
 serial=$(virsh ttyconsole zslmnas-linktest)
 case "$serial" in /dev/pts/[0-9]*) timeout 19 cat "$serial" | tail -15;; esac

@@ -34,6 +34,18 @@ test('website resolves source-only, installer and full releases independently', 
   assert.equal(matches.iso.checksums,'https://github.com/AliceSync/zslm-nas/releases/download/v0.10.0/SHA256SUMS')
 })
 
+test('website reads only a strict machine build footer and ignores development tags', () => {
+  const row = release('0.9.0',[kit])
+  const marker = '<!-- zslm-nas-build=1700000000.'+'a'.repeat(40)+'.'+'b'.repeat(64)+' -->'
+  const dev = release('0.9.0-dev.20270101.131001-ffffffffffff.installer',[kit])
+  const item = body=>select(repo,[dev,{...row,body}]).installer
+  assert.equal(item('发行说明\n'+marker+'\r\n').build,'20231114.221320-bbbbbbbbbbbb')
+  for(const body of [marker+'<a>', marker+marker, marker.replace('.a','.local.'), null, 12]) {
+    assert.equal(item(body).build,'')
+    assert.equal(item(body).version,'0.9.0')
+  }
+})
+
 test('download requires the matching release, host, file, size and checksum list', () => {
   for (const mutate of [
     r=>r.assets.shift(), r=>r.assets[1].size=0, r=>r.assets[1].state='new',

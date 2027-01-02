@@ -44,7 +44,11 @@ func (m *Manager) preview(s registry, c Command, in io.Reader) (Result, error) {
 			return Result{}, app.ErrCatalog
 		}
 	}
-	approval := Review{Build: Build{Manifest: mf, Digest: sum}, Approval: secure.Random(24), Expires: m.now().Add(10 * time.Minute), Candidate: strings.Contains(mf.Version, "-rc."), Online: c.Digest != ""}
+	loc, e := m.target(s, mf.ID)
+	if e != nil {
+		return Result{}, e
+	}
+	approval := Review{Build: Build{Manifest: mf, Digest: sum, Location: loc}, Approval: secure.Random(24), Expires: m.now().Add(10 * time.Minute), Candidate: strings.Contains(mf.Version, "-rc."), Online: c.Digest != ""}
 	var old app.Manifest
 	if n := s.index(mf.ID); n >= 0 {
 		v := s.Apps[n]
@@ -108,6 +112,13 @@ func (m *Manager) approve(ctx context.Context, s *registry, c Command) error {
 	m.stage = nil
 	defer os.Remove(m.stageFile())
 	item := r.Build
+	loc, e := m.target(*s, c.ID)
+	if e != nil {
+		return e
+	}
+	if loc != item.Location {
+		return ErrChanged
+	}
 	item.Installed = m.now()
 	item.Data = secure.Random(16)
 	next := bound{Package: Package{Build: item}, Boot: m.boot, Highest: item.Manifest.Version, LastDigest: item.Digest}
@@ -115,7 +126,7 @@ func (m *Manager) approve(ctx context.Context, s *registry, c Command) error {
 	index := s.index(c.ID)
 	// Only roll back files unique to this candidate. A failed repair or a
 	// reinstall after rollback may share the program with an existing slot.
-	keepProgram, committed := false, false
+	keepProgram, committed, madeConfig := false, false, false
 	defer func() {
 		if committed {
 			return
@@ -123,11 +134,16 @@ func (m *Manager) approve(ctx context.Context, s *registry, c Command) error {
 		if !keepProgram {
 			_ = os.RemoveAll(m.version(item))
 		}
-		_ = os.RemoveAll(m.configPath(item))
+		if madeConfig {
+			_ = m.dropConfig(item)
+		}
 	}()
 	if index >= 0 {
 		v := s.Apps[index]
 		keepProgram = v.Digest == item.Digest || v.Previous != nil && v.Previous.Digest == item.Digest
+		if _, e = m.configPath(v.Build, false); e != nil {
+			return e
+		}
 		next.Auto = v.Auto
 		next.Active = m.active(v)
 		switch {
@@ -140,7 +156,15 @@ func (m *Manager) approve(ctx context.Context, s *registry, c Command) error {
 			prev := v.Build
 			next.Previous = &prev
 			drop = v.Previous
-			if e = m.copyConfig(v.Build, item); e != nil {
+		}
+	}
+	if next.Data == item.Data {
+		if _, e = m.configPath(item, true); e != nil {
+			return e
+		}
+		madeConfig = true
+		if index >= 0 {
+			if e = m.copyConfig(s.Apps[index].Build, item); e != nil {
 				return e
 			}
 		}
@@ -183,7 +207,7 @@ func (m *Manager) approve(ctx context.Context, s *registry, c Command) error {
 			_ = os.RemoveAll(m.version(*drop))
 		}
 		if drop.Data != next.Data {
-			_ = os.RemoveAll(m.configPath(*drop))
+			_ = m.dropConfig(*drop)
 		}
 	}
 	return nil
@@ -197,7 +221,15 @@ func (m *Manager) lifecycle(ctx context.Context, s *registry, c Command) error {
 	if b.Retained && c.Op != "purge" {
 		return ErrOffline
 	}
-	trusted := func(v Build) bool { return m.status(*s).Trusted(v.Manifest, v.Digest) }
+	if c.Op != "stop" && !(c.Op == "auto" && !c.Auto) {
+		if _, err := m.configPath(b.Build, false); err != nil {
+			return err
+		}
+	}
+	trusted := func(v Build) bool {
+		_, err := m.configPath(v, false)
+		return err == nil && m.status(*s).Trusted(v.Manifest, v.Digest)
+	}
 	switch c.Op {
 	case "auto":
 		if c.Auto && !trusted(b.Build) {
@@ -253,14 +285,14 @@ func (m *Manager) lifecycle(ctx context.Context, s *registry, c Command) error {
 			return err
 		}
 		if prev != nil {
-			return os.RemoveAll(m.configPath(*prev))
+			return m.dropConfig(*prev)
 		}
 		return nil
 	case "purge":
 		if !b.Retained || !c.Accept {
 			return errors.New("请先卸载应用，再确认清除私有配置")
 		}
-		if err := os.RemoveAll(filepath.Join(m.config, c.ID)); err != nil {
+		if err := m.dropConfig(b.Build); err != nil {
 			return err
 		}
 		if err := os.RemoveAll(filepath.Join(m.base, c.ID)); err != nil {

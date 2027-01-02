@@ -27,6 +27,10 @@ type Package struct {
 	To   string `json:"to"`
 }
 type Report struct {
+	Operation string    `json:"operation,omitempty"`
+	Targets   []string  `json:"targets,omitempty"`
+	Checked   time.Time `json:"checked,omitzero"`
+	Snapshot  string    `json:"snapshot,omitempty"`
 	Progress
 	Plan     *PackagePlan `json:"plan,omitempty"`
 	Status   string       `json:"status"`
@@ -43,12 +47,23 @@ type Report struct {
 	zfsNote  string       // appended to the final report, separate from APT success
 }
 
+func (r *Report) inherit(prev Report) {
+	r.Reboot = prev.Reboot && prev.BootID == r.BootID
+	r.Count, r.Pending, r.Checked, r.Snapshot = prev.Count, prev.Pending, prev.Checked, prev.Snapshot
+}
+func rebootPackage(name string) bool {
+	name = nativeName(name)
+	return strings.HasPrefix(name, "linux-image-") || strings.HasPrefix(name, "firmware-") || strings.HasSuffix(name, "-microcode") || strings.HasSuffix(name, "-dkms")
+}
 func bootID() string {
 	b, _ := os.ReadFile("/proc/sys/kernel/random/boot_id")
 	return strings.TrimSpace(string(b))
 }
 func (m *Engine) report(r Report) error { return secure.Save(m.file("updates.json"), r) }
 func (m *Engine) enqueue(r Request) error {
+	if j, err := m.programState(context.Background()); err != nil || j.busy() {
+		return errors.New("程序更新尚未完成，请稍后重试")
+	}
 	if !slices.Contains([]string{"check", "upgrade", "driver", "package-plan", "package-apply"}, r.Action) {
 		return os.ErrPermission
 	}
@@ -56,7 +71,7 @@ func (m *Engine) enqueue(r Request) error {
 		if _, e := newPackagePlan(r); e != nil {
 			return e
 		}
-	} else if len(r.Selection.Names) > 0 || r.Selection.Upgrade || (r.Action != "package-apply" && r.PlanID != "") {
+	} else if len(r.Selection.Names) > 0 || r.Selection.Upgrade || r.Selection.Remove || (r.Action != "package-apply" && r.PlanID != "") {
 		return os.ErrPermission
 	}
 	if r.Action == "driver" {
@@ -89,7 +104,7 @@ func (m *Engine) enqueue(r Request) error {
 		return err
 	}
 	j := Report{Progress: Progress{ID: secure.Random(16)}, Status: "queued", Kind: r.Action, Driver: r.Driver, Started: time.Now().UTC(), BootID: bootID(), Message: "等待系统执行"}
-	j.Reboot = prev.Reboot && prev.BootID == j.BootID
+	j.inherit(prev)
 	if prev.Status == "queued" || prev.Status == "running" {
 		return errors.New("已有维护任务等待执行")
 	}
@@ -101,6 +116,15 @@ func (m *Engine) enqueue(r Request) error {
 	}
 	if e != nil {
 		return e
+	}
+	if j.Plan != nil {
+		j.Operation = "install"
+		if j.Plan.Selection.Upgrade {
+			j.Operation = "upgrade"
+		} else if j.Plan.Selection.Remove {
+			j.Operation = "remove"
+		}
+		j.Targets = slices.Clone(j.Plan.Selection.Names)
 	}
 	if e = m.report(j); e != nil {
 		return e
@@ -347,6 +371,9 @@ func (m *Engine) runUpdate(ctx context.Context, job *Report, cfg Settings) error
 	}
 	p := &aptProgress{engine: m, job: job, group: m.maintenanceGroup()}
 	ctx = context.WithValue(ctx, progressKey{}, p)
+	if job.Plan != nil && job.Plan.Selection.Remove && (job.Kind == "package-plan" || job.Kind == "package-apply") {
+		return m.removePackages(ctx, job)
+	}
 	job.Route = "系统默认"
 	switch p := cfg.NetworkProfile(); {
 	case p.APTBroker():
@@ -483,12 +510,18 @@ func (m *Engine) runUpdate(ctx context.Context, job *Report, cfg Settings) error
 		if e = m.phase(job, "install", fmt.Sprintf("正在解包和配置 · %d 个软件包", len(list))); e != nil {
 			return e
 		}
-		if _, e = m.apt(ctx, append([]string{"-y", "--no-download"}, action...)...); e != nil {
-			return fmt.Errorf("安装返回错误，部分软件可能已更新。请查阅 APT 与 dpkg 日志。%w", e)
+		records, e := m.beginInstall(ctx, job, action, list)
+		if e != nil {
+			return fmt.Errorf("无法登记软件包来源，未进行安装。%w", e)
+		}
+		_, installErr := m.apt(ctx, append([]string{"-y", "--no-download"}, action...)...)
+		auditErr := m.finishInstall(context.WithoutCancel(ctx), records, list)
+		if installErr != nil || auditErr != nil {
+			return fmt.Errorf("安装或结果核对失败，部分软件可能已更新。请查阅 APT 与 dpkg 日志。%w", errors.Join(installErr, auditErr))
 		}
 		job.Changed += len(list)
-		for _, p := range list {
-			if strings.HasPrefix(p.Name, "linux-image-") || strings.HasPrefix(p.Name, "firmware-") || strings.HasSuffix(p.Name, "-microcode") || strings.HasSuffix(p.Name, "-dkms") {
+		for _, pkg := range list {
+			if rebootPackage(pkg.Name) {
 				job.Reboot = true
 			}
 		}
@@ -503,6 +536,13 @@ func (m *Engine) runUpdate(ctx context.Context, job *Report, cfg Settings) error
 	if e != nil {
 		return e
 	}
+	job.Checked = time.Now().UTC()
+	var snapshot []string
+	for _, change := range list {
+		snapshot = append(snapshot, change.Name+"="+change.To)
+	}
+	slices.Sort(snapshot)
+	job.Snapshot = secure.Digest(strings.Join(snapshot, "\n"))
 	job.Count = len(list)
 	job.Pending = list[:min(len(list), 200)]
 	return nil
@@ -537,6 +577,9 @@ func (m *Engine) maintain(ctx context.Context, kind string) error {
 	if m.stopping() {
 		return nil
 	}
+	if j, e := m.programState(ctx); e != nil || j.busy() {
+		return errors.New("程序更新尚未完成，请稍后重试")
+	}
 	cfg, e := m.settings()
 	if e != nil {
 		return e
@@ -562,7 +605,7 @@ func (m *Engine) maintain(ctx context.Context, kind string) error {
 			}
 		}
 		if !m.scheduleMatches(cfg.Schedule) {
-			return errors.New("维护时段与配置不符，已暂停自动维护")
+			return errors.New("当前时间不在计划内，已暂停操作系统计划更新")
 		}
 		if _, e := os.Stat(m.file("enrolled")); e != nil {
 			return nil
@@ -575,13 +618,14 @@ func (m *Engine) maintain(ctx context.Context, kind string) error {
 			return os.ErrPermission
 		}
 		job.Kind, job.Driver, job.Plan = prev.Kind, prev.Driver, prev.Plan
+		job.Operation, job.Targets = prev.Operation, prev.Targets
 		if prev.ID != "" {
 			job.ID = prev.ID
 		}
 	} else {
 		return os.ErrPermission
 	}
-	job.Reboot = sameBoot && prev.Reboot
+	job.inherit(prev)
 	job.Status = "running"
 	job.Message = "核对 Debian 软件源和签名索引"
 	if e = m.report(job); e != nil {
@@ -592,6 +636,11 @@ func (m *Engine) maintain(ctx context.Context, kind string) error {
 	job.Finished = &finish
 	job.Message = fmt.Sprintf("本次安装 %d 项，仍有 %d 项可更新", job.Changed, job.Count)
 	job.Status = "ok"
+	if job.Operation == "remove" && job.Kind == "package-apply" {
+		job.Message = fmt.Sprintf("已卸载 %d 个软件包，保留配置。请重新检查系统更新。", job.Changed)
+	} else if job.Kind == "check" || job.Kind == "daily" && cfg.Mode == "notify" {
+		job.Message = fmt.Sprintf("检查完成，有 %d 个软件包可更新", job.Count)
+	}
 	if job.zfsNote != "" {
 		job.Message += "。" + job.zfsNote
 	}
@@ -612,7 +661,7 @@ func (m *Engine) maintain(ctx context.Context, kind string) error {
 	if errors.Is(e, errStopped) {
 		job.Status = "stopped"
 		job.Message = errStopped.Error()
-		if job.Phase == "install" || job.Phase == "finish" {
+		if job.Phase == "remove" || job.Phase == "install" || job.Phase == "finish" {
 			job.Message += "，部分变更可能已完成，请重新检查软件包状态"
 		}
 		e = nil

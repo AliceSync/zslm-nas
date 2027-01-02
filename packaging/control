@@ -5,7 +5,7 @@ Priority: optional
 Architecture: @ARCH@
 Maintainer: AliceSync <AliceSync@users.noreply.github.com>
 Depends: systemd (>= 257), adduser, init-system-helpers, util-linux (>= 2.40), libarchive-tools, mount, e2fsprogs, mdadm, openssh-client, ca-certificates
-Recommends: smartmontools, openssh-server, libvirt-daemon-system, libvirt-daemon-driver-qemu, libvirt-clients, qemu-system-x86, qemu-utils, ovmf, passt, dnsmasq-base, nftables
+Recommends: xfsprogs, smartmontools, openssh-server, libvirt-daemon-system, libvirt-daemon-driver-qemu, libvirt-clients, qemu-system-x86, qemu-utils, ovmf, passt, dnsmasq-base, nftables
 Suggests: docker.io, docker-cli, skopeo, nut-server, samba, samba-common-bin, nfs-kernel-server, vsftpd, openssl
 Homepage: https://zslm.org/
 Description: Local-first NAS management desktop for Debian 13

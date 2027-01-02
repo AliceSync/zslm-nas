@@ -22,7 +22,11 @@ import (
 )
 
 const Socket = "/run/zslm-nas-plugins/broker.sock"
-const MaxEntries = 5000
+const MaxEntries = 50000
+
+// Three sets of paths can coexist in one persisted integrity report
+// (current, missing and baseline). Leave room for the other fields.
+const maxPathJSON = 12 << 20
 const maxBytes int64 = 64 << 30
 
 var IDs = []string{"index", "dedup", "verify"}

@@ -21,7 +21,11 @@ cd "$tmp"
 kit=zslm-nas-$v-install-amd64
 tar -xOzf "$assets/$kit.tar.gz" "$kit/zslm-nas_${v}_amd64.deb" >package.deb
 [[ $(dpkg-deb -f package.deb Package) == zslm-nas && $(dpkg-deb -f package.deb Version) == "$v" ]]
+build=$(dpkg-deb -f package.deb X-ZSLM-Build)
+[[ $build =~ ^[0-9]{1,10}\.(local|([0-9a-f]{40}|[0-9a-f]{64})(-dirty)?)\.[0-9a-f]{64}$ ]]
+printf '%s\n' "$build" >BUILD-INFO
 dpkg-deb --fsys-tarfile package.deb >package.tar
+tar -xOf package.tar ./usr/share/doc/zslm-nas/BUILD-INFO | cmp - BUILD-INFO
 # Only extract selected regular files. The media are never booted or modified.
 extract=()
 for name in VERSION DEBIAN-PACKAGES DEBIAN-SOURCES vmlinuz initrd system.squashfs LICENSE; do
@@ -35,7 +39,7 @@ cmp LICENSE "$repo/LICENSE"
 [[ $(cat VERSION) == "$v" && -s DEBIAN-SOURCES ]]
 grep -Fxq $'zslm-nas\t'"$v" DEBIAN-PACKAGES
 for dep in grub-pc-bin grub-efi-amd64-bin openssh-server mdadm libvirt-daemon-driver-qemu \
-           ovmf passt dnsmasq-base nftables util-linux libarchive-tools; do
+           ovmf passt dnsmasq-base nftables util-linux libarchive-tools udev e2fsprogs xfsprogs smartmontools; do
     awk -F '\t' -v p="$dep" '($1==p || $1==p":amd64") && $2!="" {found=1} END {exit !found}' DEBIAN-PACKAGES ||
         { echo "missing required image component $dep" >&2; exit 1; }
 done
@@ -53,7 +57,10 @@ cpio --quiet -i --to-stdout zslmnas/system.sha256 <installer.cpio >embedded
 sha256sum system.squashfs | cmp - embedded
 cpio --quiet -i --to-stdout zslmnas/start <installer.cpio | cmp - "$repo/installer/start"
 cpio --quiet -i --to-stdout scripts/zslmnas <installer.cpio | cmp - "$repo/installer/initramfs/zslmnas"
-echo 'OK BIOS, UEFI, hybrid ISO, kernel, initramfs, embedded SquashFS digest'
+# Look up the link-time stamp without executing either binary.
+cpio --quiet -i --to-stdout zslmnas/installer <installer.cpio >installer.bin
+grep -aFq -- "$build" installer.bin
+echo 'OK BIOS, UEFI, hybrid ISO, kernel, initramfs, installer build and embedded SquashFS digest'
 xz -dc -- "$assets/zslm-nas-$v-disk-amd64.img.xz" | cp --sparse=always /dev/stdin disk.img
 offset=$(sfdisk --json disk.img | python3 -I -c '
 import json, sys
@@ -70,6 +77,47 @@ from_disk() {
     debugfs -R "$1" "$disk" 2>debug
     if grep -qv '^debugfs ' debug; then cat debug >&2; exit 1; fi
 }
+compare_system_file() {
+    unsquashfs -cat system.squashfs "$1" >"$2"
+    test -s "$2"
+    from_disk "cat /$1" | cmp - "$2"
+}
+# A build guest without MD devices can legitimately warn about its own
+# temporary mdadm.conf. Check the installed *default* kernel, not the host
+# or a fallback kernel that happens to have the same module names.
+release=${kernel#boot/vmlinuz-}
+compare_system_file "boot/config-$release" kernel.conf
+compare_system_file usr/sbin/mdadm copy
+for pair in BLK_DEV_MD:md-mod MD_RAID0:raid0 MD_RAID1:raid1 MD_RAID10:raid10 MD_RAID456:raid456; do
+    feature=CONFIG_${pair%:*}
+    if grep -Fxq "$feature=y" kernel.conf; then continue; fi
+    grep -Fxq "$feature=m" kernel.conf || { echo "$release lacks $feature" >&2; exit 1; }
+    base="usr/lib/modules/$release/kernel/drivers/md/${pair#*:}.ko"
+    module=$(awk -v prefix="squashfs-root/$base" '
+        $1 ~ /^-/ && index($NF,prefix)==1 && substr($NF,length(prefix)+1) ~ /^(\.(xz|zst|gz))?$/ {
+            print substr($NF, length("squashfs-root/")+1)
+            matches++
+        }
+        END {exit matches!=1}
+    ' root.list) || { echo "missing or ambiguous $base" >&2; exit 1; }
+    compare_system_file "$module" copy
+done
+echo "OK $release MD drivers and mdadm match on both media"
+# Maintainer scripts create these guards before Docker is installed.
+# Never execute a package script as part of media verification.
+for unit in docker.service docker.socket containerd.service; do
+    compare_system_file "etc/systemd/system/$unit.d/90-zslm-nas.conf" copy
+    {
+        printf '%s\n' '[Unit]' 'ConditionPathExists=/run/zslm-nas-docker/ready' \
+            'ConditionPathIsMountPoint=/var/lib/docker' 'ConditionPathIsMountPoint=/var/lib/containerd' \
+            'ConditionPathIsMountPoint=/var/cache/zslm-nas-pull'
+        case $unit in
+            docker.service) printf '%s\n' '[Service]' 'EnvironmentFile=/run/zslm-nas-docker/ready' ;;
+            docker.socket)  printf '%s\n' '[Socket]' 'RemoveOnStop=yes' ;;
+        esac
+    } | cmp - copy
+done
+echo 'OK Docker engine, socket and containerd require all pool mounts'
 grep -Fq 'squashfs-root/etc/systemd/system-generators/zfs-mount-generator -> /dev/null' root.list
 from_disk 'stat /etc/systemd/system-generators/zfs-mount-generator' >generator
 grep -Fq 'Fast link dest: "/dev/null"' generator
@@ -77,17 +125,16 @@ console=/etc/systemd/system/getty@.service.d/zslm-nas.conf
 grep -Fq "squashfs-root$console -> /usr/lib/zslm-nas/getty.conf" root.list
 from_disk "stat $console" >getty
 grep -Fq 'Fast link dest: "/usr/lib/zslm-nas/getty.conf"' getty
-for path in usr/bin/zslm-nas usr/share/doc/zslm-nas/{README.Debian,DEBIAN-PACKAGES,DEBIAN-SOURCES} \
-            usr/lib/systemd/system/zslm-nas{,-net,-agent,-link,-display,-autotask,-pull,-sftp,-smb,-nfs,-ftp,-ups,-hostkeys,-maintain@,-plugin@}.service \
+for path in usr/bin/zslm-nas usr/share/doc/zslm-nas/{README.Debian,BUILD-INFO,DEBIAN-PACKAGES,DEBIAN-SOURCES} \
+            usr/lib/systemd/system/zslm-nas{,-net,-agent,-link,-display,-autotask,-pull,-sftp,-smb,-nfs,-ftp,-ups,-hostkeys,-maintain@,-plugin@,-fscheck@,-program@}.service \
             usr/lib/systemd/system/zslm-nas-maintain.timer \
             usr/lib/systemd/system/libvirt-guests.service.d/90-zslm-nas.conf \
             etc/systemd/system/{zfs-import-cache,zfs-import-scan,zfs-mount,zfs-mount@,zfs-share}.service.d/90-zslm-nas.conf \
             usr/lib/zslm-nas/{getty.conf,sftp.conf,component-dns} etc/apt/sources.list.d/zslm-nas.sources etc/ssh/sshd_config etc/fstab "$kernel" "$initrd"; do
-    unsquashfs -cat system.squashfs "$path" >copy
-    test -s copy
-    from_disk "cat /$path" | cmp - copy
+    compare_system_file "$path" copy
+    if [[ $path == usr/bin/zslm-nas ]]; then grep -aFq -- "$build" copy; fi
     case "$path" in
-        usr/bin/*|usr/share/doc/zslm-nas/README.Debian|usr/lib/zslm-nas/getty.conf|usr/lib/zslm-nas/sftp.conf|usr/lib/zslm-nas/component-dns|usr/lib/systemd/system/*) tar -xOf package.tar "./$path" | cmp - copy ;;
+        usr/bin/*|usr/share/doc/zslm-nas/BUILD-INFO|usr/share/doc/zslm-nas/README.Debian|usr/lib/zslm-nas/getty.conf|usr/lib/zslm-nas/sftp.conf|usr/lib/zslm-nas/component-dns|usr/lib/systemd/system/*) tar -xOf package.tar "./$path" | cmp - copy ;;
         usr/share/doc/*) cmp "${path##*/}" copy ;;
         etc/ssh/sshd_config) grep -Fxq 'PermitRootLogin no' copy; grep -Fxq 'PrintMotd no' copy ;;
         etc/systemd/*) printf '[Unit]\nConditionPathExists=!/etc/zslm-nas/appliance\n' | cmp - copy ;;
@@ -117,7 +164,7 @@ from_disk 'ls -p /var/lib/zslm-nas' >>identity
 from_disk 'ls -p /var/lib/zslm-nas-link' >>identity
 from_disk 'ls -p /var/lib/zslm-nas-agent' >>identity
 for file in identity root.list; do
-    if grep -E '/(data-partition|paging\.(swap|json)|docker\.json|array-[^ /]+\.json|autotask|private\.ext4|ssh_host_[^ /]+|policy\.json(\.initialized)?|bootstrap\.key|cert\.pem|key\.pem|device\.key|connection\.box|remote\.json|netprofile\.json|network-trial\.json|ups\.json|firewall\.json|entrance\.json)(/|$)' "$file"; then
+    if grep -E '/(data-partition|paging\.(swap|json)|app-placement\.json|docker(-libraries|-registry-[0-9a-f]+)?\.json|array-[^ /]+\.json|autotask|private\.ext4|ssh_host_[^ /]+|policy\.json(\.initialized)?|bootstrap\.key|cert\.pem|key\.pem|device\.key|connection\.box|remote\.json|netprofile\.json|network-trial\.json|ups\.json|firewall\.json|entrance\.json)(/|$)' "$file"; then
         echo 'unexpected machine identity or enrollment state' >&2
         exit 1
     fi

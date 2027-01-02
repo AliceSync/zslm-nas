@@ -4,6 +4,8 @@ BindsTo=zslm-nas-agent.service
 After=zslm-nas-agent.service
 ConditionPathExists=/run/zslm-nas-agent/docker-pull.sock
 ConditionFileIsExecutable=/usr/bin/skopeo
+ConditionPathExists=/run/zslm-nas-docker/ready
+ConditionPathIsMountPoint=/var/cache/zslm-nas-pull
 
 [Service]
 Type=oneshot

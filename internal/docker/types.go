@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/AliceSync/zslm-nas/internal/appliance"
 	"github.com/AliceSync/zslm-nas/internal/model"
 	"github.com/AliceSync/zslm-nas/internal/netcfg"
 )
@@ -103,7 +104,20 @@ type Progress struct {
 	Message  string    `json:"message,omitempty"`
 	Active   bool      `json:"active"`
 }
+type Storage struct {
+	Busy      bool                   `json:"busy,omitempty"`
+	Space     *appliance.SystemSpace `json:"space,omitempty"`
+	Removing  bool                   `json:"removing,omitempty"`
+	Pool      string                 `json:"pool"`
+	Target    string                 `json:"target"`
+	Token     string                 `json:"token"`
+	Ready     bool                   `json:"ready"`
+	Warning   string                 `json:"warning,omitempty"`
+	Driver    string                 `json:"driver,omitempty"`
+	Libraries []string               `json:"libraries,omitempty"`
+}
 type Status struct {
+	Storage    *Storage    `json:"storage,omitempty"`
 	Installed  bool        `json:"installed"`
 	Running    bool        `json:"running"`
 	Fetch      bool        `json:"fetch"`
