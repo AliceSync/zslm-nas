@@ -1,0 +1,20 @@
+[Unit]
+Description=ZSLM NAS signed program update (%i)
+ConditionPathExists=/etc/zslm-nas/appliance
+ConditionPathExists=/var/lib/zslm-nas-agent/program-update.json
+After=local-fs.target
+RefuseManualStop=yes
+Before=shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/bin/zslm-nas install-program %i
+TimeoutStartSec=infinity
+TimeoutStopSec=35min
+KillMode=mixed
+Environment=DEBIAN_FRONTEND=noninteractive
+UMask=0022
+LimitCORE=0

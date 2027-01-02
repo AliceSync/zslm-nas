@@ -1,0 +1,29 @@
+[Unit]
+Description=ZSLM NAS offline filesystem maintenance (%i)
+After=local-fs.target
+ConditionPathExists=/var/lib/zslm-nas-agent/fscheck-%i.json
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+ExecStart=/usr/bin/zslm-nas fs-maintain %i
+TimeoutStartSec=infinity
+TimeoutStopSec=32min
+KillMode=mixed
+NoNewPrivileges=yes
+PrivateNetwork=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/zslm-nas-agent
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+LockPersonality=yes
+LimitCORE=0
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
